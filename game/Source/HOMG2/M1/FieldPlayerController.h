@@ -7,6 +7,10 @@
 class UEnhancedInputLocalPlayerSubsystem;
 class UInputAction;
 class UInputMappingContext;
+class AFieldBattalionMarker;
+class UFieldMatchSession;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FFieldBattalionSelectionChanged, FGuid);
 
 UCLASS()
 class HOMG2_API AFieldPlayerController : public AFrameworkPlayerController
@@ -15,6 +19,11 @@ class HOMG2_API AFieldPlayerController : public AFrameworkPlayerController
 
 public:
 	AFieldPlayerController();
+	bool SelectBattalion(const FGuid& BattalionId);
+	bool SelectBattalionFromMap(const AFieldBattalionMarker* Marker);
+	void ClearBattalionSelection();
+	FGuid GetSelectedBattalionId() const { return SelectedBattalionId; }
+	FFieldBattalionSelectionChanged& OnBattalionSelectionChanged() { return BattalionSelectionChanged; }
 	UFUNCTION(Exec)
 	void DemoWound();
 	UFUNCTION(Exec)
@@ -36,6 +45,7 @@ private:
 	void UpdateHeightInput(const struct FInputActionValue& Value);
 	void ClearHeightInput();
 	void ApplyZoomInput(const struct FInputActionValue& Value);
+	void HandleMatchChanged();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> PanAction;
@@ -50,4 +60,8 @@ private:
 	TObjectPtr<UInputMappingContext> FieldMappingContext;
 
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> EnhancedInputSubsystem;
+	TWeakObjectPtr<UFieldMatchSession> MatchSession;
+	FGuid SelectedBattalionId;
+	FDelegateHandle MatchChangedHandle;
+	FFieldBattalionSelectionChanged BattalionSelectionChanged;
 };

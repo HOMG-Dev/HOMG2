@@ -19,6 +19,9 @@ void UFieldMatchSession::InitializeFixture()
 		Member.Id = FGuid::NewGuid();
 		Battalion.Members.Add(Member);
 	}
+	FFieldMemberSnapshot Courier;
+	Courier.Id = FGuid::NewGuid();
+	Battalion.EnRouteMembers.Add(Courier);
 	State.Battalions.Add(Battalion);
 	FFieldEquipmentSnapshot Equipment;
 	Equipment.Id = FGuid::NewGuid();

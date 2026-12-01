@@ -7,6 +7,7 @@ class SWidget;
 class UGameViewportClient;
 class ULocalPlayer;
 class UFieldMatchSession;
+class AFieldPlayerController;
 struct FFieldMatchSnapshot;
 
 UCLASS()
@@ -24,6 +25,7 @@ protected:
 
 private:
 	void HandleMatchChanged();
+	void HandleBattalionSelectionChanged(FGuid BattalionId);
 	void RemoveLayout();
 	FReply HandleReadyClicked();
 	FReply HandleTrenchClicked();
@@ -35,6 +37,8 @@ private:
 	TSharedPtr<SWidget> Layout;
 	TWeakObjectPtr<UGameViewportClient> ViewportClient;
 	TWeakObjectPtr<ULocalPlayer> LocalPlayer;
+	TWeakObjectPtr<AFieldPlayerController> FieldController;
 	TWeakObjectPtr<UFieldMatchSession> MatchSession;
 	FDelegateHandle MatchChangedHandle;
+	FDelegateHandle BattalionSelectionChangedHandle;
 };

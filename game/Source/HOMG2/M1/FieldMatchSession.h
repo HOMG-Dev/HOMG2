@@ -67,9 +67,11 @@ struct FFieldBattalionSnapshot
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> Members;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> EnRouteMembers;
 	UPROPERTY(BlueprintReadOnly) FText Name;
 	UPROPERTY(BlueprintReadOnly) EFieldUnitCondition Condition = EFieldUnitCondition::Healthy;
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly) int32 Capacity = 9;
 };
 
 USTRUCT(BlueprintType)

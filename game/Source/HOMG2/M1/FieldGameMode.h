@@ -5,6 +5,7 @@
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
+class AFieldBattalionMarker;
 
 UCLASS()
 class HOMG2_API AFieldGameMode : public AGameModeBase
@@ -20,8 +21,17 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="M1|Match")
 	UFieldMatchSession* GetMatchSession() const { return MatchSession; }
+	AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
+	void SetSelectedBattalionMarker(const FGuid& BattalionId);
 
 private:
+	void HandleMatchChanged();
+
 	UPROPERTY(Transient)
 	TObjectPtr<UFieldMatchSession> MatchSession;
+
+	UPROPERTY(Transient)
+	TObjectPtr<AFieldBattalionMarker> BattalionMarker;
+
+	FDelegateHandle MatchChangedHandle;
 };
