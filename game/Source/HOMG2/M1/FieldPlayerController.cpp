@@ -12,6 +12,7 @@
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
 #include "M1/FieldCameraPawn.h"
+#include "M1/FieldBattalionMarker.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
 #include "Widgets/SViewport.h"
@@ -25,6 +26,14 @@ AFieldPlayerController::AFieldPlayerController()
 void AFieldPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>())
+	{
+		MatchSession = GameMode->GetMatchSession();
+		if (MatchSession.IsValid())
+		{
+			MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
+		}
+	}
 	if (!IsLocalController())
 	{
 		return;
@@ -54,6 +63,12 @@ void AFieldPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ClearPanInput();
 	ClearHeightInput();
+	if (MatchSession.IsValid())
+	{
+		MatchSession->OnChanged().Remove(MatchChangedHandle);
+	}
+	BattalionSelectionChanged.Clear();
+	MatchSession.Reset();
 	if (EnhancedInputSubsystem.IsValid() && FieldMappingContext)
 	{
 		EnhancedInputSubsystem->RemoveMappingContext(FieldMappingContext);
@@ -170,6 +185,64 @@ void AFieldPlayerController::OnUnPossess()
 	Super::OnUnPossess();
 }
 
+bool AFieldPlayerController::SelectBattalion(const FGuid& BattalionId)
+{
+	if (!MatchSession.IsValid() || !BattalionId.IsValid())
+	{
+		return false;
+	}
+	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	if (!Snapshot.bDetailsAuthorized || !Snapshot.Battalions.ContainsByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == BattalionId; }))
+	{
+		return false;
+	}
+	if (SelectedBattalionId == BattalionId)
+	{
+		return true;
+	}
+	SelectedBattalionId = BattalionId;
+	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>())
+	{
+		GameMode->SetSelectedBattalionMarker(BattalionId);
+	}
+	BattalionSelectionChanged.Broadcast(SelectedBattalionId);
+	return true;
+}
+
+bool AFieldPlayerController::SelectBattalionFromMap(const AFieldBattalionMarker* Marker)
+{
+	return IsValid(Marker) && Marker->IsSelectable() && SelectBattalion(Marker->GetBattalionId());
+}
+
+void AFieldPlayerController::ClearBattalionSelection()
+{
+	if (!SelectedBattalionId.IsValid())
+	{
+		return;
+	}
+	SelectedBattalionId.Invalidate();
+	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>())
+	{
+		GameMode->SetSelectedBattalionMarker(FGuid());
+	}
+	BattalionSelectionChanged.Broadcast(SelectedBattalionId);
+}
+
+void AFieldPlayerController::HandleMatchChanged()
+{
+	if (!SelectedBattalionId.IsValid() || !MatchSession.IsValid())
+	{
+		return;
+	}
+	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	if (!Snapshot.bDetailsAuthorized || !Snapshot.Battalions.ContainsByPredicate(
+		[this](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == SelectedBattalionId; }))
+	{
+		ClearBattalionSelection();
+	}
+}
+
 bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
 	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
@@ -187,6 +260,26 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 			Session->CommitSkillSelection(Hit.ImpactPoint);
 			return true;
 		}
+	}
+	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed)
+	{
+		FHitResult Hit;
+		if (GetHitResultUnderCursor(ECC_Visibility, false, Hit))
+		{
+			if (const AFieldBattalionMarker* Marker = Cast<AFieldBattalionMarker>(Hit.GetActor()))
+			{
+				SelectBattalionFromMap(Marker);
+			}
+			else
+			{
+				ClearBattalionSelection();
+			}
+		}
+		else
+		{
+			ClearBattalionSelection();
+		}
+		return true;
 	}
 	return Super::InputKey(Params);
 }

@@ -56,6 +56,9 @@ bool FFieldMatchSessionTest::RunTest(const FString&)
 	TestEqual(TEXT("Other session inventory isolated"), B->GetSnapshot().Inventory.Num(), Other.Inventory.Num());
 	TestEqual(TEXT("Earlier copy is unchanged"), Initial.Gold, 100);
 	TestTrue(TEXT("Battalion ID stable after changes"), A->GetSnapshot().Battalions[0].Id == Initial.Battalions[0].Id);
+	TestEqual(TEXT("Fixture battalion has three present members"), Initial.Battalions[0].Members.Num(), 3);
+	TestEqual(TEXT("Fixture battalion tracks one member in transit"), Initial.Battalions[0].EnRouteMembers.Num(), 1);
+	TestEqual(TEXT("Fixture battalion capacity is nine"), Initial.Battalions[0].Capacity, 9);
 	A->OnChanged().Remove(Handle);
 	if (!TestTrue(TEXT("Exit the first match"), WorldA.DestroyTestWorld(false)))
 	{
