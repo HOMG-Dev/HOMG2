@@ -7,6 +7,7 @@
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
 #include "Styling/CoreStyle.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -243,6 +244,8 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 	return Surface(List, Panel, FMargin(12));
 }
 
+FText ConditionLabel(EFieldUnitCondition Condition);
+
 TSharedRef<SWidget> MemberCard(const FText& Role, const FText& Status, const FText& Action,
 	const FOnClicked& Handler, const bool bActionEnabled = true)
 {
@@ -265,6 +268,103 @@ TSharedRef<SWidget> MemberCard(const FText& Role, const FText& Status, const FTe
 			.OnClicked(Handler)
 			[Surface(Text(Action, 10, bActionEnabled ? Accent : Muted, true), Selection, FMargin(8, 6))]
 		], Row, FMargin(10, 4));
+}
+
+TSharedRef<SWidget> EquipmentSlotControl(const FFieldMatchSnapshot& Snapshot, UFieldMatchSession* Session,
+	const FGuid& BattalionId, const FFieldMemberSnapshot& Member, const EFieldEquipmentSlot Slot)
+{
+	const bool bPrimary = Slot == EFieldEquipmentSlot::PrimarySpecialization;
+	const bool bEquipped = bPrimary ? Member.bHasPrimarySpecialization : Member.bHasSecondarySpecialization;
+	const FFieldEquipmentSnapshot& Equipped = bPrimary ? Member.PrimarySpecialization : Member.SecondarySpecialization;
+	const FText SlotLabel = bPrimary ? LOCTEXT("PrimarySpecializationSlot", "Primary specialization")
+		: LOCTEXT("SecondarySpecializationSlot", "Secondary specialization");
+	const FText EquippedLabel = bEquipped
+		? FText::Format(LOCTEXT("EquippedItemLabel", "{0} / {1}"), EquipmentShopOfferLabel(Equipped.Kind),
+			EquipmentSpecializationLabel(Equipped.Specialization))
+		: LOCTEXT("EmptyEquipmentSlot", "Empty");
+	const FGuid MemberId = Member.Id;
+	const FOnClicked UnequipHandler = FOnClicked::CreateLambda(
+		[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId, Slot]
+		{
+			if (WeakSession.IsValid()) WeakSession->UnequipEquipmentFromMember(BattalionId, MemberId, Slot);
+			return FReply::Handled();
+		});
+	const FOnGetContent GetInventoryMenu = FOnGetContent::CreateLambda(
+		[Inventory = Snapshot.Inventory, WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId, Slot]()
+		{
+			TSharedRef<SScrollBox> Options = SNew(SScrollBox)
+				.ScrollBarVisibility(EVisibility::Visible)
+				.ConsumeMouseWheel(EConsumeMouseWheel::Always);
+			for (const FFieldEquipmentSnapshot& Item : Inventory)
+			{
+				const FGuid EquipmentId = Item.Id;
+				const FText Label = FText::Format(LOCTEXT("EquipmentInventoryOption", "{0} / {1} / {2} G"),
+					EquipmentShopOfferLabel(Item.Kind), EquipmentSpecializationLabel(Item.Specialization),
+					FText::AsNumber(Item.Price));
+				Options->AddSlot().Padding(0, 0, 0, 3)
+				[
+					SNew(SButton)
+					.ButtonStyle(FCoreStyle::Get(), "NoBorder")
+					.ContentPadding(0)
+					.OnClicked(FOnClicked::CreateLambda([WeakSession, BattalionId, MemberId, Slot, EquipmentId]
+					{
+						if (WeakSession.IsValid())
+						{
+							WeakSession->EquipEquipmentToMember(BattalionId, MemberId, Slot, EquipmentId);
+						}
+						return FReply::Handled();
+					}))
+					[Surface(Text(Label, 11, Ink), Row, FMargin(8, 6))]
+				];
+			}
+			if (Inventory.IsEmpty())
+			{
+				Options->AddSlot()[Text(LOCTEXT("NoEquipmentAvailable", "No equipment in inventory"), 11, Muted)];
+			}
+			return SNew(SBox).MaxDesiredHeight(260)[Options];
+		});
+	return SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 8, 0)
+		[Text(SlotLabel, 10, Muted, true)]
+		+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+		[Text(EquippedLabel, 10, bEquipped ? Accent : Muted)]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(6, 0, 0, 0)
+		[
+			SNew(SComboButton)
+			.ContentPadding(FMargin(7, 5))
+			.IsFocusable(false)
+			.IsEnabled(Snapshot.Phase == EFieldMatchPhase::Deployment && !Snapshot.Inventory.IsEmpty())
+			.OnGetMenuContent(GetInventoryMenu)
+			.ButtonContent()[Text(bEquipped ? LOCTEXT("ReplaceEquipment", "Replace") : LOCTEXT("EquipEquipment", "Equip"), 10, Ink, true)]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0, 0, 0)
+		[FixtureButton(Text(LOCTEXT("UnequipEquipment", "Unequip"), 10, bEquipped ? Ink : Muted), Row,
+			UnequipHandler, bEquipped && Snapshot.Phase == EFieldMatchPhase::Deployment)];
+}
+
+TSharedRef<SWidget> BattalionMemberCard(const FFieldMatchSnapshot& Snapshot, UFieldMatchSession* Session,
+	const FGuid& BattalionId, const FFieldMemberSnapshot& Member, const FText& Role,
+	const FOnClicked& RemoveHandler)
+{
+	return Surface(SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()[Text(Role, 12, Ink, true)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 5)[Text(ConditionLabel(Member.Condition), 10, Muted)]
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[FixtureButton(Text(LOCTEXT("RemoveMember", "Remove"), 10, Accent, true), Selection, RemoveHandler,
+				Snapshot.Phase == EFieldMatchPhase::Deployment)]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+		[EquipmentSlotControl(Snapshot, Session, BattalionId, Member, EFieldEquipmentSlot::PrimarySpecialization)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+		[EquipmentSlotControl(Snapshot, Session, BattalionId, Member, EFieldEquipmentSlot::SecondarySpecialization)],
+		Row, FMargin(8, 7));
 }
 
 FText ConditionLabel(const EFieldUnitCondition Condition)
@@ -355,8 +455,7 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 			});
 		Members->AddSlot().Padding(0, 0, 5, 6)
 		[
-			MemberCard(Role, ConditionLabel(Battalion->Members[Index].Condition), LOCTEXT("RemoveMember", "Remove"),
-				RemoveHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)
+			BattalionMemberCard(Snapshot, Session, BattalionId, Battalion->Members[Index], Role, RemoveHandler)
 		];
 	}
 	for (int32 Index = 0; Index < Battalion->EnRouteMembers.Num(); ++Index)
