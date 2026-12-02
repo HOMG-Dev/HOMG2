@@ -1,0 +1,26 @@
+# I1 Win64 Development Package
+
+This early package verifies that the default startup map, the M1 menu, and the battlefield map are available outside the editor. It does not wait for the remaining in-match UI work.
+
+## Build and smoke test
+
+Use a Windows machine with Unreal Engine 5.8 installed and enough free space for the staged package. From the repository root, run:
+
+    .\doc\m1-i1\Package-Win64.ps1 -EngineRoot "C:\Program Files\Epic Games\UE_5.8"
+
+The script runs BuildCookRun for Win64 Development with build, cook, stage, pak, and archive enabled. The package and smoke logs are written under game/Saved/M1I1/Win64/ and are intentionally not committed.
+
+The script launches the packaged executable twice with Development-only smoke switches:
+
+- M1PackageSmokeTest starts from the configured menu, calls the same start handler used by the Start button, confirms that the battlefield GameMode starts, then exits the process.
+- M1PackageExitSmokeTest starts from the configured menu and calls the same exit handler used by the Exit button.
+
+Both runs must exit successfully and write their expected log markers. The test fails on missing-package or travel-failure log messages. These switches are compiled out of Shipping builds.
+
+## Configuration
+
+DefaultEngine.ini sets the M1 menu as the game default map, uses AM1MenuGameMode as the global default GameMode, and explicitly lists both M1 maps in MapsToCook. The battlefield map retains its map-specific field GameMode override.
+
+## Result record
+
+Record the engine version, source commit, package location, both smoke-test results, and any platform-specific limitations when running the script. The package is a Development build and is intended for early workflow verification, not distribution.

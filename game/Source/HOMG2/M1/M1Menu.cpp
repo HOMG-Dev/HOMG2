@@ -11,7 +11,11 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "TimerManager.h"
 #include "Layout/WidgetPath.h"
 #include "Kismet/KismetSystemLibrary.h"
 
@@ -133,6 +137,21 @@ void AM1MenuPlayerController::BeginPlay()
 	}
 	bShowMouseCursor = true;
 	UWidgetBlueprintLibrary::SetInputMode_UIOnlyEx(this, Menu->GetStartButton(), EMouseLockMode::DoNotLock, true);
+	if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageSmokeTest")))
+	{
+		UE_LOG(LogM1Menu, Display, TEXT("M1 package smoke: menu loaded; invoking start action"));
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			HandleStartClicked();
+		}));
+	}
+	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageExitSmokeTest")))
+	{
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			HandleExitClicked();
+		}));
+	}
 }
 
 void AM1MenuPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
