@@ -22,6 +22,7 @@ $BuildArguments = @(
 	"-platform=Win64",
 	"-clientconfig=Development",
 	"-noP4",
+	"-AdditionalBuildOptions=-NoLiveCoding",
 	"-build",
 	"-cook",
 	"-stage",
