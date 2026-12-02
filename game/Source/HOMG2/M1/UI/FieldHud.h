@@ -33,6 +33,7 @@ private:
 	FReply HandleAntiPersonnelMineClicked();
 	FReply HandleAntiTankMineClicked();
 	FReply HandleAirSupportClicked();
+	FReply HandleEquipmentShopRefreshClicked();
 
 	TSharedPtr<SWidget> Layout;
 	TWeakObjectPtr<UGameViewportClient> ViewportClient;
