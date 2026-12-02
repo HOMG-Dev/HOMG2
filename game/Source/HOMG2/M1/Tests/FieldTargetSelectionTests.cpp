@@ -83,6 +83,50 @@ bool FFieldTargetSelectionTest::RunTest(const FString&)
 	TestEqual(TEXT("Cancel preserves the previous draft"), AfterSecondCancel.DraftBattalionOrders[0].TargetLocation, EnemyTarget);
 	TestEqual(TEXT("Cancel still preserves the committed target"),
 		AfterSecondCancel.CommittedBattalionOrders[0].TargetLocation, CommittedBefore.TargetLocation);
+
+	TestTrue(TEXT("Select battalion before saving a complete order"), Controller->SelectBattalion(BattalionId));
+	TestTrue(TEXT("Begin target selection for complete order"), Session->BeginBattalionTargetSelection(BattalionId).Succeeded());
+	TestTrue(TEXT("Set target for complete order"), Controller->SubmitBattalionTargetAtLocation(EnemyTarget));
+	TestTrue(TEXT("Set aggressive tactic on draft"), Session->SetBattalionOrderDraftTactic(
+		BattalionId, EFieldBattalionTactic::Aggressive).Succeeded());
+	TestTrue(TEXT("Commit complete order"), Session->CommitBattalionOrderDraft(BattalionId).Succeeded());
+	FFieldMatchSnapshot SavedOrder = Session->GetSnapshot();
+	TestEqual(TEXT("Commit removes the order draft"), SavedOrder.DraftBattalionOrders.Num(), 0);
+	TestEqual(TEXT("Commit stores target and tactic together"), SavedOrder.CommittedBattalionOrders[0].TargetLocation, EnemyTarget);
+	TestEqual(TEXT("Commit stores aggressive tactic"), SavedOrder.CommittedBattalionOrders[0].Tactic, EFieldBattalionTactic::Aggressive);
+	Controller->ClearBattalionSelection();
+	TestTrue(TEXT("Reselect battalion after commit"), Controller->SelectBattalion(BattalionId));
+	SavedOrder = Session->GetSnapshot();
+	const FFieldBattalionOrderSnapshot* ReSelectedOrder = SavedOrder.CommittedBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	TestNotNull(TEXT("Reselection reads a committed order"), ReSelectedOrder);
+	if (ReSelectedOrder)
+	{
+		TestEqual(TEXT("Reselection preserves committed target"), ReSelectedOrder->TargetLocation, EnemyTarget);
+		TestEqual(TEXT("Reselection preserves committed tactic"), ReSelectedOrder->Tactic, EFieldBattalionTactic::Aggressive);
+	}
+
+	TestTrue(TEXT("Start a conservative order draft"), Session->BeginBattalionTargetSelection(BattalionId).Succeeded());
+	TestTrue(TEXT("Create conservative order target"), Controller->SubmitBattalionTargetAtLocation(FriendlyTarget));
+	TestTrue(TEXT("Set conservative tactic on draft"), Session->SetBattalionOrderDraftTactic(
+		BattalionId, EFieldBattalionTactic::Conservative).Succeeded());
+	TestTrue(TEXT("Commit conservative order"), Session->CommitBattalionOrderDraft(BattalionId).Succeeded());
+	FFieldMatchSnapshot ConservativeOrder = Session->GetSnapshot();
+	TestEqual(TEXT("Commit replaces saved target"), ConservativeOrder.CommittedBattalionOrders[0].TargetLocation, FriendlyTarget);
+	TestEqual(TEXT("Commit replaces saved tactic"), ConservativeOrder.CommittedBattalionOrders[0].Tactic,
+		EFieldBattalionTactic::Conservative);
+
+	TestTrue(TEXT("Start a replacement order draft"), Session->BeginBattalionTargetSelection(BattalionId).Succeeded());
+	TestTrue(TEXT("Create replacement target draft"), Controller->SubmitBattalionTargetAtLocation(EnemyTarget));
+	TestTrue(TEXT("Switch to spectating"), Session->SetTestMatchPhase(EFieldMatchPhase::Spectating));
+	TestEqual(TEXT("Tactic edits are rejected while spectating"),
+		Session->SetBattalionOrderDraftTactic(BattalionId, EFieldBattalionTactic::Aggressive).Code, EFieldCommandCode::WrongPhase);
+	TestEqual(TEXT("Order commits are rejected while spectating"),
+		Session->CommitBattalionOrderDraft(BattalionId).Code, EFieldCommandCode::WrongPhase);
+	const FFieldMatchSnapshot Spectating = Session->GetSnapshot();
+	TestEqual(TEXT("Rejected edits preserve committed target"), Spectating.CommittedBattalionOrders[0].TargetLocation, FriendlyTarget);
+	TestEqual(TEXT("Rejected edits preserve committed tactic"), Spectating.CommittedBattalionOrders[0].Tactic,
+		EFieldBattalionTactic::Conservative);
 	Session->StopClock();
 	return true;
 }

@@ -74,6 +74,12 @@ FText PhaseLabel(const EFieldMatchPhase Phase)
 	}
 }
 
+FText TacticLabel(const EFieldBattalionTactic Tactic)
+{
+	return Tactic == EFieldBattalionTactic::Aggressive
+		? LOCTEXT("AggressiveTactic", "Aggressive") : LOCTEXT("ConservativeTactic", "Conservative");
+}
+
 FText SkillPreviewLabel(const EFieldSkillType Type)
 {
 	switch (Type)
@@ -226,6 +232,26 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 		});
 	const FFieldBattalionOrderSnapshot* DraftOrder = Snapshot.DraftBattalionOrders.FindByPredicate(
 		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	const FFieldBattalionOrderSnapshot* CommittedOrder = Snapshot.CommittedBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	const FOnClicked AggressiveHandler = FOnClicked::CreateLambda(
+		[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId]
+		{
+			if (WeakSession.IsValid()) WeakSession->SetBattalionOrderDraftTactic(BattalionId, EFieldBattalionTactic::Aggressive);
+			return FReply::Handled();
+		});
+	const FOnClicked ConservativeHandler = FOnClicked::CreateLambda(
+		[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId]
+		{
+			if (WeakSession.IsValid()) WeakSession->SetBattalionOrderDraftTactic(BattalionId, EFieldBattalionTactic::Conservative);
+			return FReply::Handled();
+		});
+	const FOnClicked CommitOrderHandler = FOnClicked::CreateLambda(
+		[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId]
+		{
+			if (WeakSession.IsValid()) WeakSession->CommitBattalionOrderDraft(BattalionId);
+			return FReply::Handled();
+		});
 	const FText Roles[] = {
 		LOCTEXT("Commander", "Field commander"), LOCTEXT("Scout", "Scout"), LOCTEXT("Signal", "Signaller"),
 		LOCTEXT("Guard", "Guard"), LOCTEXT("Engineer", "Engineer"), LOCTEXT("Medic", "Medic"),
@@ -304,13 +330,34 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
 		[
-			Text(DraftOrder
-				? FText::Format(LOCTEXT("DraftOrderStatus", "Draft: {0} at {1}, {2}"),
-					DraftOrder->Type == EFieldBattalionOrderType::Defend ? LOCTEXT("Defend", "Defend") : LOCTEXT("Attack", "Attack"),
-					FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.X)),
-					FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.Y)))
-				: (bSelectingThisTarget ? LOCTEXT("TargetingHint", "Hover over friendly or enemy ground, then click") : FText::GetEmpty()),
-				10, DraftOrder ? Accent : Muted)
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				Text(DraftOrder
+					? FText::Format(LOCTEXT("DraftOrderStatus", "Draft: {0} at {1}, {2} / {3}"),
+						DraftOrder->Type == EFieldBattalionOrderType::Defend ? LOCTEXT("Defend", "Defend") : LOCTEXT("Attack", "Attack"),
+						FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.X)),
+						FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.Y)), TacticLabel(DraftOrder->Tactic))
+					: (CommittedOrder
+						? FText::Format(LOCTEXT("SavedOrderStatus", "Saved: {0} at {1}, {2} / {3}"),
+							CommittedOrder->Type == EFieldBattalionOrderType::Defend ? LOCTEXT("Defend", "Defend") : LOCTEXT("Attack", "Attack"),
+							FText::AsNumber(FMath::RoundToInt(CommittedOrder->TargetLocation.X)),
+							FText::AsNumber(FMath::RoundToInt(CommittedOrder->TargetLocation.Y)), TacticLabel(CommittedOrder->Tactic))
+						: (bSelectingThisTarget ? LOCTEXT("TargetingHint", "Hover over friendly or enemy ground, then click") : FText::GetEmpty())),
+					10, DraftOrder ? Accent : Muted)
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+			[
+				SNew(SHorizontalBox).Visibility(DraftOrder && Snapshot.Phase == EFieldMatchPhase::Deployment ? EVisibility::Visible : EVisibility::Collapsed)
+				+ SHorizontalBox::Slot().FillWidth(1)
+				[FixtureButton(Text(LOCTEXT("ConservativeButton", "Conservative"), 10,
+					DraftOrder && DraftOrder->Tactic == EFieldBattalionTactic::Conservative ? Accent : Ink, true), Row, ConservativeHandler)]
+				+ SHorizontalBox::Slot().FillWidth(1).Padding(4, 0, 0, 0)
+				[FixtureButton(Text(LOCTEXT("AggressiveButton", "Aggressive"), 10,
+					DraftOrder && DraftOrder->Tactic == EFieldBattalionTactic::Aggressive ? Accent : Ink, true), Row, AggressiveHandler)]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(4, 0, 0, 0)
+				[FixtureButton(Text(LOCTEXT("CommitOrder", "Commit"), 10, Ink, true), Selection, CommitOrderHandler)]
+			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 8)[Text(LOCTEXT("Roster", "Roster"), 13, Ink, true)]
 		+ SVerticalBox::Slot().FillHeight(1)[Members], Panel, FMargin(12));
@@ -527,6 +574,23 @@ void AFieldHud::DrawHUD()
 				DrawText(Label.ToString(), PreviewColor, Screen.X + Radius + 8.0f, Screen.Y - 8.0f, nullptr, 0.9f);
 			}
 		}
+	for (const FFieldBattalionOrderSnapshot& Committed : Snapshot.CommittedBattalionOrders)
+	{
+		FVector2D SavedScreen;
+		if (!Controller->ProjectWorldLocationToScreen(Committed.TargetLocation, SavedScreen))
+		{
+			continue;
+		}
+		const FLinearColor SavedColor = Committed.Type == EFieldBattalionOrderType::Defend
+			? FLinearColor(0.30f, 0.91f, 0.67f, 0.95f)
+			: FLinearColor(1.0f, 0.39f, 0.34f, 0.95f);
+		DrawLine(SavedScreen.X - 10.0f, SavedScreen.Y, SavedScreen.X + 10.0f, SavedScreen.Y, SavedColor, 2.0f);
+		DrawLine(SavedScreen.X, SavedScreen.Y - 10.0f, SavedScreen.X, SavedScreen.Y + 10.0f, SavedColor, 2.0f);
+		const FString SavedLabel = FString::Printf(TEXT("SAVED %s / %s"),
+			Committed.Type == EFieldBattalionOrderType::Defend ? TEXT("DEFEND") : TEXT("ATTACK"),
+			Committed.Tactic == EFieldBattalionTactic::Aggressive ? TEXT("AGGRESSIVE") : TEXT("CONSERVATIVE"));
+		DrawText(SavedLabel, SavedColor, SavedScreen.X + 13.0f, SavedScreen.Y - 8.0f, nullptr, 0.8f);
+	}
 		for (const FFieldBattalionOrderSnapshot& Draft : Snapshot.DraftBattalionOrders)
 		{
 			FVector2D DraftScreen;
