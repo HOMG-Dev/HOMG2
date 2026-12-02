@@ -41,7 +41,10 @@ enum class EFieldCommandCode : uint8
 	InvalidAmount,
 	InsufficientGold,
 	InvalidTarget,
-	NoSkillSelection
+	NoSkillSelection,
+	InvalidBattalion,
+	InvalidMember,
+	CapacityExceeded
 };
 
 USTRUCT(BlueprintType)
@@ -109,6 +112,7 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) int32 Gold = 100;
 	UPROPERTY(BlueprintReadOnly) int32 SecondsRemaining = 45;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionSnapshot> Battalions;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> AvailableMembers;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentSnapshot> Inventory;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> VisibleIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> HistoricalIntel;
@@ -160,6 +164,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	FFieldCommandResult CommitSkillSelection(FVector Location);
 	bool IsSkillSelectionActive() const { return PendingSkill != EFieldSkillType::None; }
+	UFUNCTION(BlueprintCallable, Category="M1|Roster")
+	FFieldCommandResult AddMemberToTransit(const FGuid& BattalionId, const FGuid& MemberId);
+	UFUNCTION(BlueprintCallable, Category="M1|Roster")
+	FFieldCommandResult ArriveEnRouteMember(const FGuid& BattalionId, const FGuid& MemberId);
+	UFUNCTION(BlueprintCallable, Category="M1|Roster")
+	FFieldCommandResult RemoveMemberFromBattalion(const FGuid& BattalionId, const FGuid& MemberId);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool ToggleFrontlineSample();
 

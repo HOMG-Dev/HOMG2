@@ -155,14 +155,28 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 	return Surface(List, Panel, FMargin(12));
 }
 
-TSharedRef<SWidget> MemberCard(const FText& Role, const FText& Status)
+TSharedRef<SWidget> MemberCard(const FText& Role, const FText& Status, const FText& Action,
+	const FOnClicked& Handler, const bool bActionEnabled = true)
 {
-	return Surface(SNew(SBox).HeightOverride(81).VAlign(VAlign_Center)
+	return Surface(SNew(SHorizontalBox)
+		+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 		[
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight()[Text(Role, 13, Ink, true)]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Text(Status, 11, Muted)]
-		], Row, FMargin(12, 0));
+			SNew(SBox).HeightOverride(64)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()[Text(Role, 13, Ink, true)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 5, 0, 0)[Text(Status, 11, Muted)]
+			]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+		[
+			SNew(SButton)
+			.ButtonStyle(FCoreStyle::Get(), "NoBorder")
+			.ContentPadding(0)
+			.IsEnabled(bActionEnabled)
+			.OnClicked(Handler)
+			[Surface(Text(Action, 10, bActionEnabled ? Accent : Muted, true), Selection, FMargin(8, 6))]
+		], Row, FMargin(10, 4));
 }
 
 FText ConditionLabel(const EFieldUnitCondition Condition)
@@ -175,7 +189,8 @@ FText ConditionLabel(const EFieldUnitCondition Condition)
 	}
 }
 
-TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion)
+TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
+	UFieldMatchSession* Session)
 {
 	if (!Snapshot.bDetailsAuthorized)
 	{
@@ -203,16 +218,52 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 	{
 		const int32 RoleIndex = FMath::Min(Index, static_cast<int32>(UE_ARRAY_COUNT(Roles)) - 1);
 		const FText& Role = Roles[RoleIndex];
+		const FGuid MemberId = Battalion->Members[Index].Id;
+		const FGuid BattalionId = Battalion->Id;
+		const FOnClicked RemoveHandler = FOnClicked::CreateLambda(
+			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
+			{
+				if (WeakSession.IsValid()) WeakSession->RemoveMemberFromBattalion(BattalionId, MemberId);
+				return FReply::Handled();
+			});
 		Members->AddSlot().Padding(0, 0, 5, 6)
 		[
-			MemberCard(Role, ConditionLabel(Battalion->Members[Index].Condition))
+			MemberCard(Role, ConditionLabel(Battalion->Members[Index].Condition), LOCTEXT("RemoveMember", "Remove"),
+				RemoveHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)
 		];
 	}
 	for (int32 Index = 0; Index < Battalion->EnRouteMembers.Num(); ++Index)
 	{
+		const FGuid MemberId = Battalion->EnRouteMembers[Index].Id;
+		const FGuid BattalionId = Battalion->Id;
+		const FOnClicked ArrivalHandler = FOnClicked::CreateLambda(
+			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
+			{
+				if (WeakSession.IsValid()) WeakSession->ArriveEnRouteMember(BattalionId, MemberId);
+				return FReply::Handled();
+			});
 		Members->AddSlot().Padding(0, 0, 5, 0)
 		[
-			MemberCard(LOCTEXT("EnRouteCourier", "Courier"), LOCTEXT("EnRouteMember", "En route"))
+			MemberCard(LOCTEXT("EnRouteCourier", "Reinforcement"), LOCTEXT("EnRouteMember", "En route"),
+				LOCTEXT("SimulateArrival", "Arrive"), ArrivalHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)
+		];
+	}
+	for (int32 Index = 0; Index < Snapshot.AvailableMembers.Num(); ++Index)
+	{
+		const FGuid MemberId = Snapshot.AvailableMembers[Index].Id;
+		const FGuid BattalionId = Battalion->Id;
+		const FOnClicked AddHandler = FOnClicked::CreateLambda(
+			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
+			{
+				if (WeakSession.IsValid()) WeakSession->AddMemberToTransit(BattalionId, MemberId);
+				return FReply::Handled();
+			});
+		const bool bHasCapacity = Battalion->Members.Num() + Battalion->EnRouteMembers.Num() < Battalion->Capacity;
+		Members->AddSlot().Padding(0, 0, 5, 6)
+		[
+			MemberCard(FText::Format(LOCTEXT("AvailableMember", "Available member {0}"), FText::AsNumber(Index + 1)),
+				LOCTEXT("Available", "Available pool"), LOCTEXT("SendToTransit", "Send"), AddHandler,
+				bHasCapacity && Snapshot.Phase == EFieldMatchPhase::Deployment)
 		];
 	}
 
@@ -260,6 +311,7 @@ TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const FOnClic
 }
 
 TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlayerController* Controller,
+	UFieldMatchSession* Session,
 	const FOnClicked& ReadyHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
 	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
@@ -276,7 +328,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller)]
 				+ SHorizontalBox::Slot().FillWidth(0.57f)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
-				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid())]
+				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session)]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, ReadyHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
@@ -325,7 +377,7 @@ void AFieldHud::BeginPlay()
 		}
 
 		const FFieldMatchSnapshot Snapshot = MatchSession.IsValid() ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{};
-		Layout = BuildLayout(Snapshot, FieldController.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+		Layout = BuildLayout(Snapshot, FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
@@ -444,7 +496,7 @@ void AFieldHud::HandleMatchChanged()
 	if (MatchSession.IsValid() && ViewportClient.IsValid() && LocalPlayer.IsValid())
 	{
 		RemoveLayout();
-		Layout = BuildLayout(MatchSession->GetSnapshot(), FieldController.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+		Layout = BuildLayout(MatchSession->GetSnapshot(), FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
