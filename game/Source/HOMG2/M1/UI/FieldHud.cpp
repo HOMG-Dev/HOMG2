@@ -378,7 +378,7 @@ FText ConditionLabel(const EFieldUnitCondition Condition)
 }
 
 TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
-	UFieldMatchSession* Session)
+	UFieldMatchSession* Session, const FOnClicked& UpgradeHandler)
 {
 	if (!Snapshot.bDetailsAuthorized)
 	{
@@ -494,6 +494,17 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 	return Surface(SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[Text(LOCTEXT("BattalionDetails", "BATTALION DETAILS"), 10, Accent, true)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 12)[Text(Battalion ? Battalion->Name : LOCTEXT("Vanguard", "Vanguard"), 20, Ink, true)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 8)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+			[Text(FText::Format(LOCTEXT("BattalionLevel", "LEVEL {0}"), FText::AsNumber(Battalion->Level)), 13, Accent, true)]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[FixtureButton(Text(FText::Format(LOCTEXT("TestUpgradeCost", "Test upgrade -{0} G"),
+				FText::AsNumber(UFieldMatchSession::TestBattalionUpgradeCost)), 10, Ink, true), Selection,
+				UpgradeHandler, Snapshot.Phase == EFieldMatchPhase::Deployment &&
+				Snapshot.Gold >= UFieldMatchSession::TestBattalionUpgradeCost)]
+		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			Surface(SNew(SHorizontalBox)
@@ -575,6 +586,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 	UFieldMatchSession* Session,
 	const FOnClicked& ReadyHandler,
 	const FOnClicked& RefreshShopHandler,
+	const FOnClicked& UpgradeHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
 	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
 {
@@ -591,7 +603,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
 				[EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
-				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session)]
+				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler)]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, ReadyHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
@@ -642,6 +654,7 @@ void AFieldHud::BeginPlay()
 		const FFieldMatchSnapshot Snapshot = MatchSession.IsValid() ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{};
 		Layout = BuildLayout(Snapshot, FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleBattalionUpgradeClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
@@ -824,6 +837,7 @@ void AFieldHud::HandleMatchChanged()
 		RemoveLayout();
 		Layout = BuildLayout(MatchSession->GetSnapshot(), FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleBattalionUpgradeClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
@@ -881,6 +895,15 @@ FReply AFieldHud::HandleAirSupportClicked()
 FReply AFieldHud::HandleEquipmentShopRefreshClicked()
 {
 	if (FieldController.IsValid()) FieldController->RefreshEquipmentShop();
+	return FReply::Handled();
+}
+
+FReply AFieldHud::HandleBattalionUpgradeClicked()
+{
+	if (MatchSession.IsValid() && FieldController.IsValid())
+	{
+		MatchSession->UpgradeBattalionForTest(FieldController->GetSelectedBattalionId());
+	}
 	return FReply::Handled();
 }
 

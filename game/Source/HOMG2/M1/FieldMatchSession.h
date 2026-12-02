@@ -108,6 +108,7 @@ struct FFieldBattalionSnapshot
 {
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
+	UPROPERTY(BlueprintReadOnly) int32 Level = 1;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> Members;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> EnRouteMembers;
 	UPROPERTY(BlueprintReadOnly) FText Name;
@@ -189,6 +190,7 @@ class HOMG2_API UFieldMatchSession : public UObject
 	GENERATED_BODY()
 public:
 	static constexpr int32 EquipmentShopRefreshCost = 10;
+	static constexpr int32 TestBattalionUpgradeCost = 25;
 
 	void InitializeFixture();
 
@@ -215,6 +217,8 @@ public:
 	FFieldCommandResult ValidateDeploymentCommand() const;
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	FFieldCommandResult SpendTestGold(int32 Amount);
+	UFUNCTION(BlueprintCallable, Category="M1|Upgrade")
+	FFieldCommandResult UpgradeBattalionForTest(const FGuid& BattalionId);
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
 	FFieldCommandResult RefreshEquipmentShop();
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
