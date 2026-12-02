@@ -1,6 +1,24 @@
 #include "M1/FieldMatchSession.h"
 #include "Engine/World.h"
 
+namespace
+{
+void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 RefreshIndex)
+{
+	static const FName TestEquipmentSequence[] = {
+		TEXT("TestOptic"), TEXT("TestRadio"), TEXT("TestMedkit"), TEXT("TestSmokeGrenade"), TEXT("TestArmor")
+	};
+	constexpr int32 VisibleOfferCount = 3;
+	Snapshot.EquipmentShopOffers.Reset(VisibleOfferCount);
+	for (int32 Index = 0; Index < VisibleOfferCount; ++Index)
+	{
+		FFieldEquipmentShopOfferSnapshot Offer;
+		Offer.Kind = TestEquipmentSequence[(RefreshIndex + Index) % UE_ARRAY_COUNT(TestEquipmentSequence)];
+		Snapshot.EquipmentShopOffers.Add(Offer);
+	}
+}
+}
+
 void UFieldMatchSession::InitializeFixture()
 {
 	if (State.SessionId.IsValid())
@@ -8,6 +26,7 @@ void UFieldMatchSession::InitializeFixture()
 		return;
 	}
 	State = FFieldMatchSnapshot{};
+	EquipmentShopRefreshIndex = 0;
 	State.SessionId = FGuid::NewGuid();
 	FFieldBattalionSnapshot Battalion;
 	Battalion.Id = FGuid::NewGuid();
@@ -33,6 +52,7 @@ void UFieldMatchSession::InitializeFixture()
 	Equipment.Id = FGuid::NewGuid();
 	Equipment.Kind = TEXT("TestEquipment");
 	State.Inventory.Add(Equipment);
+	SetTestEquipmentShopOffers(State, EquipmentShopRefreshIndex);
 	State.VisibleIntel.Add({FVector(900.0f, 450.0f, 30.0f), NSLOCTEXT("FieldMatch", "Contact", "Contact")});
 	State.HistoricalIntel.Reset();
 	State.Frontline = {
@@ -564,6 +584,22 @@ FFieldCommandResult UFieldMatchSession::SpendTestGold(int32 Amount)
 		return Result;
 	}
 	State.Gold -= Amount;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::RefreshEquipmentShop()
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (State.Gold < EquipmentShopRefreshCost)
+	{
+		Result.Code = EFieldCommandCode::InsufficientGold;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InsufficientShopRefreshGold", "金币不足，无法刷新装备商店。");
+		return Result;
+	}
+	State.Gold -= EquipmentShopRefreshCost;
+	SetTestEquipmentShopOffers(State, ++EquipmentShopRefreshIndex);
 	Changed.Broadcast();
 	return Result;
 }

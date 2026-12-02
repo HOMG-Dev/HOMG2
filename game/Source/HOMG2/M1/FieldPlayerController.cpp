@@ -243,6 +243,11 @@ bool AFieldPlayerController::SubmitBattalionTargetAtLocation(const FVector& Loca
 		MatchSession->SetBattalionOrderDraftTarget(Location).Succeeded();
 }
 
+bool AFieldPlayerController::RefreshEquipmentShop()
+{
+	return MatchSession.IsValid() && MatchSession->RefreshEquipmentShop().Succeeded();
+}
+
 bool AFieldPlayerController::ConsumeEscapeForSelection()
 {
 	if (!MatchSession.IsValid())
@@ -296,6 +301,11 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 	UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
 	if (Session && Params.Key == EKeys::Escape && Params.Event == IE_Pressed && ConsumeEscapeForSelection())
 	{
+		return true;
+	}
+	if (Session && Params.Key == EKeys::R && Params.Event == IE_Pressed)
+	{
+		RefreshEquipmentShop();
 		return true;
 	}
 	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed && Session->IsSkillSelectionActive())

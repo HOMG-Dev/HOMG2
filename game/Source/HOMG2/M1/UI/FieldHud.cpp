@@ -108,6 +108,40 @@ TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot)
 		[Stat(LOCTEXT("Gold", "GOLD"), FText::AsNumber(Snapshot.Gold))], Panel, FMargin(16, 10));
 }
 
+FText EquipmentShopOfferLabel(const FName Kind)
+{
+	if (Kind == TEXT("TestOptic")) return LOCTEXT("TestOptic", "Field optic");
+	if (Kind == TEXT("TestRadio")) return LOCTEXT("TestRadio", "Portable radio");
+	if (Kind == TEXT("TestMedkit")) return LOCTEXT("TestMedkit", "Medical kit");
+	if (Kind == TEXT("TestSmokeGrenade")) return LOCTEXT("TestSmokeGrenade", "Smoke grenade");
+	if (Kind == TEXT("TestArmor")) return LOCTEXT("TestArmor", "Field armor");
+	return LOCTEXT("UnknownEquipmentOffer", "Unknown equipment");
+}
+
+TSharedRef<SWidget> EquipmentShopPanel(const FFieldMatchSnapshot& Snapshot, const FOnClicked& RefreshHandler)
+{
+	TSharedRef<SHorizontalBox> Offers = SNew(SHorizontalBox);
+	for (const FFieldEquipmentShopOfferSnapshot& Offer : Snapshot.EquipmentShopOffers)
+	{
+		Offers->AddSlot().FillWidth(1).Padding(0, 0, 6, 0)
+		[
+			Surface(Text(EquipmentShopOfferLabel(Offer.Kind), 12, Ink, true), Row, FMargin(10, 12))
+		];
+	}
+	return Surface(SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
+			[Text(LOCTEXT("EquipmentShop", "EQUIPMENT SHOP"), 10, Accent, true)]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[FixtureButton(Text(FText::Format(LOCTEXT("RefreshShop", "Refresh  R  /  {0} G"),
+				FText::AsNumber(UFieldMatchSession::EquipmentShopRefreshCost)), 10, Ink, true), Selection,
+				RefreshHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)[Offers], Panel, FMargin(12));
+}
+
 TSharedRef<SWidget> RosterButton(const FFieldBattalionSnapshot& Battalion, bool bSelected,
 	const FOnClicked& Handler)
 {
@@ -394,6 +428,7 @@ TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const FOnClic
 TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlayerController* Controller,
 	UFieldMatchSession* Session,
 	const FOnClicked& ReadyHandler,
+	const FOnClicked& RefreshShopHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
 	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
 {
@@ -407,7 +442,8 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				SNew(SHorizontalBox).Visibility(EVisibility::SelfHitTestInvisible)
 				+ SHorizontalBox::Slot().FillWidth(0.19f)
 				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller)]
-				+ SHorizontalBox::Slot().FillWidth(0.57f)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
+				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
+				[EquipmentShopPanel(Snapshot, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
 				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session)]
 			]
@@ -459,6 +495,7 @@ void AFieldHud::BeginPlay()
 
 		const FFieldMatchSnapshot Snapshot = MatchSession.IsValid() ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{};
 		Layout = BuildLayout(Snapshot, FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
@@ -640,6 +677,7 @@ void AFieldHud::HandleMatchChanged()
 	{
 		RemoveLayout();
 		Layout = BuildLayout(MatchSession->GetSnapshot(), FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
@@ -691,6 +729,12 @@ FReply AFieldHud::HandleAntiTankMineClicked()
 FReply AFieldHud::HandleAirSupportClicked()
 {
 	if (MatchSession.IsValid()) MatchSession->BeginSkillSelection(EFieldSkillType::AirSupport);
+	return FReply::Handled();
+}
+
+FReply AFieldHud::HandleEquipmentShopRefreshClicked()
+{
+	if (FieldController.IsValid()) FieldController->RefreshEquipmentShop();
 	return FReply::Handled();
 }
 

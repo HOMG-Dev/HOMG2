@@ -101,6 +101,13 @@ struct FFieldEquipmentSnapshot
 };
 
 USTRUCT(BlueprintType)
+struct FFieldEquipmentShopOfferSnapshot
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly) FName Kind;
+};
+
+USTRUCT(BlueprintType)
 struct FFieldIntelSnapshot
 {
 	GENERATED_BODY()
@@ -139,6 +146,7 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionSnapshot> Battalions;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> AvailableMembers;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentSnapshot> Inventory;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentShopOfferSnapshot> EquipmentShopOffers;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> VisibleIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> HistoricalIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FVector> Frontline;
@@ -158,6 +166,8 @@ class HOMG2_API UFieldMatchSession : public UObject
 {
 	GENERATED_BODY()
 public:
+	static constexpr int32 EquipmentShopRefreshCost = 10;
+
 	void InitializeFixture();
 
 	UFUNCTION(BlueprintPure, Category="M1|Match")
@@ -183,6 +193,8 @@ public:
 	FFieldCommandResult ValidateDeploymentCommand() const;
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	FFieldCommandResult SpendTestGold(int32 Amount);
+	UFUNCTION(BlueprintCallable, Category="M1|Shop")
+	FFieldCommandResult RefreshEquipmentShop();
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool SetTestWound();
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
@@ -226,6 +238,7 @@ private:
 	float SpectatingDuration = 45.0f;
 	float SettlementDuration = 5.0f;
 	EFieldSkillType PendingSkill = EFieldSkillType::None;
+	int32 EquipmentShopRefreshIndex = 0;
 	FFieldMatchSnapshot State;
 	FFieldMatchChanged Changed;
 };

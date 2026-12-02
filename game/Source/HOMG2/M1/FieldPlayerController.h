@@ -24,6 +24,8 @@ public:
 	bool SelectBattalionFromMap(const AFieldBattalionMarker* Marker);
 	bool GetBattalionTargetPreview(FVector& OutLocation, EFieldBattalionOrderType& OutType) const;
 	bool SubmitBattalionTargetAtLocation(const FVector& Location);
+	bool RefreshEquipmentShop();
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	bool ConsumeEscapeForSelection();
 	void ClearBattalionSelection();
 	FGuid GetSelectedBattalionId() const { return SelectedBattalionId; }
@@ -39,7 +41,6 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void SetupInputComponent() override;
 	virtual void OnUnPossess() override;
-	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 
 private:
 	void AddNegatedKey(FKey Key, bool bNegateX, bool bNegateY);
