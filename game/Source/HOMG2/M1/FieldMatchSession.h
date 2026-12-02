@@ -22,6 +22,13 @@ enum class EFieldUnitCondition : uint8
 };
 
 UENUM(BlueprintType)
+enum class EFieldEquipmentSlot : uint8
+{
+	PrimarySpecialization,
+	SecondarySpecialization
+};
+
+UENUM(BlueprintType)
 enum class EFieldSkillType : uint8
 {
 	None,
@@ -46,7 +53,9 @@ enum class EFieldCommandCode : uint8
 	InvalidMember,
 	CapacityExceeded,
 	NoTargetSelection,
-	OfferUnavailable
+	OfferUnavailable,
+	EquipmentUnavailable,
+	EmptyEquipmentSlot
 };
 
 UENUM(BlueprintType)
@@ -73,11 +82,25 @@ struct FFieldCommandResult
 };
 
 USTRUCT(BlueprintType)
+struct FFieldEquipmentSnapshot
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly) FGuid Id;
+	UPROPERTY(BlueprintReadOnly) FName Kind;
+	UPROPERTY(BlueprintReadOnly) FName Specialization;
+	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
+};
+
+USTRUCT(BlueprintType)
 struct FFieldMemberSnapshot
 {
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
 	UPROPERTY(BlueprintReadOnly) EFieldUnitCondition Condition = EFieldUnitCondition::Healthy;
+	UPROPERTY(BlueprintReadOnly) bool bHasPrimarySpecialization = false;
+	UPROPERTY(BlueprintReadOnly) FFieldEquipmentSnapshot PrimarySpecialization;
+	UPROPERTY(BlueprintReadOnly) bool bHasSecondarySpecialization = false;
+	UPROPERTY(BlueprintReadOnly) FFieldEquipmentSnapshot SecondarySpecialization;
 };
 
 USTRUCT(BlueprintType)
@@ -91,16 +114,6 @@ struct FFieldBattalionSnapshot
 	UPROPERTY(BlueprintReadOnly) EFieldUnitCondition Condition = EFieldUnitCondition::Healthy;
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly) int32 Capacity = 9;
-};
-
-USTRUCT(BlueprintType)
-struct FFieldEquipmentSnapshot
-{
-	GENERATED_BODY()
-	UPROPERTY(BlueprintReadOnly) FGuid Id;
-	UPROPERTY(BlueprintReadOnly) FName Kind;
-	UPROPERTY(BlueprintReadOnly) FName Specialization;
-	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -206,6 +219,12 @@ public:
 	FFieldCommandResult RefreshEquipmentShop();
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
 	FFieldCommandResult PurchaseEquipmentShopOffer(const FGuid& OfferId);
+	UFUNCTION(BlueprintCallable, Category="M1|Equipment")
+	FFieldCommandResult EquipEquipmentToMember(const FGuid& BattalionId, const FGuid& MemberId,
+		EFieldEquipmentSlot Slot, const FGuid& EquipmentId);
+	UFUNCTION(BlueprintCallable, Category="M1|Equipment")
+	FFieldCommandResult UnequipEquipmentFromMember(const FGuid& BattalionId, const FGuid& MemberId,
+		EFieldEquipmentSlot Slot);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool SetTestWound();
 	UFUNCTION(BlueprintCallable, Category="M1|Match")

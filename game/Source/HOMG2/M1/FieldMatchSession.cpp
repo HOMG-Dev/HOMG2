@@ -397,7 +397,20 @@ FFieldCommandResult UFieldMatchSession::RemoveMemberFromBattalion(const FGuid& B
 		Result.Reason = NSLOCTEXT("FieldMatch", "MemberNotPresent", "Member is not currently in this battalion.");
 		return Result;
 	}
-	State.AvailableMembers.Add(Battalion->Members[MemberIndex]);
+	FFieldMemberSnapshot RemovedMember = Battalion->Members[MemberIndex];
+	if (RemovedMember.bHasPrimarySpecialization)
+	{
+		State.Inventory.Add(RemovedMember.PrimarySpecialization);
+		RemovedMember.bHasPrimarySpecialization = false;
+		RemovedMember.PrimarySpecialization = FFieldEquipmentSnapshot{};
+	}
+	if (RemovedMember.bHasSecondarySpecialization)
+	{
+		State.Inventory.Add(RemovedMember.SecondarySpecialization);
+		RemovedMember.bHasSecondarySpecialization = false;
+		RemovedMember.SecondarySpecialization = FFieldEquipmentSnapshot{};
+	}
+	State.AvailableMembers.Add(RemovedMember);
 	Battalion->Members.RemoveAt(MemberIndex);
 	Changed.Broadcast();
 	return Result;
@@ -665,6 +678,149 @@ FFieldCommandResult UFieldMatchSession::PurchaseEquipmentShopOffer(const FGuid& 
 	Offer->bSold = true;
 	State.EquipmentShopMessage = NSLOCTEXT("FieldMatch", "EquipmentPurchaseSucceeded", "装备已加入库存。");
 	State.bEquipmentShopMessageIsError = false;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::EquipEquipmentToMember(const FGuid& BattalionId, const FGuid& MemberId,
+	const EFieldEquipmentSlot Slot, const FGuid& EquipmentId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (!State.bDetailsAuthorized)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentDetailsUnavailable", "当前无法查看或修改士兵装备。");
+		return Result;
+	}
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentInvalidBattalion", "目标营已不可用。");
+		return Result;
+	}
+	FFieldMemberSnapshot* Member = Battalion->Members.FindByPredicate(
+		[&MemberId](const FFieldMemberSnapshot& Candidate) { return Candidate.Id == MemberId; });
+	if (!Member)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentMemberNotPresent", "士兵不在当前营中。");
+		return Result;
+	}
+	FFieldEquipmentSnapshot* EquippedItem = nullptr;
+	bool* bHasEquippedItem = nullptr;
+	switch (Slot)
+	{
+	case EFieldEquipmentSlot::PrimarySpecialization:
+		EquippedItem = &Member->PrimarySpecialization;
+		bHasEquippedItem = &Member->bHasPrimarySpecialization;
+		break;
+	case EFieldEquipmentSlot::SecondarySpecialization:
+		EquippedItem = &Member->SecondarySpecialization;
+		bHasEquippedItem = &Member->bHasSecondarySpecialization;
+		break;
+	default:
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidEquipmentSlot", "特化槽位无效。");
+		return Result;
+	}
+	const int32 InventoryIndex = State.Inventory.IndexOfByPredicate(
+		[&EquipmentId](const FFieldEquipmentSnapshot& Item) { return Item.Id == EquipmentId; });
+	if (!EquipmentId.IsValid() || InventoryIndex == INDEX_NONE)
+	{
+		Result.Code = EFieldCommandCode::EquipmentUnavailable;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentNotInInventory", "该装备已不在库存中。");
+		return Result;
+	}
+	const bool bAlreadyEquipped = State.Battalions.ContainsByPredicate([&EquipmentId](const FFieldBattalionSnapshot& CandidateBattalion)
+	{
+		return CandidateBattalion.Members.ContainsByPredicate([&EquipmentId](const FFieldMemberSnapshot& CandidateMember)
+		{
+			return (CandidateMember.bHasPrimarySpecialization && CandidateMember.PrimarySpecialization.Id == EquipmentId) ||
+				(CandidateMember.bHasSecondarySpecialization && CandidateMember.SecondarySpecialization.Id == EquipmentId);
+		});
+	});
+	if (bAlreadyEquipped)
+	{
+		Result.Code = EFieldCommandCode::EquipmentUnavailable;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentAlreadyEquipped", "该装备已装配到其他槽位。");
+		return Result;
+	}
+
+	const FFieldEquipmentSnapshot NewItem = State.Inventory[InventoryIndex];
+	if (*bHasEquippedItem)
+	{
+		State.Inventory.Add(*EquippedItem);
+	}
+	State.Inventory.RemoveAt(InventoryIndex);
+	*EquippedItem = NewItem;
+	*bHasEquippedItem = true;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::UnequipEquipmentFromMember(const FGuid& BattalionId, const FGuid& MemberId,
+	const EFieldEquipmentSlot Slot)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (!State.bDetailsAuthorized)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentDetailsUnavailable", "当前无法查看或修改士兵装备。");
+		return Result;
+	}
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentInvalidBattalion", "目标营已不可用。");
+		return Result;
+	}
+	FFieldMemberSnapshot* Member = Battalion->Members.FindByPredicate(
+		[&MemberId](const FFieldMemberSnapshot& Candidate) { return Candidate.Id == MemberId; });
+	if (!Member)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentMemberNotPresent", "士兵不在当前营中。");
+		return Result;
+	}
+	FFieldEquipmentSnapshot* EquippedItem = nullptr;
+	bool* bHasEquippedItem = nullptr;
+	switch (Slot)
+	{
+	case EFieldEquipmentSlot::PrimarySpecialization:
+		EquippedItem = &Member->PrimarySpecialization;
+		bHasEquippedItem = &Member->bHasPrimarySpecialization;
+		break;
+	case EFieldEquipmentSlot::SecondarySpecialization:
+		EquippedItem = &Member->SecondarySpecialization;
+		bHasEquippedItem = &Member->bHasSecondarySpecialization;
+		break;
+	default:
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidEquipmentSlot", "特化槽位无效。");
+		return Result;
+	}
+	if (!*bHasEquippedItem || !EquippedItem->Id.IsValid())
+	{
+		Result.Code = EFieldCommandCode::EmptyEquipmentSlot;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentSlotEmpty", "该特化槽当前为空。");
+		return Result;
+	}
+	if (State.Inventory.ContainsByPredicate([EquippedItem](const FFieldEquipmentSnapshot& Item)
+		{ return Item.Id == EquippedItem->Id; }))
+	{
+		Result.Code = EFieldCommandCode::EquipmentUnavailable;
+		Result.Reason = NSLOCTEXT("FieldMatch", "EquipmentDuplicateOwnership", "装备所有权状态异常，无法卸下。");
+		return Result;
+	}
+	State.Inventory.Add(*EquippedItem);
+	*EquippedItem = FFieldEquipmentSnapshot{};
+	*bHasEquippedItem = false;
 	Changed.Broadcast();
 	return Result;
 }
