@@ -616,6 +616,37 @@ FFieldCommandResult UFieldMatchSession::SpendTestGold(int32 Amount)
 	return Result;
 }
 
+FFieldCommandResult UFieldMatchSession::UpgradeBattalionForTest(const FGuid& BattalionId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (!State.bDetailsAuthorized)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeDetailsUnavailable", "当前无法查看或升级该营。");
+		return Result;
+	}
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeInvalidBattalion", "目标营已不可用。");
+		return Result;
+	}
+	if (State.Gold < TestBattalionUpgradeCost)
+	{
+		Result.Code = EFieldCommandCode::InsufficientGold;
+		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeInsufficientGold", "金币不足，无法进行测试升级。");
+		return Result;
+	}
+
+	State.Gold -= TestBattalionUpgradeCost;
+	++Battalion->Level;
+	Changed.Broadcast();
+	return Result;
+}
+
 FFieldCommandResult UFieldMatchSession::RefreshEquipmentShop()
 {
 	FFieldCommandResult Result = ValidateDeploymentCommand();

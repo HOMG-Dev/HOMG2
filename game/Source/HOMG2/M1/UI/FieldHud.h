@@ -34,6 +34,7 @@ private:
 	FReply HandleAntiTankMineClicked();
 	FReply HandleAirSupportClicked();
 	FReply HandleEquipmentShopRefreshClicked();
+	FReply HandleBattalionUpgradeClicked();
 
 	TSharedPtr<SWidget> Layout;
 	TWeakObjectPtr<UGameViewportClient> ViewportClient;
