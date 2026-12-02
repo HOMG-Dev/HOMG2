@@ -22,7 +22,7 @@ $BuildArguments = @(
 	"-platform=Win64",
 	"-clientconfig=Development",
 	"-noP4",
-	"-AdditionalBuildOptions=-NoLiveCoding",
+	"-ubtargs=-NoLiveCoding -NoHotReloadFromIDE",
 	"-build",
 	"-cook",
 	"-stage",
