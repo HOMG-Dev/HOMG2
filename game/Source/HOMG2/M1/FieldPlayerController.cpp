@@ -215,6 +215,53 @@ bool AFieldPlayerController::SelectBattalionFromMap(const AFieldBattalionMarker*
 	return IsValid(Marker) && Marker->IsSelectable() && SelectBattalion(Marker->GetBattalionId());
 }
 
+bool AFieldPlayerController::GetBattalionTargetPreview(FVector& OutLocation, EFieldBattalionOrderType& OutType) const
+{
+	if (!MatchSession.IsValid() || !MatchSession->IsBattalionTargetSelectionActive())
+	{
+		return false;
+	}
+	FHitResult Hit;
+	if (!GetHitResultUnderCursor(ECC_Visibility, false, Hit) || !Hit.bBlockingHit)
+	{
+		return false;
+	}
+	const FVector Candidate = Hit.ImpactPoint;
+	if (!FMath::IsFinite(Candidate.X) || !FMath::IsFinite(Candidate.Y) || !FMath::IsFinite(Candidate.Z) ||
+		Candidate.X < -5000.0f || Candidate.X > 5000.0f || Candidate.Y < -3000.0f || Candidate.Y > 3000.0f)
+	{
+		return false;
+	}
+	OutLocation = Candidate;
+	OutType = UFieldMatchSession::ClassifyBattalionOrderTarget(Candidate);
+	return true;
+}
+
+bool AFieldPlayerController::SubmitBattalionTargetAtLocation(const FVector& Location)
+{
+	return MatchSession.IsValid() && MatchSession->IsBattalionTargetSelectionActive() &&
+		MatchSession->SetBattalionOrderDraftTarget(Location).Succeeded();
+}
+
+bool AFieldPlayerController::ConsumeEscapeForSelection()
+{
+	if (!MatchSession.IsValid())
+	{
+		return false;
+	}
+	if (MatchSession->IsSkillSelectionActive())
+	{
+		MatchSession->CancelSkillSelection();
+		return true;
+	}
+	if (MatchSession->IsBattalionTargetSelectionActive())
+	{
+		MatchSession->CancelBattalionTargetSelection();
+		return true;
+	}
+	return false;
+}
+
 void AFieldPlayerController::ClearBattalionSelection()
 {
 	if (!SelectedBattalionId.IsValid())
@@ -247,9 +294,8 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
 	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
 	UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
-	if (Session && Params.Key == EKeys::Escape && Params.Event == IE_Pressed && Session->IsSkillSelectionActive())
+	if (Session && Params.Key == EKeys::Escape && Params.Event == IE_Pressed && ConsumeEscapeForSelection())
 	{
-		Session->CancelSkillSelection();
 		return true;
 	}
 	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed && Session->IsSkillSelectionActive())
@@ -258,8 +304,18 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 		if (GetHitResultUnderCursor(ECC_Visibility, false, Hit) && Hit.bBlockingHit)
 		{
 			Session->CommitSkillSelection(Hit.ImpactPoint);
-			return true;
 		}
+		return true;
+	}
+	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed &&
+		Session->IsBattalionTargetSelectionActive())
+	{
+		FHitResult Hit;
+		if (GetHitResultUnderCursor(ECC_Visibility, false, Hit) && Hit.bBlockingHit)
+		{
+			SubmitBattalionTargetAtLocation(Hit.ImpactPoint);
+		}
+		return true;
 	}
 	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed)
 	{
