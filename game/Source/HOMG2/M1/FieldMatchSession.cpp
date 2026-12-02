@@ -5,15 +5,29 @@ namespace
 {
 void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 RefreshIndex)
 {
-	static const FName TestEquipmentSequence[] = {
-		TEXT("TestOptic"), TEXT("TestRadio"), TEXT("TestMedkit"), TEXT("TestSmokeGrenade"), TEXT("TestArmor")
+	struct FTestShopEntry
+	{
+		const TCHAR* Kind;
+		const TCHAR* Specialization;
+		int32 Price;
+	};
+	static const FTestShopEntry TestEquipmentSequence[] = {
+		{TEXT("TestOptic"), TEXT("Recon"), 30},
+		{TEXT("TestRadio"), TEXT("Command"), 25},
+		{TEXT("TestMedkit"), TEXT("Medical"), 20},
+		{TEXT("TestSmokeGrenade"), TEXT("Suppression"), 15},
+		{TEXT("TestArmor"), TEXT("Defense"), 40}
 	};
 	constexpr int32 VisibleOfferCount = 3;
 	Snapshot.EquipmentShopOffers.Reset(VisibleOfferCount);
 	for (int32 Index = 0; Index < VisibleOfferCount; ++Index)
 	{
 		FFieldEquipmentShopOfferSnapshot Offer;
-		Offer.Kind = TestEquipmentSequence[(RefreshIndex + Index) % UE_ARRAY_COUNT(TestEquipmentSequence)];
+		const FTestShopEntry& Entry = TestEquipmentSequence[(RefreshIndex + Index) % UE_ARRAY_COUNT(TestEquipmentSequence)];
+		Offer.Id = FGuid::NewGuid();
+		Offer.Kind = Entry.Kind;
+		Offer.Specialization = Entry.Specialization;
+		Offer.Price = Entry.Price;
 		Snapshot.EquipmentShopOffers.Add(Offer);
 	}
 }
@@ -51,6 +65,7 @@ void UFieldMatchSession::InitializeFixture()
 	FFieldEquipmentSnapshot Equipment;
 	Equipment.Id = FGuid::NewGuid();
 	Equipment.Kind = TEXT("TestEquipment");
+	Equipment.Specialization = TEXT("General");
 	State.Inventory.Add(Equipment);
 	SetTestEquipmentShopOffers(State, EquipmentShopRefreshIndex);
 	State.VisibleIntel.Add({FVector(900.0f, 450.0f, 30.0f), NSLOCTEXT("FieldMatch", "Contact", "Contact")});
@@ -600,6 +615,56 @@ FFieldCommandResult UFieldMatchSession::RefreshEquipmentShop()
 	}
 	State.Gold -= EquipmentShopRefreshCost;
 	SetTestEquipmentShopOffers(State, ++EquipmentShopRefreshIndex);
+	State.EquipmentShopMessage = FText::GetEmpty();
+	State.bEquipmentShopMessageIsError = false;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::PurchaseEquipmentShopOffer(const FGuid& OfferId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	auto RejectPurchase = [this, &Result](const EFieldCommandCode Code, const FText& Reason)
+	{
+		Result.Code = Code;
+		Result.Reason = Reason;
+		State.EquipmentShopMessage = Reason;
+		State.bEquipmentShopMessageIsError = true;
+		Changed.Broadcast();
+		return Result;
+	};
+	if (!Result.Succeeded())
+	{
+		return RejectPurchase(Result.Code, Result.Reason);
+	}
+	FFieldEquipmentShopOfferSnapshot* Offer = State.EquipmentShopOffers.FindByPredicate(
+		[&OfferId](const FFieldEquipmentShopOfferSnapshot& Candidate) { return Candidate.Id == OfferId; });
+	if (!OfferId.IsValid() || !Offer || Offer->bSold)
+	{
+		return RejectPurchase(EFieldCommandCode::OfferUnavailable,
+			NSLOCTEXT("FieldMatch", "ShopOfferUnavailable", "该装备已售出或已不可用。"));
+	}
+	if (Offer->Price <= 0)
+	{
+		return RejectPurchase(EFieldCommandCode::InvalidAmount,
+			NSLOCTEXT("FieldMatch", "InvalidShopOfferPrice", "该装备价格无效。"));
+	}
+	if (State.Gold < Offer->Price)
+	{
+		return RejectPurchase(EFieldCommandCode::InsufficientGold,
+			NSLOCTEXT("FieldMatch", "InsufficientPurchaseGold", "金币不足，无法购买该装备。"));
+	}
+
+	FFieldEquipmentSnapshot Item;
+	Item.Id = Offer->Id;
+	Item.Kind = Offer->Kind;
+	Item.Specialization = Offer->Specialization;
+	Item.Price = Offer->Price;
+	State.Inventory.Add(Item);
+	State.Gold -= Offer->Price;
+	Offer->bSold = true;
+	State.EquipmentShopMessage = NSLOCTEXT("FieldMatch", "EquipmentPurchaseSucceeded", "装备已加入库存。");
+	State.bEquipmentShopMessageIsError = false;
 	Changed.Broadcast();
 	return Result;
 }
