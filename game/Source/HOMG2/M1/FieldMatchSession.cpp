@@ -22,6 +22,12 @@ void UFieldMatchSession::InitializeFixture()
 	FFieldMemberSnapshot Courier;
 	Courier.Id = FGuid::NewGuid();
 	Battalion.EnRouteMembers.Add(Courier);
+	for (int32 Index = 0; Index < 6; ++Index)
+	{
+		FFieldMemberSnapshot Member;
+		Member.Id = FGuid::NewGuid();
+		State.AvailableMembers.Add(Member);
+	}
 	State.Battalions.Add(Battalion);
 	FFieldEquipmentSnapshot Equipment;
 	Equipment.Id = FGuid::NewGuid();
@@ -106,6 +112,97 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 	}
 	State.SkillPreviews.Add({PendingSkill, Location});
 	PendingSkill = EFieldSkillType::None;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::AddMemberToTransit(const FGuid& BattalionId, const FGuid& MemberId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidBattalion", "Invalid battalion.");
+		return Result;
+	}
+	const int32 AvailableIndex = State.AvailableMembers.IndexOfByPredicate(
+		[&MemberId](const FFieldMemberSnapshot& Member) { return Member.Id == MemberId; });
+	if (AvailableIndex == INDEX_NONE)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "MemberUnavailable", "Member is not available.");
+		return Result;
+	}
+	if (Battalion->Members.Num() + Battalion->EnRouteMembers.Num() >= Battalion->Capacity)
+	{
+		Result.Code = EFieldCommandCode::CapacityExceeded;
+		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionFull", "Battalion capacity reached.");
+		return Result;
+	}
+	Battalion->EnRouteMembers.Add(State.AvailableMembers[AvailableIndex]);
+	State.AvailableMembers.RemoveAt(AvailableIndex);
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::ArriveEnRouteMember(const FGuid& BattalionId, const FGuid& MemberId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidBattalionArrival", "Invalid battalion.");
+		return Result;
+	}
+	const int32 EnRouteIndex = Battalion->EnRouteMembers.IndexOfByPredicate(
+		[&MemberId](const FFieldMemberSnapshot& Member) { return Member.Id == MemberId; });
+	if (EnRouteIndex == INDEX_NONE)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "MemberNotEnRoute", "Member is not en route to this battalion.");
+		return Result;
+	}
+	if (Battalion->Members.Num() >= Battalion->Capacity)
+	{
+		Result.Code = EFieldCommandCode::CapacityExceeded;
+		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionFullOnArrival", "Battalion capacity reached before arrival.");
+		return Result;
+	}
+	FFieldMemberSnapshot ArrivedMember = Battalion->EnRouteMembers[EnRouteIndex];
+	Battalion->EnRouteMembers.RemoveAt(EnRouteIndex);
+	Battalion->Members.Add(ArrivedMember);
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::RemoveMemberFromBattalion(const FGuid& BattalionId, const FGuid& MemberId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	FFieldBattalionSnapshot* Battalion = State.Battalions.FindByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == BattalionId; });
+	if (!Battalion)
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidBattalionRemoval", "Invalid battalion.");
+		return Result;
+	}
+	const int32 MemberIndex = Battalion->Members.IndexOfByPredicate(
+		[&MemberId](const FFieldMemberSnapshot& Member) { return Member.Id == MemberId; });
+	if (MemberIndex == INDEX_NONE)
+	{
+		Result.Code = EFieldCommandCode::InvalidMember;
+		Result.Reason = NSLOCTEXT("FieldMatch", "MemberNotPresent", "Member is not currently in this battalion.");
+		return Result;
+	}
+	State.AvailableMembers.Add(Battalion->Members[MemberIndex]);
+	Battalion->Members.RemoveAt(MemberIndex);
 	Changed.Broadcast();
 	return Result;
 }
