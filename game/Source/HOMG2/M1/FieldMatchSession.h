@@ -55,6 +55,13 @@ enum class EFieldBattalionOrderType : uint8
 	Attack
 };
 
+UENUM(BlueprintType)
+enum class EFieldBattalionTactic : uint8
+{
+	Conservative,
+	Aggressive
+};
+
 USTRUCT(BlueprintType)
 struct FFieldCommandResult
 {
@@ -116,6 +123,7 @@ struct FFieldBattalionOrderSnapshot
 	UPROPERTY(BlueprintReadOnly) FGuid BattalionId;
 	UPROPERTY(BlueprintReadOnly) FVector TargetLocation = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly) EFieldBattalionOrderType Type = EFieldBattalionOrderType::Defend;
+	UPROPERTY(BlueprintReadOnly) EFieldBattalionTactic Tactic = EFieldBattalionTactic::Conservative;
 };
 
 // A value copy: changing it never changes the session.
@@ -168,6 +176,7 @@ public:
 	bool SetGold(int32 Gold);
 	bool RemoveEquipment(const FGuid& EquipmentId);
 	bool SetTestCommittedBattalionOrder(const FGuid& BattalionId, const FVector& Location);
+	bool SetTestMatchPhase(EFieldMatchPhase Phase);
 #endif
 
 	// Shared phase gate for deployment operations; check before any mutation.
@@ -191,6 +200,10 @@ public:
 	FFieldCommandResult CancelBattalionTargetSelection();
 	UFUNCTION(BlueprintCallable, Category="M1|Orders")
 	FFieldCommandResult SetBattalionOrderDraftTarget(const FVector& Location);
+	UFUNCTION(BlueprintCallable, Category="M1|Orders")
+	FFieldCommandResult SetBattalionOrderDraftTactic(const FGuid& BattalionId, EFieldBattalionTactic Tactic);
+	UFUNCTION(BlueprintCallable, Category="M1|Orders")
+	FFieldCommandResult CommitBattalionOrderDraft(const FGuid& BattalionId);
 	bool IsBattalionTargetSelectionActive() const { return State.TargetSelectionBattalionId.IsValid(); }
 	static EFieldBattalionOrderType ClassifyBattalionOrderTarget(const FVector& Location);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")

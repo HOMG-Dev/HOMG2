@@ -197,6 +197,11 @@ FFieldCommandResult UFieldMatchSession::SetBattalionOrderDraftTarget(const FVect
 	Draft.BattalionId = BattalionId;
 	Draft.TargetLocation = Location;
 	Draft.Type = ClassifyBattalionOrderTarget(Location);
+	const FFieldBattalionOrderSnapshot* ExistingDraft = State.DraftBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	const FFieldBattalionOrderSnapshot* ExistingOrder = State.CommittedBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	Draft.Tactic = ExistingDraft ? ExistingDraft->Tactic : ExistingOrder ? ExistingOrder->Tactic : EFieldBattalionTactic::Conservative;
 	const int32 ExistingIndex = State.DraftBattalionOrders.IndexOfByPredicate(
 		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
 	if (ExistingIndex == INDEX_NONE)
@@ -208,6 +213,66 @@ FFieldCommandResult UFieldMatchSession::SetBattalionOrderDraftTarget(const FVect
 		State.DraftBattalionOrders[ExistingIndex] = Draft;
 	}
 	State.TargetSelectionBattalionId.Invalidate();
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::SetBattalionOrderDraftTactic(const FGuid& BattalionId,
+	const EFieldBattalionTactic Tactic)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (Tactic != EFieldBattalionTactic::Aggressive && Tactic != EFieldBattalionTactic::Conservative)
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidBattalionTactic", "无效的营战术。");
+		return Result;
+	}
+	FFieldBattalionOrderSnapshot* Draft = State.DraftBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	if (!Draft)
+	{
+		Result.Code = EFieldCommandCode::NoTargetSelection;
+		Result.Reason = NSLOCTEXT("FieldMatch", "NoBattalionOrderDraft", "请先为营选择目标。");
+		return Result;
+	}
+	Draft->Tactic = Tactic;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::CommitBattalionOrderDraft(const FGuid& BattalionId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (State.TargetSelectionBattalionId == BattalionId)
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionTargetSelectionActive", "请先完成目标选点。");
+		return Result;
+	}
+	const FFieldBattalionOrderSnapshot* Draft = State.DraftBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	if (!Draft)
+	{
+		Result.Code = EFieldCommandCode::NoTargetSelection;
+		Result.Reason = NSLOCTEXT("FieldMatch", "NoBattalionOrderDraft", "请先为营选择目标。");
+		return Result;
+	}
+	if (!State.Battalions.ContainsByPredicate([&BattalionId](const FFieldBattalionSnapshot& Battalion)
+		{ return Battalion.Id == BattalionId; }))
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "CommitInvalidBattalion", "目标营已不可用。");
+		return Result;
+	}
+	const FFieldBattalionOrderSnapshot Committed = *Draft;
+	const int32 ExistingIndex = State.CommittedBattalionOrders.IndexOfByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	if (ExistingIndex == INDEX_NONE) State.CommittedBattalionOrders.Add(Committed);
+	else State.CommittedBattalionOrders[ExistingIndex] = Committed;
+	State.DraftBattalionOrders.RemoveAll([&BattalionId](const FFieldBattalionOrderSnapshot& Order)
+		{ return Order.BattalionId == BattalionId; });
 	Changed.Broadcast();
 	return Result;
 }
@@ -352,6 +417,14 @@ bool UFieldMatchSession::SetTestCommittedBattalionOrder(const FGuid& BattalionId
 	Order.TargetLocation = Location;
 	Order.Type = ClassifyBattalionOrderTarget(Location);
 	State.CommittedBattalionOrders.Add(Order);
+	Changed.Broadcast();
+	return true;
+}
+
+bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
+{
+	if (!ClockWorld.IsValid()) return false;
+	State.Phase = Phase;
 	Changed.Broadcast();
 	return true;
 }
