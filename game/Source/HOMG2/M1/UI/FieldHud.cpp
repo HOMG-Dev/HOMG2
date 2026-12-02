@@ -46,12 +46,13 @@ TSharedRef<SBorder> Surface(TSharedRef<SWidget> Content, const FLinearColor& Col
 }
 
 TSharedRef<SButton> FixtureButton(TSharedRef<SWidget> Content, const FLinearColor& Color,
-	const FOnClicked& Handler)
+	const FOnClicked& Handler, const bool bEnabled = true)
 {
 	return SNew(SButton)
 		.ButtonStyle(FCoreStyle::Get(), "NoBorder")
 		.ContentPadding(0)
 		.IsFocusable(false)
+		.IsEnabled(bEnabled)
 		.OnClicked(Handler)
 		[Surface(Content, Color, FMargin(12, 8))];
 }
@@ -205,6 +206,26 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
 			[Text(LOCTEXT("NoBattalionSelected", "No battalion selected"), 12, Muted)], Panel, FMargin(12));
 	}
+	const FGuid BattalionId = Battalion->Id;
+	const bool bSelectingThisTarget = Snapshot.TargetSelectionBattalionId == BattalionId;
+	const FOnClicked TargetHandler = FOnClicked::CreateLambda(
+		[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, bSelectingThisTarget]
+		{
+			if (WeakSession.IsValid())
+			{
+				if (bSelectingThisTarget)
+				{
+					WeakSession->CancelBattalionTargetSelection();
+				}
+				else
+				{
+					WeakSession->BeginBattalionTargetSelection(BattalionId);
+				}
+			}
+			return FReply::Handled();
+		});
+	const FFieldBattalionOrderSnapshot* DraftOrder = Snapshot.DraftBattalionOrders.FindByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
 	const FText Roles[] = {
 		LOCTEXT("Commander", "Field commander"), LOCTEXT("Scout", "Scout"), LOCTEXT("Signal", "Signaller"),
 		LOCTEXT("Guard", "Guard"), LOCTEXT("Engineer", "Engineer"), LOCTEXT("Medic", "Medic"),
@@ -219,7 +240,6 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 		const int32 RoleIndex = FMath::Min(Index, static_cast<int32>(UE_ARRAY_COUNT(Roles)) - 1);
 		const FText& Role = Roles[RoleIndex];
 		const FGuid MemberId = Battalion->Members[Index].Id;
-		const FGuid BattalionId = Battalion->Id;
 		const FOnClicked RemoveHandler = FOnClicked::CreateLambda(
 			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
 			{
@@ -235,7 +255,6 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 	for (int32 Index = 0; Index < Battalion->EnRouteMembers.Num(); ++Index)
 	{
 		const FGuid MemberId = Battalion->EnRouteMembers[Index].Id;
-		const FGuid BattalionId = Battalion->Id;
 		const FOnClicked ArrivalHandler = FOnClicked::CreateLambda(
 			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
 			{
@@ -251,7 +270,6 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 	for (int32 Index = 0; Index < Snapshot.AvailableMembers.Num(); ++Index)
 	{
 		const FGuid MemberId = Snapshot.AvailableMembers[Index].Id;
-		const FGuid BattalionId = Battalion->Id;
 		const FOnClicked AddHandler = FOnClicked::CreateLambda(
 			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
 			{
@@ -277,6 +295,22 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 				+ SHorizontalBox::Slot().FillWidth(1)[Stat(LOCTEXT("Transit", "EN ROUTE"), FText::AsNumber(Battalion->EnRouteMembers.Num()))]
 				+ SHorizontalBox::Slot().FillWidth(1)[Stat(LOCTEXT("Capacity", "CAPACITY"), FText::AsNumber(Battalion->Capacity))],
 				Selection, FMargin(9, 8))
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 10, 0, 0)
+		[
+			FixtureButton(Text(bSelectingThisTarget ? LOCTEXT("CancelTargetSelection", "Cancel target selection") : LOCTEXT("SelectTarget", "Select target"),
+				11, bSelectingThisTarget ? Muted : Ink, true), bSelectingThisTarget ? Row : Selection, TargetHandler,
+				Snapshot.Phase == EFieldMatchPhase::Deployment)
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+		[
+			Text(DraftOrder
+				? FText::Format(LOCTEXT("DraftOrderStatus", "Draft: {0} at {1}, {2}"),
+					DraftOrder->Type == EFieldBattalionOrderType::Defend ? LOCTEXT("Defend", "Defend") : LOCTEXT("Attack", "Attack"),
+					FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.X)),
+					FText::AsNumber(FMath::RoundToInt(DraftOrder->TargetLocation.Y)))
+				: (bSelectingThisTarget ? LOCTEXT("TargetingHint", "Hover over friendly or enemy ground, then click") : FText::GetEmpty()),
+				10, DraftOrder ? Accent : Muted)
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 8)[Text(LOCTEXT("Roster", "Roster"), 13, Ink, true)]
 		+ SVerticalBox::Slot().FillHeight(1)[Members], Panel, FMargin(12));
@@ -465,6 +499,51 @@ void AFieldHud::DrawHUD()
 					Battalion.Condition == EFieldUnitCondition::Critical ? FLinearColor(1.0f, 0.45f, 0.35f) : BattalionColor,
 					Screen.X + Radius + 6.0f, Screen.Y + 6.0f, nullptr, 0.85f);
 			}
+		}
+	}
+	if (const AFieldPlayerController* FieldPC = Cast<AFieldPlayerController>(Controller))
+	{
+		FVector TargetLocation;
+		EFieldBattalionOrderType TargetType = EFieldBattalionOrderType::Defend;
+		if (FieldPC->GetBattalionTargetPreview(TargetLocation, TargetType))
+		{
+			FVector2D Screen;
+			if (Controller->ProjectWorldLocationToScreen(TargetLocation, Screen))
+			{
+				const FLinearColor PreviewColor = TargetType == EFieldBattalionOrderType::Defend
+					? FLinearColor(0.30f, 0.91f, 0.67f, 0.96f)
+					: FLinearColor(1.0f, 0.39f, 0.34f, 0.96f);
+				const float Radius = 18.0f;
+				DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X - 5.0f, Screen.Y - Radius, PreviewColor, 3.0f);
+				DrawLine(Screen.X - Radius, Screen.Y - Radius, Screen.X - Radius, Screen.Y - 5.0f, PreviewColor, 3.0f);
+				DrawLine(Screen.X + 5.0f, Screen.Y - Radius, Screen.X + Radius, Screen.Y - Radius, PreviewColor, 3.0f);
+				DrawLine(Screen.X + Radius, Screen.Y - Radius, Screen.X + Radius, Screen.Y - 5.0f, PreviewColor, 3.0f);
+				DrawLine(Screen.X - Radius, Screen.Y + 5.0f, Screen.X - Radius, Screen.Y + Radius, PreviewColor, 3.0f);
+				DrawLine(Screen.X - Radius, Screen.Y + Radius, Screen.X - 5.0f, Screen.Y + Radius, PreviewColor, 3.0f);
+				DrawLine(Screen.X + 5.0f, Screen.Y + Radius, Screen.X + Radius, Screen.Y + Radius, PreviewColor, 3.0f);
+				DrawLine(Screen.X + Radius, Screen.Y + 5.0f, Screen.X + Radius, Screen.Y + Radius, PreviewColor, 3.0f);
+				const FText Label = TargetType == EFieldBattalionOrderType::Defend
+					? LOCTEXT("DefendTargetPreview", "DEFEND POSITION") : LOCTEXT("AttackTargetPreview", "ATTACK POSITION");
+				DrawText(Label.ToString(), PreviewColor, Screen.X + Radius + 8.0f, Screen.Y - 8.0f, nullptr, 0.9f);
+			}
+		}
+		for (const FFieldBattalionOrderSnapshot& Draft : Snapshot.DraftBattalionOrders)
+		{
+			FVector2D DraftScreen;
+			if (!Controller->ProjectWorldLocationToScreen(Draft.TargetLocation, DraftScreen))
+			{
+				continue;
+			}
+			const FLinearColor DraftColor = Draft.Type == EFieldBattalionOrderType::Defend
+				? FLinearColor(0.30f, 0.91f, 0.67f, 0.90f)
+				: FLinearColor(1.0f, 0.39f, 0.34f, 0.90f);
+			DrawLine(DraftScreen.X - 11.0f, DraftScreen.Y - 11.0f, DraftScreen.X + 11.0f, DraftScreen.Y - 11.0f, DraftColor, 2.0f);
+			DrawLine(DraftScreen.X + 11.0f, DraftScreen.Y - 11.0f, DraftScreen.X + 11.0f, DraftScreen.Y + 11.0f, DraftColor, 2.0f);
+			DrawLine(DraftScreen.X + 11.0f, DraftScreen.Y + 11.0f, DraftScreen.X - 11.0f, DraftScreen.Y + 11.0f, DraftColor, 2.0f);
+			DrawLine(DraftScreen.X - 11.0f, DraftScreen.Y + 11.0f, DraftScreen.X - 11.0f, DraftScreen.Y - 11.0f, DraftColor, 2.0f);
+			const FText Label = Draft.Type == EFieldBattalionOrderType::Defend
+				? LOCTEXT("DefendDraftMarker", "DRAFT DEFEND") : LOCTEXT("AttackDraftMarker", "DRAFT ATTACK");
+			DrawText(Label.ToString(), DraftColor, DraftScreen.X + 15.0f, DraftScreen.Y + 13.0f, nullptr, 0.8f);
 		}
 	}
 	for (const FFieldSkillPreview& Preview : Snapshot.SkillPreviews)

@@ -44,7 +44,15 @@ enum class EFieldCommandCode : uint8
 	NoSkillSelection,
 	InvalidBattalion,
 	InvalidMember,
-	CapacityExceeded
+	CapacityExceeded,
+	NoTargetSelection
+};
+
+UENUM(BlueprintType)
+enum class EFieldBattalionOrderType : uint8
+{
+	Defend,
+	Attack
 };
 
 USTRUCT(BlueprintType)
@@ -101,6 +109,15 @@ struct FFieldSkillPreview
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
 };
 
+USTRUCT(BlueprintType)
+struct FFieldBattalionOrderSnapshot
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly) FGuid BattalionId;
+	UPROPERTY(BlueprintReadOnly) FVector TargetLocation = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly) EFieldBattalionOrderType Type = EFieldBattalionOrderType::Defend;
+};
+
 // A value copy: changing it never changes the session.
 USTRUCT(BlueprintType)
 struct FFieldMatchSnapshot
@@ -119,6 +136,9 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) TArray<FVector> Frontline;
 	UPROPERTY(BlueprintReadOnly) int32 FrontlineSample = 0;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldSkillPreview> SkillPreviews;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionOrderSnapshot> CommittedBattalionOrders;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionOrderSnapshot> DraftBattalionOrders;
+	UPROPERTY(BlueprintReadOnly) FGuid TargetSelectionBattalionId;
 	UPROPERTY(BlueprintReadOnly) bool bDetailsAuthorized = true;
 };
 
@@ -147,6 +167,7 @@ public:
 #if WITH_DEV_AUTOMATION_TESTS
 	bool SetGold(int32 Gold);
 	bool RemoveEquipment(const FGuid& EquipmentId);
+	bool SetTestCommittedBattalionOrder(const FGuid& BattalionId, const FVector& Location);
 #endif
 
 	// Shared phase gate for deployment operations; check before any mutation.
@@ -164,6 +185,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	FFieldCommandResult CommitSkillSelection(FVector Location);
 	bool IsSkillSelectionActive() const { return PendingSkill != EFieldSkillType::None; }
+	UFUNCTION(BlueprintCallable, Category="M1|Orders")
+	FFieldCommandResult BeginBattalionTargetSelection(const FGuid& BattalionId);
+	UFUNCTION(BlueprintCallable, Category="M1|Orders")
+	FFieldCommandResult CancelBattalionTargetSelection();
+	UFUNCTION(BlueprintCallable, Category="M1|Orders")
+	FFieldCommandResult SetBattalionOrderDraftTarget(const FVector& Location);
+	bool IsBattalionTargetSelectionActive() const { return State.TargetSelectionBattalionId.IsValid(); }
+	static EFieldBattalionOrderType ClassifyBattalionOrderTarget(const FVector& Location);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")
 	FFieldCommandResult AddMemberToTransit(const FGuid& BattalionId, const FGuid& MemberId);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")

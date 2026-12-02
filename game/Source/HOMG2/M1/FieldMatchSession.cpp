@@ -60,6 +60,10 @@ bool UFieldMatchSession::SetTestDetailsAuthorization(const bool bAuthorized)
 		return false;
 	}
 	State.bDetailsAuthorized = bAuthorized;
+	if (!bAuthorized)
+	{
+		State.TargetSelectionBattalionId.Invalidate();
+	}
 	Changed.Broadcast();
 	return true;
 }
@@ -68,6 +72,12 @@ FFieldCommandResult UFieldMatchSession::BeginSkillSelection(const EFieldSkillTyp
 {
 	FFieldCommandResult Result = ValidateDeploymentCommand();
 	if (!Result.Succeeded()) return Result;
+	if (IsBattalionTargetSelectionActive())
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionTargetSelectionActive", "请先完成或取消当前营目标选点。");
+		return Result;
+	}
 	if (Type == EFieldSkillType::None)
 	{
 		Result.Code = EFieldCommandCode::InvalidTarget;
@@ -112,6 +122,92 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 	}
 	State.SkillPreviews.Add({PendingSkill, Location});
 	PendingSkill = EFieldSkillType::None;
+	Changed.Broadcast();
+	return Result;
+}
+
+EFieldBattalionOrderType UFieldMatchSession::ClassifyBattalionOrderTarget(const FVector& Location)
+{
+	// The fixture battalion starts west of the center line; east-side cells are the enemy test area.
+	return Location.X < 0.0f ? EFieldBattalionOrderType::Defend : EFieldBattalionOrderType::Attack;
+}
+
+FFieldCommandResult UFieldMatchSession::BeginBattalionTargetSelection(const FGuid& BattalionId)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (IsSkillSelectionActive())
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "SkillSelectionActive", "请先完成或取消当前技能选点。");
+		return Result;
+	}
+	if (!State.bDetailsAuthorized || !State.Battalions.ContainsByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == BattalionId; }))
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "TargetSelectionInvalidBattalion", "无法为该营选择目标。");
+		return Result;
+	}
+	State.TargetSelectionBattalionId = BattalionId;
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::CancelBattalionTargetSelection()
+{
+	FFieldCommandResult Result;
+	if (!IsBattalionTargetSelectionActive())
+	{
+		Result.Code = EFieldCommandCode::NoTargetSelection;
+		Result.Reason = NSLOCTEXT("FieldMatch", "NoTargetSelection", "当前没有进行中的目标选点。");
+		return Result;
+	}
+	State.TargetSelectionBattalionId.Invalidate();
+	Changed.Broadcast();
+	return Result;
+}
+
+FFieldCommandResult UFieldMatchSession::SetBattalionOrderDraftTarget(const FVector& Location)
+{
+	FFieldCommandResult Result = ValidateDeploymentCommand();
+	if (!Result.Succeeded()) return Result;
+	if (!IsBattalionTargetSelectionActive())
+	{
+		Result.Code = EFieldCommandCode::NoTargetSelection;
+		Result.Reason = NSLOCTEXT("FieldMatch", "NoTargetSelectionForDraft", "请先进入目标选点状态。");
+		return Result;
+	}
+	if (!FMath::IsFinite(Location.X) || !FMath::IsFinite(Location.Y) || !FMath::IsFinite(Location.Z) ||
+		Location.X < -5000.0f || Location.X > 5000.0f || Location.Y < -3000.0f || Location.Y > 3000.0f)
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionOrderTargetOutOfBounds", "指令目标超出战场范围。");
+		return Result;
+	}
+	const FGuid BattalionId = State.TargetSelectionBattalionId;
+	if (!State.bDetailsAuthorized || !State.Battalions.ContainsByPredicate(
+		[&BattalionId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == BattalionId; }))
+	{
+		Result.Code = EFieldCommandCode::InvalidBattalion;
+		Result.Reason = NSLOCTEXT("FieldMatch", "DraftTargetInvalidBattalion", "目标营已不可用。");
+		return Result;
+	}
+	FFieldBattalionOrderSnapshot Draft;
+	Draft.BattalionId = BattalionId;
+	Draft.TargetLocation = Location;
+	Draft.Type = ClassifyBattalionOrderTarget(Location);
+	const int32 ExistingIndex = State.DraftBattalionOrders.IndexOfByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Order) { return Order.BattalionId == BattalionId; });
+	if (ExistingIndex == INDEX_NONE)
+	{
+		State.DraftBattalionOrders.Add(Draft);
+	}
+	else
+	{
+		State.DraftBattalionOrders[ExistingIndex] = Draft;
+	}
+	State.TargetSelectionBattalionId.Invalidate();
 	Changed.Broadcast();
 	return Result;
 }
@@ -244,6 +340,22 @@ bool UFieldMatchSession::RemoveEquipment(const FGuid& EquipmentId)
 	return true;
 }
 
+bool UFieldMatchSession::SetTestCommittedBattalionOrder(const FGuid& BattalionId, const FVector& Location)
+{
+	if (!BattalionId.IsValid() || !FMath::IsFinite(Location.X) || !FMath::IsFinite(Location.Y) ||
+		!FMath::IsFinite(Location.Z))
+	{
+		return false;
+	}
+	FFieldBattalionOrderSnapshot Order;
+	Order.BattalionId = BattalionId;
+	Order.TargetLocation = Location;
+	Order.Type = ClassifyBattalionOrderTarget(Location);
+	State.CommittedBattalionOrders.Add(Order);
+	Changed.Broadcast();
+	return true;
+}
+
 #endif
 
 bool UFieldMatchSession::ConfigureAndStartClock(UWorld* World, float DeploymentSeconds,
@@ -313,6 +425,11 @@ void UFieldMatchSession::AdvancePhase()
 	if (!World)
 	{
 		return;
+	}
+	if (State.Phase == EFieldMatchPhase::Deployment)
+	{
+		State.TargetSelectionBattalionId.Invalidate();
+		PendingSkill = EFieldSkillType::None;
 	}
 	switch (State.Phase)
 	{

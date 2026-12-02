@@ -9,6 +9,7 @@ class UInputAction;
 class UInputMappingContext;
 class AFieldBattalionMarker;
 class UFieldMatchSession;
+enum class EFieldBattalionOrderType : uint8;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FFieldBattalionSelectionChanged, FGuid);
 
@@ -21,6 +22,9 @@ public:
 	AFieldPlayerController();
 	bool SelectBattalion(const FGuid& BattalionId);
 	bool SelectBattalionFromMap(const AFieldBattalionMarker* Marker);
+	bool GetBattalionTargetPreview(FVector& OutLocation, EFieldBattalionOrderType& OutType) const;
+	bool SubmitBattalionTargetAtLocation(const FVector& Location);
+	bool ConsumeEscapeForSelection();
 	void ClearBattalionSelection();
 	FGuid GetSelectedBattalionId() const { return SelectedBattalionId; }
 	FFieldBattalionSelectionChanged& OnBattalionSelectionChanged() { return BattalionSelectionChanged; }
