@@ -35,10 +35,9 @@ if ($LASTEXITCODE -ne 0) {
 	throw "BuildCookRun failed with exit code $LASTEXITCODE"
 }
 
-$GameExe = Get-ChildItem -LiteralPath $ArchiveDirectory -Filter "HOMG2.exe" -File -Recurse |
-	Select-Object -First 1 -ExpandProperty FullName
-if (-not $GameExe) {
-	throw "Packaged HOMG2.exe was not found under $ArchiveDirectory"
+$GameExe = Join-Path $ArchiveDirectory "HOMG2/Binaries/Win64/HOMG2.exe"
+if (-not (Test-Path -LiteralPath $GameExe)) {
+	throw "Packaged game executable was not found: $GameExe"
 }
 
 $LogDirectory = Join-Path $ArchiveDirectory "SmokeLogs"
@@ -50,7 +49,7 @@ $Scenarios = @(
 
 foreach ($Scenario in $Scenarios) {
 	$LogFile = Join-Path $LogDirectory "$($Scenario.Name).log"
-	$LaunchOptions = @{ FilePath = $GameExe; ArgumentList = @($Scenario.Argument, "-unattended", "-nop4", "-log=$LogFile"); PassThru = $true; Wait = $true }
+	$LaunchOptions = @{ FilePath = $GameExe; ArgumentList = @($Scenario.Argument, "-unattended", "-nop4", "-abslog=$LogFile"); WorkingDirectory = $ArchiveDirectory; PassThru = $true; Wait = $true }
 	$Process = Start-Process @LaunchOptions
 	if ($Process.ExitCode -ne 0) {
 		throw "$($Scenario.Name) exited with code $($Process.ExitCode). See $LogFile"

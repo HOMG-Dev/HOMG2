@@ -27,7 +27,7 @@ namespace
 {
 	constexpr float MenuButtonHeight = 48.0f;
 	constexpr float MenuButtonVerticalPadding = 6.0f;
-	const FName BattlefieldMap(TEXT("/Game/Maps/M1/L_M1_Field"));
+	constexpr TCHAR BattlefieldMap[] = TEXT("/Game/Maps/M1/L_M1_Field");
 }
 
 void UM1MenuWidget::NativeOnInitialized()
@@ -181,10 +181,10 @@ void AM1MenuPlayerController::HandleStartClicked()
 
 	bBattlefieldTravelPending = true;
 	Menu->SetTravelPending();
-	FString MapPackage = BattlefieldMap.ToString();
+	FString MapPackage = BattlefieldMap;
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MapPackage))
 	{
-		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *BattlefieldMap.ToString());
+		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
 		RestoreStartAfterTravelFailure();
 		return;
 	}
