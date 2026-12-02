@@ -21,6 +21,8 @@
 
 #define LOCTEXT_NAMESPACE "HOMG2M1Menu"
 
+DEFINE_LOG_CATEGORY_STATIC(LogM1Menu, Log, All);
+
 namespace
 {
 	constexpr float MenuButtonHeight = 48.0f;
@@ -137,7 +139,7 @@ void AM1MenuPlayerController::BeginPlay()
 	UWidgetBlueprintLibrary::SetInputMode_UIOnlyEx(this, Menu->GetStartButton(), EMouseLockMode::DoNotLock, true);
 	if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageSmokeTest")))
 	{
-		UE_LOG(LogTemp, Display, TEXT("M1 package smoke: menu loaded; invoking start action"));
+		UE_LOG(LogM1Menu, Display, TEXT("M1 package smoke: menu loaded; invoking start action"));
 		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
 		{
 			HandleStartClicked();
@@ -182,12 +184,12 @@ void AM1MenuPlayerController::HandleStartClicked()
 	FString MapPackage = BattlefieldMap;
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MapPackage))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
+		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
 		RestoreStartAfterTravelFailure();
 		return;
 	}
 
-	UE_LOG(LogTemp, Display, TEXT("Starting battlefield travel: %s"), *MapPackage);
+	UE_LOG(LogM1Menu, Display, TEXT("Starting battlefield travel: %s"), *MapPackage);
 	UGameplayStatics::OpenLevel(this, FName(*MapPackage));
 }
 
@@ -195,7 +197,7 @@ void AM1MenuPlayerController::HandleTravelFailure(UWorld* World, ETravelFailure:
 {
 	if (World == GetWorld() && bBattlefieldTravelPending)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("Battlefield travel failed (%s): %s"), ETravelFailure::ToString(FailureType), *Reason);
+		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield travel failed (%s): %s"), ETravelFailure::ToString(FailureType), *Reason);
 		RestoreStartAfterTravelFailure();
 	}
 }
@@ -212,7 +214,7 @@ void AM1MenuPlayerController::RestoreStartAfterTravelFailure()
 
 void AM1MenuPlayerController::HandleExitClicked()
 {
-	UE_LOG(LogTemp, Display, TEXT("Quitting game from the M1 menu"));
+	UE_LOG(LogM1Menu, Display, TEXT("Quitting game from the M1 menu"));
 	UKismetSystemLibrary::QuitGame(this, this, EQuitPreference::Quit, false);
 }
 

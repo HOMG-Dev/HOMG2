@@ -19,7 +19,7 @@ Both runs must exit successfully and write their expected log markers. The test 
 
 ## Configuration
 
-DefaultEngine.ini sets the M1 menu as the game default map, uses AM1MenuGameMode as the global default GameMode, and explicitly lists both M1 maps in MapsToCook. The battlefield map retains its map-specific field GameMode override.
+DefaultEngine.ini sets the M1 menu as the game default map and uses AM1MenuGameMode as the global default GameMode. DefaultGame.ini explicitly lists both M1 maps in MapsToCook. The battlefield map retains its map-specific field GameMode override.
 
 ## Result record
 
