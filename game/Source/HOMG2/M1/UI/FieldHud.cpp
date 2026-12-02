@@ -115,19 +115,58 @@ FText EquipmentShopOfferLabel(const FName Kind)
 	if (Kind == TEXT("TestMedkit")) return LOCTEXT("TestMedkit", "Medical kit");
 	if (Kind == TEXT("TestSmokeGrenade")) return LOCTEXT("TestSmokeGrenade", "Smoke grenade");
 	if (Kind == TEXT("TestArmor")) return LOCTEXT("TestArmor", "Field armor");
+	if (Kind == TEXT("TestEquipment")) return LOCTEXT("StartingEquipment", "Starting kit");
 	return LOCTEXT("UnknownEquipmentOffer", "Unknown equipment");
 }
 
-TSharedRef<SWidget> EquipmentShopPanel(const FFieldMatchSnapshot& Snapshot, const FOnClicked& RefreshHandler)
+FText EquipmentSpecializationLabel(const FName Specialization)
+{
+	if (Specialization == TEXT("Recon")) return LOCTEXT("ReconSpecialization", "Recon");
+	if (Specialization == TEXT("Command")) return LOCTEXT("CommandSpecialization", "Command");
+	if (Specialization == TEXT("Medical")) return LOCTEXT("MedicalSpecialization", "Medical");
+	if (Specialization == TEXT("Suppression")) return LOCTEXT("SuppressionSpecialization", "Suppression");
+	if (Specialization == TEXT("Defense")) return LOCTEXT("DefenseSpecialization", "Defense");
+	if (Specialization == TEXT("General")) return LOCTEXT("GeneralSpecialization", "General");
+	return LOCTEXT("UnspecifiedSpecialization", "Unspecified");
+}
+
+TSharedRef<SWidget> EquipmentShopPanel(const FFieldMatchSnapshot& Snapshot, AFieldPlayerController* Controller,
+	const FOnClicked& RefreshHandler)
 {
 	TSharedRef<SHorizontalBox> Offers = SNew(SHorizontalBox);
 	for (const FFieldEquipmentShopOfferSnapshot& Offer : Snapshot.EquipmentShopOffers)
 	{
+		const FGuid OfferId = Offer.Id;
+		const FOnClicked BuyHandler = FOnClicked::CreateLambda(
+			[WeakController = TWeakObjectPtr<AFieldPlayerController>(Controller), OfferId]
+			{
+				if (WeakController.IsValid()) WeakController->PurchaseEquipmentShopOffer(OfferId);
+				return FReply::Handled();
+			});
 		Offers->AddSlot().FillWidth(1).Padding(0, 0, 6, 0)
 		[
-			Surface(Text(EquipmentShopOfferLabel(Offer.Kind), 12, Ink, true), Row, FMargin(10, 12))
+			FixtureButton(SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[Text(EquipmentShopOfferLabel(Offer.Kind), 12, Ink, true)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+				[Text(EquipmentSpecializationLabel(Offer.Specialization), 10, Muted)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)
+				[Text(FText::Format(LOCTEXT("OfferPrice", "{0} G"), FText::AsNumber(Offer.Price)), 11, Accent, true)]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+				[Text(Offer.bSold ? LOCTEXT("OfferSold", "SOLD") : LOCTEXT("OfferBuy", "BUY"),
+					10, Offer.bSold ? Muted : Ink, true)],
+				Offer.bSold ? Row : Selection, BuyHandler,
+				Snapshot.Phase == EFieldMatchPhase::Deployment && !Offer.bSold)
 		];
 	}
+	FString InventorySummary;
+	for (const FFieldEquipmentSnapshot& Item : Snapshot.Inventory)
+	{
+		if (!InventorySummary.IsEmpty()) InventorySummary += TEXT("  |  ");
+		InventorySummary += FString::Printf(TEXT("%s / %s"), *EquipmentShopOfferLabel(Item.Kind).ToString(),
+			*EquipmentSpecializationLabel(Item.Specialization).ToString());
+	}
+	if (InventorySummary.IsEmpty()) InventorySummary = LOCTEXT("InventoryEmpty", "No equipment").ToString();
 	return Surface(SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
@@ -139,7 +178,15 @@ TSharedRef<SWidget> EquipmentShopPanel(const FFieldMatchSnapshot& Snapshot, cons
 				FText::AsNumber(UFieldMatchSession::EquipmentShopRefreshCost)), 10, Ink, true), Selection,
 				RefreshHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)]
 		]
-		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)[Offers], Panel, FMargin(12));
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)[Offers]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)
+		[Text(FText::Format(LOCTEXT("InventoryHeading", "INVENTORY  /  {0}"), FText::AsNumber(Snapshot.Inventory.Num())),
+			10, Accent, true)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 0)
+		[Text(FText::FromString(InventorySummary), 10, Muted)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 6, 0, 0)
+		[Text(Snapshot.EquipmentShopMessage, 10, Snapshot.bEquipmentShopMessageIsError
+			? FLinearColor(1.0f, 0.40f, 0.36f) : Accent)], Panel, FMargin(12));
 }
 
 TSharedRef<SWidget> RosterButton(const FFieldBattalionSnapshot& Battalion, bool bSelected,
@@ -443,7 +490,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				+ SHorizontalBox::Slot().FillWidth(0.19f)
 				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller)]
 				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
-				[EquipmentShopPanel(Snapshot, RefreshShopHandler)]
+				[EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
 				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session)]
 			]

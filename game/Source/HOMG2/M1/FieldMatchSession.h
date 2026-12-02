@@ -45,7 +45,8 @@ enum class EFieldCommandCode : uint8
 	InvalidBattalion,
 	InvalidMember,
 	CapacityExceeded,
-	NoTargetSelection
+	NoTargetSelection,
+	OfferUnavailable
 };
 
 UENUM(BlueprintType)
@@ -98,13 +99,19 @@ struct FFieldEquipmentSnapshot
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
 	UPROPERTY(BlueprintReadOnly) FName Kind;
+	UPROPERTY(BlueprintReadOnly) FName Specialization;
+	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
 };
 
 USTRUCT(BlueprintType)
 struct FFieldEquipmentShopOfferSnapshot
 {
 	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly) FGuid Id;
 	UPROPERTY(BlueprintReadOnly) FName Kind;
+	UPROPERTY(BlueprintReadOnly) FName Specialization;
+	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
+	UPROPERTY(BlueprintReadOnly) bool bSold = false;
 };
 
 USTRUCT(BlueprintType)
@@ -147,6 +154,8 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> AvailableMembers;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentSnapshot> Inventory;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentShopOfferSnapshot> EquipmentShopOffers;
+	UPROPERTY(BlueprintReadOnly) FText EquipmentShopMessage;
+	UPROPERTY(BlueprintReadOnly) bool bEquipmentShopMessageIsError = false;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> VisibleIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> HistoricalIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FVector> Frontline;
@@ -195,6 +204,8 @@ public:
 	FFieldCommandResult SpendTestGold(int32 Amount);
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
 	FFieldCommandResult RefreshEquipmentShop();
+	UFUNCTION(BlueprintCallable, Category="M1|Shop")
+	FFieldCommandResult PurchaseEquipmentShopOffer(const FGuid& OfferId);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool SetTestWound();
 	UFUNCTION(BlueprintCallable, Category="M1|Match")

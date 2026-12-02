@@ -25,6 +25,7 @@ public:
 	bool GetBattalionTargetPreview(FVector& OutLocation, EFieldBattalionOrderType& OutType) const;
 	bool SubmitBattalionTargetAtLocation(const FVector& Location);
 	bool RefreshEquipmentShop();
+	bool PurchaseEquipmentShopOffer(const FGuid& OfferId);
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	bool ConsumeEscapeForSelection();
 	void ClearBattalionSelection();

@@ -51,6 +51,9 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 	};
 	for (const FFieldEquipmentShopOfferSnapshot& Offer : InitialA.EquipmentShopOffers)
 	{
+		TestTrue(TEXT("Each offer has a unique purchase ID"), Offer.Id.IsValid());
+		TestTrue(TEXT("Each offer has a specialization"), !Offer.Specialization.IsNone());
+		TestTrue(TEXT("Each offer has a positive test price"), Offer.Price > 0);
 		TestTrue(TEXT("Shop contains equipment, not a soldier"), EquipmentKinds.Contains(Offer.Kind));
 	}
 
@@ -86,6 +89,39 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 	TestEqual(TEXT("Second player's shelf remains independent"),
 		SessionB->GetSnapshot().EquipmentShopOffers[0].Kind, InitialB.EquipmentShopOffers[1].Kind);
 
+	const FFieldEquipmentShopOfferSnapshot PurchasedOffer = AfterButtonRefresh.EquipmentShopOffers[0];
+	TestTrue(TEXT("Purchase offer succeeds"), SessionA->PurchaseEquipmentShopOffer(PurchasedOffer.Id).Succeeded());
+	FFieldMatchSnapshot AfterPurchase = SessionA->GetSnapshot();
+	TestEqual(TEXT("Purchase charges exactly the listed price"), AfterPurchase.Gold,
+		AfterButtonRefresh.Gold - PurchasedOffer.Price);
+	TestEqual(TEXT("Purchase adds one inventory instance"), AfterPurchase.Inventory.Num(), AfterButtonRefresh.Inventory.Num() + 1);
+	TestTrue(TEXT("Purchased instance retains the offer ID"), AfterPurchase.Inventory.Last().Id == PurchasedOffer.Id);
+	TestEqual(TEXT("Purchased instance retains equipment kind"), AfterPurchase.Inventory.Last().Kind, PurchasedOffer.Kind);
+	TestEqual(TEXT("Purchased instance retains specialization"), AfterPurchase.Inventory.Last().Specialization,
+		PurchasedOffer.Specialization);
+	TestEqual(TEXT("Purchased instance retains price"), AfterPurchase.Inventory.Last().Price, PurchasedOffer.Price);
+	TestTrue(TEXT("Purchase marks the offer sold"), AfterPurchase.EquipmentShopOffers[0].bSold);
+
+	const FFieldCommandResult DuplicatePurchase = SessionA->PurchaseEquipmentShopOffer(PurchasedOffer.Id);
+	TestEqual(TEXT("Duplicate purchase is rejected"), DuplicatePurchase.Code, EFieldCommandCode::OfferUnavailable);
+	FFieldMatchSnapshot AfterDuplicate = SessionA->GetSnapshot();
+	TestEqual(TEXT("Duplicate purchase does not charge again"), AfterDuplicate.Gold, AfterPurchase.Gold);
+	TestEqual(TEXT("Duplicate purchase does not duplicate inventory"), AfterDuplicate.Inventory.Num(), AfterPurchase.Inventory.Num());
+	TestTrue(TEXT("Duplicate purchase shows a reason"), AfterDuplicate.bEquipmentShopMessageIsError &&
+		!AfterDuplicate.EquipmentShopMessage.IsEmpty());
+
+	const FFieldEquipmentShopOfferSnapshot UnaffordableOffer = AfterDuplicate.EquipmentShopOffers[1];
+	TestTrue(TEXT("Set balance below the next item's price"), SessionA->SetGold(UnaffordableOffer.Price - 1));
+	const FFieldMatchSnapshot BeforeUnaffordable = SessionA->GetSnapshot();
+	const FFieldCommandResult UnaffordablePurchase = SessionA->PurchaseEquipmentShopOffer(UnaffordableOffer.Id);
+	TestEqual(TEXT("Insufficient balance prevents purchase"), UnaffordablePurchase.Code, EFieldCommandCode::InsufficientGold);
+	const FFieldMatchSnapshot AfterUnaffordable = SessionA->GetSnapshot();
+	TestEqual(TEXT("Failed purchase preserves balance"), AfterUnaffordable.Gold, BeforeUnaffordable.Gold);
+	TestEqual(TEXT("Failed purchase preserves inventory"), AfterUnaffordable.Inventory.Num(), BeforeUnaffordable.Inventory.Num());
+	TestFalse(TEXT("Failed purchase leaves offer available"), AfterUnaffordable.EquipmentShopOffers[1].bSold);
+	TestTrue(TEXT("Insufficient balance shows a reason"), AfterUnaffordable.bEquipmentShopMessageIsError &&
+		!AfterUnaffordable.EquipmentShopMessage.IsEmpty());
+
 	TestTrue(TEXT("Set insufficient balance"), SessionA->SetGold(UFieldMatchSession::EquipmentShopRefreshCost - 1));
 	const FFieldMatchSnapshot BeforeRejectedRefresh = SessionA->GetSnapshot();
 	const int32 BeforeRejectedNotifications = ChangesA;
@@ -101,7 +137,8 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 			BeforeRejectedRefresh.EquipmentShopOffers[Index].Kind);
 	}
 	TestEqual(TEXT("Rejected refresh emits no notification"), ChangesA, BeforeRejectedNotifications);
-	TestEqual(TEXT("Shop refresh never creates inventory items"), AfterRejectedRefresh.Inventory.Num(), InitialA.Inventory.Num());
+	TestEqual(TEXT("Shop refresh does not change existing inventory"), AfterRejectedRefresh.Inventory.Num(),
+		AfterButtonRefresh.Inventory.Num() + 1);
 
 	TestTrue(TEXT("Restore balance for phase-gate check"), SessionA->SetGold(100));
 	TestTrue(TEXT("Advance to spectating"), SessionA->Ready());

@@ -248,6 +248,11 @@ bool AFieldPlayerController::RefreshEquipmentShop()
 	return MatchSession.IsValid() && MatchSession->RefreshEquipmentShop().Succeeded();
 }
 
+bool AFieldPlayerController::PurchaseEquipmentShopOffer(const FGuid& OfferId)
+{
+	return MatchSession.IsValid() && MatchSession->PurchaseEquipmentShopOffer(OfferId).Succeeded();
+}
+
 bool AFieldPlayerController::ConsumeEscapeForSelection()
 {
 	if (!MatchSession.IsValid())
