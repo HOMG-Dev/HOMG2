@@ -5,6 +5,10 @@
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "TimerManager.h"
 
 AFieldGameMode::AFieldGameMode()
 {
@@ -43,6 +47,14 @@ void AFieldGameMode::BeginPlay()
 			}
 		}
 		MatchSession->ConfigureAndStartClock(GetWorld());
+	}
+	if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageSmokeTest")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("M1 package smoke: battlefield loaded: %s"), *GetWorld()->GetMapName());
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			UKismetSystemLibrary::QuitGame(this, nullptr, EQuitPreference::Quit, false);
+		}));
 	}
 }
 

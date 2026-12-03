@@ -11,7 +11,11 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "TimerManager.h"
 #include "Layout/WidgetPath.h"
 #include "Kismet/KismetSystemLibrary.h"
 
@@ -23,7 +27,7 @@ namespace
 {
 	constexpr float MenuButtonHeight = 48.0f;
 	constexpr float MenuButtonVerticalPadding = 6.0f;
-	const FName BattlefieldMap(TEXT("/Game/Maps/M1/L_M1_Field"));
+	constexpr TCHAR BattlefieldMap[] = TEXT("/Game/Maps/M1/L_M1_Field");
 }
 
 void UM1MenuWidget::NativeOnInitialized()
@@ -133,6 +137,21 @@ void AM1MenuPlayerController::BeginPlay()
 	}
 	bShowMouseCursor = true;
 	UWidgetBlueprintLibrary::SetInputMode_UIOnlyEx(this, Menu->GetStartButton(), EMouseLockMode::DoNotLock, true);
+	if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageSmokeTest")))
+	{
+		UE_LOG(LogM1Menu, Display, TEXT("M1 package smoke: menu loaded; invoking start action"));
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			HandleStartClicked();
+		}));
+	}
+	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageExitSmokeTest")))
+	{
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			HandleExitClicked();
+		}));
+	}
 }
 
 void AM1MenuPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -162,10 +181,10 @@ void AM1MenuPlayerController::HandleStartClicked()
 
 	bBattlefieldTravelPending = true;
 	Menu->SetTravelPending();
-	FString MapPackage = BattlefieldMap.ToString();
+	FString MapPackage = BattlefieldMap;
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MapPackage))
 	{
-		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *BattlefieldMap.ToString());
+		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
 		RestoreStartAfterTravelFailure();
 		return;
 	}
