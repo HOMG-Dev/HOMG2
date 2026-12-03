@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Framework/Network/FrameworkPlayerController.h"
+#include "Input/Reply.h"
 #include "FieldPlayerController.generated.h"
 
 class UEnhancedInputLocalPlayerSubsystem;
@@ -9,6 +10,8 @@ class UInputAction;
 class UInputMappingContext;
 class AFieldBattalionMarker;
 class UFieldMatchSession;
+class SButton;
+class SWidget;
 enum class EFieldBattalionOrderType : uint8;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FFieldBattalionSelectionChanged, FGuid);
@@ -26,6 +29,11 @@ public:
 	bool SubmitBattalionTargetAtLocation(const FVector& Location);
 	bool RefreshEquipmentShop();
 	bool PurchaseEquipmentShopOffer(const FGuid& OfferId);
+	bool OpenPauseMenu();
+	void ResumeFromPauseMenu();
+	bool ReturnToMainMenu();
+	bool IsPauseMenuOpen() const { return bPauseMenuOpen; }
+	bool HasFieldInputContext() const;
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
 	bool ConsumeEscapeForSelection();
 	void ClearBattalionSelection();
@@ -52,6 +60,10 @@ private:
 	void ClearHeightInput();
 	void ApplyZoomInput(const struct FInputActionValue& Value);
 	void HandleMatchChanged();
+	FReply HandleContinueClicked();
+	FReply HandleReturnToMenuClicked();
+	void RemovePauseMenuWidget();
+	void SetFieldGameplayInputMode();
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> PanAction;
@@ -67,7 +79,10 @@ private:
 
 	TWeakObjectPtr<UEnhancedInputLocalPlayerSubsystem> EnhancedInputSubsystem;
 	TWeakObjectPtr<UFieldMatchSession> MatchSession;
+	TSharedPtr<SButton> PauseContinueButton;
+	TSharedPtr<SWidget> PauseMenuWidget;
 	FGuid SelectedBattalionId;
+	bool bPauseMenuOpen = false;
 	FDelegateHandle MatchChangedHandle;
 	FFieldBattalionSelectionChanged BattalionSelectionChanged;
 };
