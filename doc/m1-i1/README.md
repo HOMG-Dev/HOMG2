@@ -24,3 +24,9 @@ DefaultEngine.ini sets the M1 menu as the game default map and uses AM1MenuGameM
 ## Result record
 
 Record the engine version, source commit, package location, both smoke-test results, and any platform-specific limitations when running the script. The package is a Development build and is intended for early workflow verification, not distribution.
+
+### Local verification on 2026-12-03
+
+- Unreal Engine 5.8.4 Win64 Development build, cook, stage, pak, and archive completed successfully.
+- The UFS manifest contained both M1 maps after moving MapsToCook into DefaultGame.ini.
+- Launching the packaged game executable, both with and without the smoke-test switch, exited with code 777006 before a game log was created. UE 5.8 defines this as CrashDuringStaticInit. The executable startup and menu-to-battlefield/exit acceptance therefore remain unverified and must not be marked complete based on the successful package build alone.
