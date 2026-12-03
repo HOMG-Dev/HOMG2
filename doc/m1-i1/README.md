@@ -30,3 +30,10 @@ Record the engine version, source commit, package location, both smoke-test resu
 - Unreal Engine 5.8.4 Win64 Development build, cook, stage, pak, and archive completed successfully.
 - The UFS manifest contained both M1 maps after moving MapsToCook into DefaultGame.ini.
 - Launching the packaged game executable, both with and without the smoke-test switch, exited with code 777006 before a game log was created. UE 5.8 defines this as CrashDuringStaticInit. The executable startup and menu-to-battlefield/exit acceptance therefore remain unverified and must not be marked complete based on the successful package build alone.
+
+### Static-initialization diagnosis on 2026-12-03
+
+- A Windows debug-event capture exposed the underlying `0xC0000005` access violation: a write to `0x10` while registering `UScriptStruct` reflection metadata. The stack identifies `TDeferredRegistry<UScriptStruct>::AddRegistration`, called by the generated static initializer for `FieldMatchSession.gen.cpp` at line 3056.
+- A separate `-NoUnity` Development build completed build, cook, stage, pak, and archive, but its packaged executable reproduced the same null-address write during struct registration. This rules out Unity translation-unit merging as the cause.
+- A `-Modular` packaging experiment did not link: the installed engine lacks `UnrealGame-SlateCore.lib`. It produced no testable package.
+- Startup remains blocked before menu creation. The issue acceptance is not met; do not merge the PR or close the issue until both packaged smoke scenarios pass.
