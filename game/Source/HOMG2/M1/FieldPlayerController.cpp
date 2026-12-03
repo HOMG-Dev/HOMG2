@@ -2,6 +2,7 @@
 
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Framework/Network/FrameworkPlayerController.h"
@@ -11,11 +12,21 @@
 #include "InputCoreTypes.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
+#include "Kismet/GameplayStatics.h"
 #include "M1/FieldCameraPawn.h"
 #include "M1/FieldBattalionMarker.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/SViewport.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Widgets/SBoxPanel.h"
+
+#define LOCTEXT_NAMESPACE "HOMG2FieldPlayerController"
 
 AFieldPlayerController::AFieldPlayerController()
 {
@@ -41,15 +52,7 @@ void AFieldPlayerController::BeginPlay()
 
 	if (auto* LocalPlayer = GetLocalPlayer())
 	{
-		if (UGameViewportClient* Viewport = LocalPlayer->ViewportClient)
-		{
-			FInputModeGameAndUI InputMode;
-			InputMode.SetWidgetToFocus(Viewport->GetGameViewportWidget());
-			InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-			InputMode.SetHideCursorDuringCapture(false);
-			SetInputMode(InputMode);
-			FlushPressedKeys();
-		}
+		SetFieldGameplayInputMode();
 
 		EnhancedInputSubsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(LocalPlayer);
 		if (EnhancedInputSubsystem.IsValid() && FieldMappingContext)
@@ -61,6 +64,11 @@ void AFieldPlayerController::BeginPlay()
 
 void AFieldPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (bPauseMenuOpen)
+	{
+		SetPause(false);
+	}
+	RemovePauseMenuWidget();
 	ClearPanInput();
 	ClearHeightInput();
 	if (MatchSession.IsValid())
@@ -72,6 +80,17 @@ void AFieldPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (EnhancedInputSubsystem.IsValid() && FieldMappingContext)
 	{
 		EnhancedInputSubsystem->RemoveMappingContext(FieldMappingContext);
+		if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1ReturnToMenuSmokeTest")))
+		{
+			if (EnhancedInputSubsystem->HasMappingContext(FieldMappingContext))
+			{
+				UE_LOG(LogTemp, Error, TEXT("M1 return smoke: previous field input context was not removed"));
+			}
+			else
+			{
+				UE_LOG(LogTemp, Display, TEXT("M1 return smoke: previous field input context removed"));
+			}
+		}
 	}
 	EnhancedInputSubsystem.Reset();
 	Super::EndPlay(EndPlayReason);
@@ -253,6 +272,172 @@ bool AFieldPlayerController::PurchaseEquipmentShopOffer(const FGuid& OfferId)
 	return MatchSession.IsValid() && MatchSession->PurchaseEquipmentShopOffer(OfferId).Succeeded();
 }
 
+bool AFieldPlayerController::OpenPauseMenu()
+{
+	if (!IsLocalController() || bPauseMenuOpen || !GetLocalPlayer())
+	{
+		return false;
+	}
+
+	UGameViewportClient* Viewport = Cast<UGameViewportClient>(GetLocalPlayer()->GetViewportClient());
+	if (!Viewport)
+	{
+		return false;
+	}
+
+	PauseMenuWidget = SNew(SOverlay)
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Fill)
+		.VAlign(VAlign_Fill)
+		[
+			SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.72f))
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			[
+				SNew(SBorder)
+				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+				.BorderBackgroundColor(FLinearColor(0.055f, 0.075f, 0.095f, 0.98f))
+				.Padding(FMargin(32.0f))
+				[
+					SNew(SBox)
+					.WidthOverride(320.0f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 20.0f)
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("PauseTitle", "暂停"))
+							.Font(FCoreStyle::GetDefaultFontStyle("Bold", 22))
+							.Justification(ETextJustify::Center)
+						]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 0.0f, 0.0f, 10.0f)
+						[
+							SAssignNew(PauseContinueButton, SButton)
+							.OnClicked(FOnClicked::CreateUObject(this, &ThisClass::HandleContinueClicked))
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("Continue", "继续游戏"))
+								.Justification(ETextJustify::Center)
+							]
+						]
+						+ SVerticalBox::Slot().AutoHeight()
+						[
+							SNew(SButton)
+							.OnClicked(FOnClicked::CreateUObject(this, &ThisClass::HandleReturnToMenuClicked))
+							[
+								SNew(STextBlock)
+								.Text(LOCTEXT("ReturnToMenu", "返回主菜单"))
+								.Justification(ETextJustify::Center)
+							]
+						]
+					]
+				]
+			]
+		];
+
+	Viewport->AddViewportWidgetForPlayer(GetLocalPlayer(), PauseMenuWidget.ToSharedRef(), 100);
+	FInputModeGameAndUI InputMode;
+	InputMode.SetWidgetToFocus(PauseContinueButton);
+	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	InputMode.SetHideCursorDuringCapture(false);
+	SetInputMode(InputMode);
+	SetShowMouseCursor(true);
+	FlushPressedKeys();
+
+	if (!SetPause(true))
+	{
+		RemovePauseMenuWidget();
+		SetFieldGameplayInputMode();
+		return false;
+	}
+
+	bPauseMenuOpen = true;
+	return true;
+}
+
+void AFieldPlayerController::ResumeFromPauseMenu()
+{
+	if (!bPauseMenuOpen)
+	{
+		return;
+	}
+
+	SetPause(false);
+	RemovePauseMenuWidget();
+	SetFieldGameplayInputMode();
+}
+
+bool AFieldPlayerController::ReturnToMainMenu()
+{
+	FString MenuMap = TEXT("/Game/Maps/M1/L_M1_Menu");
+	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MenuMap))
+	{
+		return false;
+	}
+
+	if (bPauseMenuOpen)
+	{
+		SetPause(false);
+	}
+	RemovePauseMenuWidget();
+	UGameplayStatics::OpenLevel(this, FName(*MenuMap));
+	return true;
+}
+
+bool AFieldPlayerController::HasFieldInputContext() const
+{
+	return EnhancedInputSubsystem.IsValid() && FieldMappingContext &&
+		EnhancedInputSubsystem->HasMappingContext(FieldMappingContext);
+}
+
+FReply AFieldPlayerController::HandleContinueClicked()
+{
+	ResumeFromPauseMenu();
+	return FReply::Handled();
+}
+
+FReply AFieldPlayerController::HandleReturnToMenuClicked()
+{
+	ReturnToMainMenu();
+	return FReply::Handled();
+}
+
+void AFieldPlayerController::RemovePauseMenuWidget()
+{
+	if (PauseMenuWidget.IsValid())
+	{
+		if (ULocalPlayer* LocalPlayer = GetLocalPlayer())
+		{
+			if (UGameViewportClient* Viewport = Cast<UGameViewportClient>(LocalPlayer->GetViewportClient()))
+			{
+				Viewport->RemoveViewportWidgetForPlayer(LocalPlayer, PauseMenuWidget.ToSharedRef());
+			}
+		}
+		PauseMenuWidget.Reset();
+	}
+	PauseContinueButton.Reset();
+	bPauseMenuOpen = false;
+}
+
+void AFieldPlayerController::SetFieldGameplayInputMode()
+{
+	bShowMouseCursor = true;
+	if (ULocalPlayer* LocalPlayer = GetLocalPlayer())
+	{
+		if (UGameViewportClient* Viewport = Cast<UGameViewportClient>(LocalPlayer->GetViewportClient()))
+		{
+			FInputModeGameAndUI InputMode;
+			InputMode.SetWidgetToFocus(Viewport->GetGameViewportWidget());
+			InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+			InputMode.SetHideCursorDuringCapture(false);
+			SetInputMode(InputMode);
+			FlushPressedKeys();
+		}
+	}
+}
+
 bool AFieldPlayerController::ConsumeEscapeForSelection()
 {
 	if (!MatchSession.IsValid())
@@ -304,9 +489,21 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
 	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
 	UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
-	if (Session && Params.Key == EKeys::Escape && Params.Event == IE_Pressed && ConsumeEscapeForSelection())
+	if (Params.Key == EKeys::Escape && Params.Event == IE_Pressed)
 	{
-		return true;
+		if (bPauseMenuOpen)
+		{
+			ResumeFromPauseMenu();
+			return true;
+		}
+		if (Session && ConsumeEscapeForSelection())
+		{
+			return true;
+		}
+		if (OpenPauseMenu())
+		{
+			return true;
+		}
 	}
 	if (Session && Params.Key == EKeys::R && Params.Event == IE_Pressed)
 	{
@@ -381,3 +578,5 @@ void AFieldPlayerController::DemoRevokeDetails()
 		if (UFieldMatchSession* Session = GameMode->GetMatchSession()) Session->SetTestDetailsAuthorization(false);
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

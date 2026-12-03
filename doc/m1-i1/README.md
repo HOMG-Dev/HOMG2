@@ -10,12 +10,13 @@ Use a Windows machine with Unreal Engine 5.8 installed and enough free space for
 
 The script runs BuildCookRun for Win64 Development with build, cook, stage, pak, and archive enabled. The package and smoke logs are written under game/Saved/M1I1/Win64/ and are intentionally not committed.
 
-The script launches the packaged executable twice with Development-only smoke switches:
+The script launches the packaged executable with Development-only smoke switches:
 
 - M1PackageSmokeTest starts from the configured menu, calls the same start handler used by the Start button, confirms that the battlefield GameMode starts, then exits the process.
 - M1PackageExitSmokeTest starts from the configured menu and calls the same exit handler used by the Exit button.
+- M1ReturnToMenuSmokeTest exercises Esc cancellation of an active skill selection, opens the pause menu on the next Esc, continues without resetting the match, then returns to the main menu and starts two consecutive fresh matches. It checks fresh round-one state, selection cleanup, one HUD, and one active input context after each restart before exiting.
 
-Both runs must exit successfully and write their expected log markers. The test fails on missing-package or travel-failure log messages. These switches are compiled out of Shipping builds.
+All runs must exit successfully and write their expected log markers. The test fails on missing-package or travel-failure log messages. These switches are compiled out of Shipping builds.
 
 ## Configuration
 

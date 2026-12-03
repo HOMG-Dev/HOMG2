@@ -44,7 +44,8 @@ $LogDirectory = Join-Path $ArchiveDirectory "SmokeLogs"
 New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
 $Scenarios = @(
 	@{ Name = "MenuToBattlefield"; Argument = "-M1PackageSmokeTest"; Expected = @("M1 package smoke: menu loaded", "Starting battlefield travel:", "M1 package smoke: battlefield loaded:") },
-	@{ Name = "MenuExit"; Argument = "-M1PackageExitSmokeTest"; Expected = @("Quitting game from the M1 menu") }
+	@{ Name = "MenuExit"; Argument = "-M1PackageExitSmokeTest"; Expected = @("Quitting game from the M1 menu") },
+	@{ Name = "ReturnToMenuAndRestart"; Argument = "-M1ReturnToMenuSmokeTest"; Expected = @("M1 return smoke: continue preserved this session", "M1 return smoke: returned to menu", "M1 return smoke: previous field input context removed", "M1 return smoke: reopened cleanly with one HUD and input context", "M1 return smoke: returned for second restart", "M1 return smoke: complete") }
 )
 
 foreach ($Scenario in $Scenarios) {

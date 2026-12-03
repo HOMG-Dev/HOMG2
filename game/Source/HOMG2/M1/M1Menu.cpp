@@ -152,6 +152,13 @@ void AM1MenuPlayerController::BeginPlay()
 			HandleExitClicked();
 		}));
 	}
+	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1ReturnToMenuSmokeTest")))
+	{
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
+		{
+			HandleStartClicked();
+		}));
+	}
 }
 
 void AM1MenuPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
