@@ -152,7 +152,8 @@ void AM1MenuPlayerController::BeginPlay()
 			HandleExitClicked();
 		}));
 	}
-	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1ReturnToMenuSmokeTest")))
+	else if (!UE_BUILD_SHIPPING && (FParse::Param(FCommandLine::Get(), TEXT("M1ReturnToMenuSmokeTest")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("M1FinalAcceptanceSmokeTest"))))
 	{
 		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
 		{

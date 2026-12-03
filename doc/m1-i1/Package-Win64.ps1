@@ -35,7 +35,12 @@ if ($LASTEXITCODE -ne 0) {
 	throw "BuildCookRun failed with exit code $LASTEXITCODE"
 }
 
-$GameExe = Join-Path $ArchiveDirectory "HOMG2/Binaries/Win64/HOMG2.exe"
+$PackageRoot = $ArchiveDirectory
+$GameExe = Join-Path $PackageRoot "HOMG2/Binaries/Win64/HOMG2.exe"
+if (-not (Test-Path -LiteralPath $GameExe)) {
+	$PackageRoot = Join-Path $ArchiveDirectory "Windows"
+	$GameExe = Join-Path $PackageRoot "HOMG2/Binaries/Win64/HOMG2.exe"
+}
 if (-not (Test-Path -LiteralPath $GameExe)) {
 	throw "Packaged game executable was not found: $GameExe"
 }
@@ -45,12 +50,13 @@ New-Item -ItemType Directory -Force -Path $LogDirectory | Out-Null
 $Scenarios = @(
 	@{ Name = "MenuToBattlefield"; Argument = "-M1PackageSmokeTest"; Expected = @("M1 package smoke: menu loaded", "Starting battlefield travel:", "M1 package smoke: battlefield loaded:") },
 	@{ Name = "MenuExit"; Argument = "-M1PackageExitSmokeTest"; Expected = @("Quitting game from the M1 menu") },
-	@{ Name = "ReturnToMenuAndRestart"; Argument = "-M1ReturnToMenuSmokeTest"; Expected = @("M1 return smoke: continue preserved this session", "M1 return smoke: returned to menu", "M1 return smoke: previous field input context removed", "M1 return smoke: reopened cleanly with one HUD and input context", "M1 return smoke: returned for second restart", "M1 return smoke: complete") }
+	@{ Name = "ReturnToMenuAndRestart"; Argument = "-M1ReturnToMenuSmokeTest"; Expected = @("M1 return smoke: continue preserved this session", "M1 return smoke: returned to menu", "M1 return smoke: previous field input context removed", "M1 return smoke: reopened cleanly with one HUD and input context", "M1 return smoke: returned for second restart", "M1 return smoke: complete") },
+	@{ Name = "M1FinalAcceptance"; Argument = "-M1FinalAcceptanceSmokeTest"; Expected = @("M1 final acceptance: started from the main menu", "M1 final acceptance: shop refresh and purchases passed", "M1 final acceptance: dual-slot equipment and empty-inventory rejection passed", "M1 final acceptance: roster modification and full-capacity rejection passed", "M1 final acceptance: insufficient-gold rejection passed", "M1 final acceptance: battalion order committed", "M1 final acceptance: spectating phase reached and screenshot requested", "M1 final acceptance: reached round two deployment", "M1 final acceptance: returned to menu after round two", "M1 final acceptance: reopened cleanly with one HUD and input context", "M1 final acceptance: complete; exiting") }
 )
 
 foreach ($Scenario in $Scenarios) {
 	$LogFile = Join-Path $LogDirectory "$($Scenario.Name).log"
-	$LaunchOptions = @{ FilePath = $GameExe; ArgumentList = @($Scenario.Argument, "-unattended", "-nop4", "-abslog=$LogFile"); WorkingDirectory = $ArchiveDirectory; PassThru = $true; Wait = $true }
+	$LaunchOptions = @{ FilePath = $GameExe; ArgumentList = @($Scenario.Argument, "-unattended", "-nop4", "-abslog=$LogFile"); WorkingDirectory = $PackageRoot; PassThru = $true; Wait = $true }
 	$Process = Start-Process @LaunchOptions
 	if ($Process.ExitCode -ne 0) {
 		throw "$($Scenario.Name) exited with code $($Process.ExitCode). See $LogFile"
@@ -69,5 +75,14 @@ foreach ($Scenario in $Scenarios) {
 	}
 	Write-Output "$($Scenario.Name): passed (exit $($Process.ExitCode)); log: $LogFile"
 }
+
+$EvidenceDirectory = Join-Path $PackageRoot "HOMG2/Saved/M1I2/AcceptanceEvidence"
+foreach ($Screenshot in @("Deployment.png", "Spectating.png")) {
+	$ScreenshotPath = Join-Path $EvidenceDirectory $Screenshot
+	if (-not (Test-Path -LiteralPath $ScreenshotPath) -or (Get-Item -LiteralPath $ScreenshotPath).Length -eq 0) {
+		throw "M1 final acceptance screenshot is missing or empty: $ScreenshotPath"
+	}
+}
+Write-Output "M1 final acceptance screenshots: passed; directory: $EvidenceDirectory"
 
 Write-Output "Packaged executable: $GameExe"
