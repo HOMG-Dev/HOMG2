@@ -29,11 +29,21 @@ Record the engine version, source commit, package location, both smoke-test resu
 
 - Unreal Engine 5.8.4 Win64 Development build, cook, stage, pak, and archive completed successfully.
 - The UFS manifest contained both M1 maps after moving MapsToCook into DefaultGame.ini.
-- Launching the packaged game executable, both with and without the smoke-test switch, exited with code 777006 before a game log was created. UE 5.8 defines this as CrashDuringStaticInit. The executable startup and menu-to-battlefield/exit acceptance therefore remain unverified and must not be marked complete based on the successful package build alone.
+- The first package exited with code 777006 (`CrashDuringStaticInit`) before creating a game log. This was later traced to the packaging build flags and resolved; see the diagnosis and final verification below.
 
 ### Static-initialization diagnosis on 2026-12-03
 
 - A Windows debug-event capture exposed the underlying `0xC0000005` access violation: a write to `0x10` while registering `UScriptStruct` reflection metadata. The stack identifies `TDeferredRegistry<UScriptStruct>::AddRegistration`, called by the generated static initializer for `FieldMatchSession.gen.cpp` at line 3056.
+- `-NoLiveCoding` made the project's generated `FStructRegisterCompiledInInfo` entries 40 bytes while the installed UE 5.8.4 registration code iterated them with a 48-byte stride. The second entry's fields were therefore read at the wrong offsets, producing the null `Info` pointer and the startup crash. `-NoUnity` reproduced this same layout mismatch; Unity was not the cause.
 - A separate `-NoUnity` Development build completed build, cook, stage, pak, and archive, but its packaged executable reproduced the same null-address write during struct registration. This rules out Unity translation-unit merging as the cause.
 - A `-Modular` packaging experiment did not link: the installed engine lacks `UnrealGame-SlateCore.lib`. It produced no testable package.
-- Startup remains blocked before menu creation. The issue acceptance is not met; do not merge the PR or close the issue until both packaged smoke scenarios pass.
+- Removing `-NoLiveCoding` while retaining `-NoHotReloadFromIDE` restored the matching registration layout. The resulting packaged game passed both smoke scenarios: menu-to-battlefield and menu exit, each with exit code 0 and all expected log markers.
+
+### Final package verification on 2026-12-03
+
+- Engine: Unreal Engine 5.8.4; target: Win64 Development.
+- Build, cook, stage, pak, and archive completed successfully with `-NoHotReloadFromIDE` and without `-NoLiveCoding`.
+- Final archive: `game/Saved/M1I1/Win64-Final/`.
+- `MenuToBattlefield`: passed; menu loaded, travel started, battlefield GameMode loaded, exit code 0.
+- `MenuExit`: passed; menu exit handler ran, exit code 0.
+- Both logs were checked for missing-package and travel-failure messages; neither reported an error.
