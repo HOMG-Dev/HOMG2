@@ -46,9 +46,12 @@ if (-not (Test-Path -LiteralPath $LogFile)) {
 $LogText = Get-Content -LiteralPath $LogFile -Raw
 $Expected = @(
 	"M2 single-round smoke: menu started two six-person sides with 15+95+10 budget",
+	"M2 single-round smoke: default Mass forces verified; entities=12 unitMarkers=12 vanguard=6 opposition=6",
+	"M2 single-round smoke: Mass position and equipment replacement verified",
 	"M2 single-round smoke: final settlement retained; completion count=1",
 	"M2 single-round smoke: restarted from settlement",
-	"M2 single-round smoke: world actors clean; HUDs=1 controllers=1 markers=2",
+	"M2 single-round smoke: restart cleared previous Mass member and recreated 12 entities",
+	"M2 single-round smoke: world actors clean; HUDs=1 controllers=1 battalionMarkers=2 unitMarkers=12",
 	"M2 single-round smoke: final settlement retained; completion count=2",
 	"M2 single-round smoke: complete after two clean matches"
 )

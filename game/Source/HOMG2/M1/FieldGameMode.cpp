@@ -8,6 +8,9 @@
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
+#include "M2/M2UnitMarker.h"
+#include "Framework/Simulation/UnitModel.h"
+#include "Engine/World.h"
 #include "InputCoreTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -27,6 +30,7 @@ namespace
 	int32 M2SingleRoundSmokeCycle = 0;
 	int32 M2SingleRoundCompletionCount = 0;
 	FGuid M2SingleRoundPreviousSessionId;
+	FGuid M2SingleRoundPreviousMemberId;
 
 	void QuitM1ReturnSmokeWithFailure(UObject* WorldContext, APlayerController* PlayerController, const TCHAR* Reason)
 	{
@@ -99,6 +103,162 @@ namespace
 			}));
 	}
 
+
+	bool VerifyM2DefaultForces(AFieldGameMode* GameMode, const int32 Cycle, FString& OutFailure)
+	{
+		UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
+		UUnitModel* Model = GameMode ? GameMode->GetUnitModel() : nullptr;
+		UWorld* World = GameMode ? GameMode->GetWorld() : nullptr;
+		if (!Session || !Model || !World)
+		{
+			OutFailure = TEXT("missing Mass model or session");
+			return false;
+		}
+
+		const FFieldMatchSnapshot Snapshot = Session->GetSnapshot();
+		if (Snapshot.Battalions.Num() != 2 || GameMode->GetM2MemberIds().Num() != 12 ||
+			GameMode->GetM2UnitMarkers().Num() != 12)
+		{
+			OutFailure = TEXT("default force does not contain exactly twelve mapped entities and markers");
+			return false;
+		}
+
+		TMap<FGuid, const AM2UnitMarker*> MarkersByMember;
+		for (const TObjectPtr<AM2UnitMarker>& MarkerPtr : GameMode->GetM2UnitMarkers())
+		{
+			const AM2UnitMarker* Marker = MarkerPtr.Get();
+			if (!Marker || !Marker->GetMemberId().IsValid() || MarkersByMember.Contains(Marker->GetMemberId()))
+			{
+				OutFailure = TEXT("invalid or duplicate unit marker mapping");
+				return false;
+			}
+			MarkersByMember.Add(Marker->GetMemberId(), Marker);
+		}
+
+		int32 UnitMarkerActors = 0;
+		for (TActorIterator<AM2UnitMarker> It(World); It; ++It)
+		{
+			++UnitMarkerActors;
+		}
+		if (UnitMarkerActors != 12)
+		{
+			OutFailure = TEXT("scene does not contain exactly twelve unit-marker actors");
+			return false;
+		}
+
+		const FM2DefaultForceConfiguration& Defaults = GameMode->GetM2DefaultForceConfiguration();
+		int32 VanguardCount = 0;
+		int32 OppositionCount = 0;
+		FGuid FirstVanguardMember;
+		for (int32 SideIndex = 0; SideIndex < Snapshot.Battalions.Num(); ++SideIndex)
+		{
+			const FFieldBattalionSnapshot& Battalion = Snapshot.Battalions[SideIndex];
+			const EUnitTeam ExpectedTeam = SideIndex == 0 ? EUnitTeam::Vanguard : EUnitTeam::Opposition;
+			const FUnitEquipmentProfile& ExpectedEquipment = SideIndex == 0
+				? Defaults.VanguardEquipment : Defaults.OppositionEquipment;
+			for (const FFieldMemberSnapshot& Member : Battalion.Members)
+			{
+				FUnitSimulationSnapshot Unit;
+				if (!Model->ReadSimulationUnit(Member.Id, Unit) || Unit.MemberId != Member.Id ||
+					Unit.BattalionId != Battalion.Id || Unit.Team != ExpectedTeam ||
+					Unit.MaximumHealth != Defaults.MaximumHealth ||
+					Unit.Equipment.Kind != ExpectedEquipment.Kind ||
+					Unit.Equipment.Damage != ExpectedEquipment.Damage ||
+					Unit.Equipment.Range != ExpectedEquipment.Range ||
+					Unit.Equipment.Radius != ExpectedEquipment.Radius)
+				{
+					OutFailure = TEXT("Mass identity, faction, health, location, or equipment does not match the session/default configuration");
+					return false;
+				}
+
+				const AM2UnitMarker* Marker = MarkersByMember.FindRef(Member.Id);
+				if (!Marker || Marker->GetBattalionId() != Battalion.Id || Marker->GetTeam() != ExpectedTeam ||
+					!Marker->GetActorLocation().Equals(Unit.Location, 1.f))
+				{
+					OutFailure = TEXT("unit marker does not match the Mass entity");
+					return false;
+				}
+				VanguardCount += ExpectedTeam == EUnitTeam::Vanguard ? 1 : 0;
+				OppositionCount += ExpectedTeam == EUnitTeam::Opposition ? 1 : 0;
+				if (ExpectedTeam == EUnitTeam::Vanguard && !FirstVanguardMember.IsValid())
+				{
+					FirstVanguardMember = Member.Id;
+				}
+			}
+		}
+
+		if (Defaults.VanguardEquipment.Damage == Defaults.OppositionEquipment.Damage)
+		{
+			OutFailure = TEXT("default equipment profiles do not expose different game attributes");
+			return false;
+		}
+		UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: default Mass forces verified; entities=%d unitMarkers=%d vanguard=%d opposition=%d"),
+			Model->GetUnitCount(), UnitMarkerActors, VanguardCount, OppositionCount);
+
+		if (Cycle == 1)
+		{
+			FUnitSimulationSnapshot Before;
+			const AM2UnitMarker* Marker = MarkersByMember.FindRef(FirstVanguardMember);
+			if (!Marker || !Model->ReadSimulationUnit(FirstVanguardMember, Before))
+			{
+				OutFailure = TEXT("could not read the first vanguard entity");
+				return false;
+			}
+			const FVector NewLocation = Before.Location + FVector(100.f, 40.f, 0.f);
+			if (!Model->SetUnitLocation(FirstVanguardMember, NewLocation))
+			{
+				OutFailure = TEXT("Mass position update failed");
+				return false;
+			}
+			FUnitSimulationSnapshot Moved;
+			if (!Model->ReadSimulationUnit(FirstVanguardMember, Moved) || Moved.Location != NewLocation ||
+				!Marker->GetActorLocation().Equals(NewLocation, 1.f))
+			{
+				OutFailure = TEXT("Mass position did not synchronize to the scene marker");
+				return false;
+			}
+
+			FUnitEquipmentProfile Replacement;
+			Replacement.Kind = EUnitEquipmentKind::AreaEffect;
+			Replacement.Damage = 75.f;
+			Replacement.Range = 2200.f;
+			Replacement.Radius = 500.f;
+			FUnitSimulationSnapshot Reequipped;
+			if (!Model->SetUnitEquipment(FirstVanguardMember, Replacement) ||
+				!Model->ReadSimulationUnit(FirstVanguardMember, Reequipped) ||
+				Reequipped.Equipment.Kind != Replacement.Kind ||
+				Reequipped.Equipment.Damage != Replacement.Damage ||
+				Reequipped.Equipment.Range != Replacement.Range ||
+				Reequipped.Equipment.Radius != Replacement.Radius ||
+				Reequipped.Equipment.Damage == Before.Equipment.Damage)
+			{
+				OutFailure = TEXT("replacement equipment did not change simulation attributes");
+				return false;
+			}
+			M2SingleRoundPreviousMemberId = FirstVanguardMember;
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: Mass position and equipment replacement verified"));
+		}
+		else
+		{
+			FUnitSimulationSnapshot Stale;
+			if (!M2SingleRoundPreviousMemberId.IsValid() || Model->ReadSimulationUnit(M2SingleRoundPreviousMemberId, Stale))
+			{
+				OutFailure = TEXT("restarted world still resolves the previous Mass member");
+				return false;
+			}
+			for (const TPair<FGuid, const AM2UnitMarker*>& Pair : MarkersByMember)
+			{
+				if (Pair.Key == M2SingleRoundPreviousMemberId)
+				{
+					OutFailure = TEXT("restarted world reused the previous unit-marker identity");
+					return false;
+				}
+			}
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: restart cleared previous Mass member and recreated 12 entities"));
+		}
+		return true;
+	}
+
 	void WaitForM1FinalAcceptanceNextRound(TWeakObjectPtr<AFieldGameMode> WeakGameMode,
 		TWeakObjectPtr<AFieldPlayerController> WeakPlayerController, int32 FramesWaited)
 	{
@@ -145,12 +305,22 @@ AFieldGameMode::AFieldGameMode()
 	DefaultPawnClass = AFieldCameraPawn::StaticClass();
 	HUDClass = AFieldHud::StaticClass();
 	PlayerControllerClass = AFieldPlayerController::StaticClass();
+
+	M2DefaultForces.VanguardEquipment.Kind = EUnitEquipmentKind::DirectFire;
+	M2DefaultForces.VanguardEquipment.Damage = 32.f;
+	M2DefaultForces.VanguardEquipment.Range = 1400.f;
+	M2DefaultForces.VanguardEquipment.Radius = 0.f;
+	M2DefaultForces.OppositionEquipment.Kind = EUnitEquipmentKind::AreaEffect;
+	M2DefaultForces.OppositionEquipment.Damage = 20.f;
+	M2DefaultForces.OppositionEquipment.Range = 1800.f;
+	M2DefaultForces.OppositionEquipment.Radius = 350.f;
 }
 
 void AFieldGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
-	bSingleRoundMode = UGameplayStatics::HasOption(Options, TEXT("M2SingleRound"));
+	bSingleRoundMode = UGameplayStatics::HasOption(Options, TEXT("M2SingleRound")) ||
+		(GetWorld() && GetWorld()->URL.HasOption(TEXT("M2SingleRound")));
 	// M1 is a local fixture, not a replicated multiplayer state source.
 	if (GetNetMode() == NM_Standalone && !MatchSession)
 	{
@@ -181,6 +351,10 @@ void AFieldGameMode::BeginPlay()
 		}
 		if (bSingleRoundMode)
 		{
+			if (!InitializeM2Forces())
+			{
+				UE_LOG(LogTemp, Error, TEXT("M2 single-round default Mass forces failed to initialize"));
+			}
 			const float DeploymentSeconds = 15.0f;
 			const float SpectatingSeconds = 95.0f;
 			const float SettlementSeconds = 10.0f;
@@ -551,25 +725,34 @@ void AFieldGameMode::BeginPlay()
 				M2SingleRoundCompletionCount = 0;
 				UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: menu started two six-person sides with 15+95+10 budget"));
 			}
-		else if (Cycle != 2 || Snapshot.SessionId == M2SingleRoundPreviousSessionId)
-		{
-			FailM2SingleRoundSmoke(this, PlayerController, TEXT("restarted session reused the previous match state"));
-			return;
-		}
+			else if (Cycle != 2 || Snapshot.SessionId == M2SingleRoundPreviousSessionId)
+			{
+				FailM2SingleRoundSmoke(this, PlayerController, TEXT("restarted session reused the previous match state"));
+				return;
+			}
 
-		int32 HudCount = 0;
-		for (TActorIterator<AFieldHud> It(GetWorld()); It; ++It) ++HudCount;
-		int32 ControllerCount = 0;
-		for (TActorIterator<AFieldPlayerController> It(GetWorld()); It; ++It) ++ControllerCount;
-		int32 MarkerCount = 0;
-		for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It) ++MarkerCount;
-		if (HudCount != 1 || ControllerCount != 1 || MarkerCount != 2 || !MatchSession->IsClockRunning())
-		{
-			FailM2SingleRoundSmoke(this, PlayerController, TEXT("reopened world has duplicate actors or a missing match clock"));
-			return;
-		}
-		UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: world actors clean; HUDs=%d controllers=%d markers=%d"),
-			HudCount, ControllerCount, MarkerCount);
+			FString ForceFailure;
+			if (!VerifyM2DefaultForces(this, Cycle, ForceFailure))
+			{
+				FailM2SingleRoundSmoke(this, PlayerController, *ForceFailure);
+				return;
+			}
+
+			int32 HudCount = 0;
+			for (TActorIterator<AFieldHud> It(GetWorld()); It; ++It) ++HudCount;
+			int32 ControllerCount = 0;
+			for (TActorIterator<AFieldPlayerController> It(GetWorld()); It; ++It) ++ControllerCount;
+			int32 BattalionMarkerCount = 0;
+			for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It) ++BattalionMarkerCount;
+			int32 UnitMarkerCount = 0;
+			for (TActorIterator<AM2UnitMarker> It(GetWorld()); It; ++It) ++UnitMarkerCount;
+			if (HudCount != 1 || ControllerCount != 1 || BattalionMarkerCount != 2 || UnitMarkerCount != 12 || !MatchSession->IsClockRunning())
+			{
+				FailM2SingleRoundSmoke(this, PlayerController, TEXT("reopened world has duplicate actors or a missing match clock"));
+				return;
+			}
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: world actors clean; HUDs=%d controllers=%d battalionMarkers=%d unitMarkers=%d"),
+				HudCount, ControllerCount, BattalionMarkerCount, UnitMarkerCount);
 
 		const TWeakObjectPtr<UFieldMatchSession> WeakSession(MatchSession);
 		MatchSession->OnChanged().AddLambda([WeakSession]
@@ -593,6 +776,150 @@ void AFieldGameMode::BeginPlay()
 		WaitForM2SingleRoundSmoke(this, PlayerController, Cycle, 0);
 	}));
 	}
+}
+
+
+UUnitModel* AFieldGameMode::GetUnitModel() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UUnitModel>() : nullptr;
+}
+
+bool AFieldGameMode::InitializeM2Forces()
+{
+	if (!bSingleRoundMode || !MatchSession)
+	{
+		return false;
+	}
+
+	UUnitModel* UnitModel = GetUnitModel();
+	if (!UnitModel)
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 default forces require the world unit model"));
+		return false;
+	}
+
+	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	if (Snapshot.Battalions.Num() != 2 ||
+		Snapshot.Battalions[0].Members.Num() != 6 ||
+		Snapshot.Battalions[1].Members.Num() != 6)
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 default forces require exactly two six-member battalions"));
+		return false;
+	}
+	if (!FMath::IsFinite(M2DefaultForces.MaximumHealth) || M2DefaultForces.MaximumHealth <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.MemberSpacing) || M2DefaultForces.MemberSpacing <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.RankSpacing) || M2DefaultForces.RankSpacing <= 0.f)
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 default force formation configuration is invalid"));
+		return false;
+	}
+
+	TArray<FUnitSpawnDefinition> Definitions;
+	Definitions.Reserve(12);
+	for (int32 SideIndex = 0; SideIndex < Snapshot.Battalions.Num(); ++SideIndex)
+	{
+		const FFieldBattalionSnapshot& Battalion = Snapshot.Battalions[SideIndex];
+		const EUnitTeam Team = SideIndex == 0 ? EUnitTeam::Vanguard : EUnitTeam::Opposition;
+		const FUnitEquipmentProfile& Equipment = SideIndex == 0
+			? M2DefaultForces.VanguardEquipment : M2DefaultForces.OppositionEquipment;
+		const float TowardCenter = Team == EUnitTeam::Vanguard ? 1.f : -1.f;
+
+		for (int32 MemberIndex = 0; MemberIndex < Battalion.Members.Num(); ++MemberIndex)
+		{
+			const int32 Rank = MemberIndex / 2;
+			const float Lateral = (MemberIndex % 2 == 0 ? -0.5f : 0.5f) * M2DefaultForces.MemberSpacing;
+			const FVector FormationOffset(-TowardCenter * Rank * M2DefaultForces.RankSpacing, Lateral, 60.f);
+			FUnitSpawnDefinition Definition;
+			Definition.MemberId = Battalion.Members[MemberIndex].Id;
+			Definition.BattalionId = Battalion.Id;
+			Definition.Team = Team;
+			Definition.Location = Battalion.Location + FormationOffset;
+			Definition.MaximumHealth = M2DefaultForces.MaximumHealth;
+			Definition.Equipment = Equipment;
+			Definitions.Add(Definition);
+		}
+	}
+
+	ClearM2Forces();
+	if (!UnitModel->CreateUnits(Definitions, &M2MemberIds))
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 default Mass force creation was rejected"));
+		ClearM2Forces();
+		return false;
+	}
+
+	M2UnitMarkers.Reset(Definitions.Num());
+	for (const FUnitSpawnDefinition& Definition : Definitions)
+	{
+		AM2UnitMarker* Marker = GetWorld()->SpawnActor<AM2UnitMarker>();
+		if (!Marker)
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 default unit marker spawn failed"));
+			ClearM2Forces();
+			return false;
+		}
+		const FString SideName = Definition.Team == EUnitTeam::Vanguard ? TEXT("Vanguard") : TEXT("Opposition");
+		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *SideName,
+			*Definition.MemberId.ToString(EGuidFormats::Short)));
+		if (!Marker->Initialize(UnitModel, Definition.MemberId, Definition.BattalionId, Definition.Team, Label))
+		{
+			Marker->Destroy();
+			UE_LOG(LogTemp, Error, TEXT("M2 default unit marker could not bind its Mass entity"));
+			ClearM2Forces();
+			return false;
+		}
+		M2UnitMarkers.Add(Marker);
+	}
+
+	bool bAllOwnedUnitsExist = M2MemberIds.Num() == Definitions.Num();
+	for (const FGuid& MemberId : M2MemberIds)
+	{
+		bAllOwnedUnitsExist = bAllOwnedUnitsExist && UnitModel->HasUnit(MemberId);
+	}
+	if (!bAllOwnedUnitsExist || M2UnitMarkers.Num() != Definitions.Num())
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 default force count mismatch: owned=%d markers=%d worldTotal=%d"),
+			M2MemberIds.Num(), M2UnitMarkers.Num(), UnitModel->GetUnitCount());
+		ClearM2Forces();
+		return false;
+	}
+	UE_LOG(LogTemp, Display, TEXT("M2 default forces initialized: entities=%d unitMarkers=%d vanguard=%d opposition=%d"),
+		UnitModel->GetUnitCount(), M2UnitMarkers.Num(), Snapshot.Battalions[0].Members.Num(), Snapshot.Battalions[1].Members.Num());
+	return true;
+}
+
+void AFieldGameMode::ClearM2Forces()
+{
+	for (const TObjectPtr<AM2UnitMarker>& Marker : M2UnitMarkers)
+	{
+		if (IsValid(Marker))
+		{
+			Marker->Destroy();
+		}
+	}
+	M2UnitMarkers.Reset();
+
+	UUnitModel* UnitModel = GetUnitModel();
+	if (!UnitModel)
+	{
+		M2MemberIds.Reset();
+		return;
+	}
+
+	TArray<FGuid> RemainingIds;
+	for (const FGuid& MemberId : M2MemberIds)
+	{
+		if (!UnitModel->DestroyUnit(MemberId) && UnitModel->HasUnit(MemberId))
+		{
+			RemainingIds.Add(MemberId);
+		}
+	}
+	if (!RemainingIds.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("M2 force cleanup deferred for %d Mass entities"), RemainingIds.Num());
+	}
+	M2MemberIds = MoveTemp(RemainingIds);
 }
 
 void AFieldGameMode::SetSelectedBattalionMarker(const FGuid& BattalionId)
@@ -621,6 +948,7 @@ void AFieldGameMode::HandleMatchChanged()
 
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClearM2Forces();
 	if (MatchSession)
 	{
 		MatchSession->OnChanged().Remove(MatchChangedHandle);
