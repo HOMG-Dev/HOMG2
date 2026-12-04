@@ -5,6 +5,7 @@
 #include "Framework/Network/UnitFeed.h"
 #include "Framework/Presentation/UnitPresenter.h"
 #include "Framework/Presentation/UnitMarker.h"
+#include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUnitFrameworkTest, "HOMG2.Framework.UnitLifecycle",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -16,7 +17,11 @@ bool FUnitFrameworkTest::RunTest(const FString&)
     UWorld* W = World.GetTestWorld();
     UUnitModel* M = W->GetSubsystem<UUnitModel>();
     if (!TestNotNull(TEXT("Mass model"), M)) return false;
+    const int32 InitialUnitCount = M->GetUnitCount();
     TestFalse(TEXT("Reject invalid maximum"), M->CreateUnit(0).IsValid());
+    TestFalse(TEXT("Reject NaN maximum"), M->CreateUnit(std::numeric_limits<float>::quiet_NaN()).IsValid());
+    TestFalse(TEXT("Reject infinite maximum"), M->CreateUnit(std::numeric_limits<float>::infinity()).IsValid());
+    TestEqual(TEXT("Rejected maximums do not create entities"), M->GetUnitCount(), InitialUnitCount);
     const FGuid Id = M->CreateUnit(100);
     if (!TestTrue(TEXT("Stable id"), Id.IsValid())) return false;
     AFrameworkPlayerController* PC = W->SpawnActor<AFrameworkPlayerController>();

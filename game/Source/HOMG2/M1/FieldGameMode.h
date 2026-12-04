@@ -2,38 +2,74 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "Framework/Simulation/UnitModel.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
 class AFieldBattalionMarker;
+class AM2UnitMarker;
+
+USTRUCT(BlueprintType)
+struct HOMG2_API FM2DefaultForceConfiguration
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
+    float MaximumHealth = 100.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
+    float MemberSpacing = 180.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
+    float RankSpacing = 180.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces")
+    FUnitEquipmentProfile VanguardEquipment;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces")
+    FUnitEquipmentProfile OppositionEquipment;
+};
 
 UCLASS()
 class HOMG2_API AFieldGameMode : public AGameModeBase
 {
-	GENERATED_BODY()
+    GENERATED_BODY()
 
 public:
-	AFieldGameMode();
+    AFieldGameMode();
 
-	virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
-	virtual void BeginPlay() override;
-	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-	UFUNCTION(BlueprintPure, Category="M1|Match")
-	UFieldMatchSession* GetMatchSession() const { return MatchSession; }
-	AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
-	bool IsSingleRoundMode() const { return bSingleRoundMode; }
-	void SetSelectedBattalionMarker(const FGuid& BattalionId);
+    UFUNCTION(BlueprintPure, Category="M1|Match")
+    UFieldMatchSession* GetMatchSession() const { return MatchSession; }
+    AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
+    UUnitModel* GetUnitModel() const;
+    const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
+    const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
+    const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
+    bool IsSingleRoundMode() const { return bSingleRoundMode; }
+    void SetSelectedBattalionMarker(const FGuid& BattalionId);
 
 private:
-	void HandleMatchChanged();
+    bool InitializeM2Forces();
+    void ClearM2Forces();
+    void HandleMatchChanged();
 
-	UPROPERTY(Transient)
-	TObjectPtr<UFieldMatchSession> MatchSession;
+    UPROPERTY(Transient)
+    TObjectPtr<UFieldMatchSession> MatchSession;
 
-	UPROPERTY(Transient)
-	TObjectPtr<AFieldBattalionMarker> BattalionMarker;
+    UPROPERTY(Transient)
+    TObjectPtr<AFieldBattalionMarker> BattalionMarker;
 
-	FDelegateHandle MatchChangedHandle;
-	bool bSingleRoundMode = false;
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (AllowPrivateAccess = "true"))
+    FM2DefaultForceConfiguration M2DefaultForces;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
+
+    TArray<FGuid> M2MemberIds;
+    FDelegateHandle MatchChangedHandle;
+    bool bSingleRoundMode = false;
 };

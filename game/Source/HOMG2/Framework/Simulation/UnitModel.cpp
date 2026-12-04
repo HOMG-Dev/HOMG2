@@ -3,6 +3,14 @@
 #include "MassEntitySubsystem.h"
 #include "Engine/World.h"
 
+namespace
+{
+bool IsFiniteVector(const FVector& Value)
+{
+    return FMath::IsFinite(Value.X) && FMath::IsFinite(Value.Y) && FMath::IsFinite(Value.Z);
+}
+}
+
 bool UUnitModel::ShouldCreateSubsystem(UObject* Outer) const
 {
     const UWorld* World = Cast<UWorld>(Outer);
@@ -14,49 +22,183 @@ void UUnitModel::Initialize(FSubsystemCollectionBase& Collection)
     Super::Initialize(Collection);
     Mass = Collection.InitializeDependency<UMassEntitySubsystem>();
     check(Mass);
-    const UScriptStruct* Types[] = { FUnitIdentityFragment::StaticStruct(), FUnitHealthFragment::StaticStruct() };
+    const UScriptStruct* Types[] = {
+        FUnitIdentityFragment::StaticStruct(),
+        FUnitTransformFragment::StaticStruct(),
+        FUnitHealthFragment::StaticStruct(),
+        FUnitEquipmentFragment::StaticStruct()
+    };
     Archetype = Mass->GetMutableEntityManager().CreateArchetype(Types);
 }
 
 void UUnitModel::Deinitialize()
 {
     Changed.Clear();
-    // The world-scoped Mass manager owns and tears down remaining entities.
-    // Do not access another subsystem during world deinitialization.
+    // World-scoped Mass manager owns any fallback teardown. GameMode still performs
+    // explicit match cleanup so stale IDs cannot survive a normal restart.
     Units.Reset();
+    Archetype = FMassArchetypeHandle();
     Mass = nullptr;
     Super::Deinitialize();
 }
 
+bool UUnitModel::CanWrite() const
+{
+    const UWorld* World = GetWorld();
+    return World && World->GetNetMode() != NM_Client && Mass && !Mass->GetEntityManager().IsProcessing();
+}
+
+bool UUnitModel::IsValidEquipment(const FUnitEquipmentProfile& Equipment) const
+{
+    if (Equipment.Kind != EUnitEquipmentKind::DirectFire && Equipment.Kind != EUnitEquipmentKind::AreaEffect)
+    {
+        return false;
+    }
+    return FMath::IsFinite(Equipment.Damage) && Equipment.Damage > 0.f &&
+        FMath::IsFinite(Equipment.Range) && Equipment.Range > 0.f &&
+        FMath::IsFinite(Equipment.Radius) && Equipment.Radius >= 0.f;
+}
+
+bool UUnitModel::IsValidDefinition(const FUnitSpawnDefinition& Definition) const
+{
+    return Definition.MemberId.IsValid() && Definition.BattalionId.IsValid() &&
+        (Definition.Team == EUnitTeam::Vanguard || Definition.Team == EUnitTeam::Opposition) &&
+        IsFiniteVector(Definition.Location) &&
+        FMath::IsFinite(Definition.MaximumHealth) && Definition.MaximumHealth > 0.f &&
+        IsValidEquipment(Definition.Equipment);
+}
+
+FGuid UUnitModel::CreateEntity(const FUnitSpawnDefinition& Definition)
+{
+    if (!CanWrite() || !Definition.MemberId.IsValid() || Units.Contains(Definition.MemberId))
+    {
+        return {};
+    }
+
+    auto& Manager = Mass->GetMutableEntityManager();
+    const FMassEntityHandle Entity = Manager.CreateEntity(Archetype);
+    Manager.GetFragmentDataChecked<FUnitIdentityFragment>(Entity).MemberId = Definition.MemberId;
+    auto& Identity = Manager.GetFragmentDataChecked<FUnitIdentityFragment>(Entity);
+    Identity.BattalionId = Definition.BattalionId;
+    Identity.Team = Definition.Team;
+    Manager.GetFragmentDataChecked<FUnitTransformFragment>(Entity).Location = Definition.Location;
+    auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(Entity);
+    Health.Current = Health.Maximum = Definition.MaximumHealth;
+    auto& Equipment = Manager.GetFragmentDataChecked<FUnitEquipmentFragment>(Entity);
+    Equipment.Kind = Definition.Equipment.Kind;
+    Equipment.Damage = Definition.Equipment.Damage;
+    Equipment.Range = Definition.Equipment.Range;
+    Equipment.Radius = Definition.Equipment.Radius;
+    Units.Add(Definition.MemberId, Entity);
+    Changed.Broadcast(Definition.MemberId);
+    return Definition.MemberId;
+}
+
 FGuid UUnitModel::CreateUnit(float Maximum)
 {
-    if (GetWorld()->GetNetMode() == NM_Client || !FMath::IsFinite(Maximum) || Maximum <= 0.f) return {};
-    auto& Manager = Mass->GetMutableEntityManager();
-    if (Manager.IsProcessing()) return {};
-    const auto Entity = Manager.CreateEntity(Archetype);
-    const FGuid Id = FGuid::NewGuid();
-    Manager.GetFragmentDataChecked<FUnitIdentityFragment>(Entity).Id = Id;
-    auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(Entity);
-    Health.Current = Health.Maximum = Maximum;
-    Units.Add(Id, Entity);
+    if (!FMath::IsFinite(Maximum) || Maximum <= 0.f)
+    {
+        return {};
+    }
+
+    FUnitSpawnDefinition Definition;
+    Definition.MemberId = FGuid::NewGuid();
+    Definition.MaximumHealth = Maximum;
+    const EUnitTeam OriginalTeam = Definition.Team;
+    Definition.Team = EUnitTeam::Neutral;
+    const FGuid Id = CreateEntity(Definition);
+    // Neutral legacy units are intentionally outside the M2 validation path.
+    Definition.Team = OriginalTeam;
     return Id;
+}
+
+FGuid UUnitModel::CreateUnit(const FUnitSpawnDefinition& Definition)
+{
+    if (!CanWrite() || !IsValidDefinition(Definition) || Units.Contains(Definition.MemberId))
+    {
+        return {};
+    }
+    return CreateEntity(Definition);
+}
+
+bool UUnitModel::CreateUnits(TConstArrayView<FUnitSpawnDefinition> Definitions, TArray<FGuid>* CreatedIds)
+{
+    if (CreatedIds)
+    {
+        CreatedIds->Reset();
+    }
+    if (Definitions.IsEmpty() || !CanWrite())
+    {
+        return false;
+    }
+
+    TSet<FGuid> RequestedIds;
+    for (const FUnitSpawnDefinition& Definition : Definitions)
+    {
+        if (!IsValidDefinition(Definition) || Units.Contains(Definition.MemberId) || RequestedIds.Contains(Definition.MemberId))
+        {
+            return false;
+        }
+        RequestedIds.Add(Definition.MemberId);
+    }
+
+    TArray<FGuid> CreatedByThisCall;
+    CreatedByThisCall.Reserve(Definitions.Num());
+    for (const FUnitSpawnDefinition& Definition : Definitions)
+    {
+        const FGuid CreatedId = CreateEntity(Definition);
+        if (CreatedId.IsValid() && CreatedIds)
+        {
+            CreatedIds->Add(CreatedId);
+        }
+        if (!CreatedId.IsValid())
+        {
+            for (const FGuid& Id : CreatedByThisCall)
+            {
+                DestroyUnit(Id);
+            }
+            return false;
+        }
+        CreatedByThisCall.Add(CreatedId);
+    }
+    return true;
 }
 
 bool UUnitModel::SetHealth(FGuid Id, float Current)
 {
     auto* Entity = Units.Find(Id);
-    if (GetWorld()->GetNetMode() == NM_Client || !Entity || !FMath::IsFinite(Current)) return false;
-    auto& Manager = Mass->GetMutableEntityManager();
-    if (Manager.IsProcessing()) return false;
-    auto& H = Manager.GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    if (!CanWrite() || !Entity || !FMath::IsFinite(Current)) return false;
+    auto& H = Mass->GetMutableEntityManager().GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
     H.Current = FMath::Clamp(Current, 0.f, H.Maximum);
+    Changed.Broadcast(Id);
+    return true;
+}
+
+bool UUnitModel::SetUnitLocation(FGuid Id, const FVector& Location)
+{
+    auto* Entity = Units.Find(Id);
+    if (!CanWrite() || !Entity || !IsFiniteVector(Location)) return false;
+    Mass->GetMutableEntityManager().GetFragmentDataChecked<FUnitTransformFragment>(*Entity).Location = Location;
+    Changed.Broadcast(Id);
+    return true;
+}
+
+bool UUnitModel::SetUnitEquipment(FGuid Id, const FUnitEquipmentProfile& Equipment)
+{
+    auto* Entity = Units.Find(Id);
+    if (!CanWrite() || !Entity || !IsValidEquipment(Equipment)) return false;
+    auto& Data = Mass->GetMutableEntityManager().GetFragmentDataChecked<FUnitEquipmentFragment>(*Entity);
+    Data.Kind = Equipment.Kind;
+    Data.Damage = Equipment.Damage;
+    Data.Range = Equipment.Range;
+    Data.Radius = Equipment.Radius;
     Changed.Broadcast(Id);
     return true;
 }
 
 bool UUnitModel::DestroyUnit(FGuid Id)
 {
-    if (GetWorld()->GetNetMode() == NM_Client || Mass->GetEntityManager().IsProcessing()) return false;
+    if (!CanWrite()) return false;
     FMassEntityHandle Entity;
     if (!Units.RemoveAndCopyValue(Id, Entity)) return false;
     Mass->GetMutableEntityManager().DestroyEntity(Entity);
@@ -68,11 +210,35 @@ bool UUnitModel::ReadUnit(FGuid Id, FUnitSnapshot& Out) const
 {
     Out = {};
     const auto* Entity = Units.Find(Id);
-    if (!Entity || GetWorld()->GetNetMode() == NM_Client) return false;
+    if (!Entity || GetWorld()->GetNetMode() == NM_Client || !Mass) return false;
     const auto& H = Mass->GetEntityManager().GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
     Out.Id = Id;
     Out.Condition = H.Current <= 0 ? EUnitCondition::Incapacitated :
         H.Current <= H.Maximum * .25f ? EUnitCondition::Critical :
         H.Current < H.Maximum ? EUnitCondition::Wounded : EUnitCondition::Healthy;
     return true;
+}
+
+bool UUnitModel::ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out) const
+{
+    Out = {};
+    const auto* Entity = Units.Find(MemberId);
+    if (!Entity || !Mass || GetWorld()->GetNetMode() == NM_Client) return false;
+
+    const auto& Manager = Mass->GetEntityManager();
+    const auto& Identity = Manager.GetFragmentDataChecked<FUnitIdentityFragment>(*Entity);
+    const auto& Transform = Manager.GetFragmentDataChecked<FUnitTransformFragment>(*Entity);
+    const auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    const auto& Equipment = Manager.GetFragmentDataChecked<FUnitEquipmentFragment>(*Entity);
+    Out.MemberId = Identity.MemberId;
+    Out.BattalionId = Identity.BattalionId;
+    Out.Team = Identity.Team;
+    Out.Location = Transform.Location;
+    Out.CurrentHealth = Health.Current;
+    Out.MaximumHealth = Health.Maximum;
+    Out.Equipment.Kind = Equipment.Kind;
+    Out.Equipment.Damage = Equipment.Damage;
+    Out.Equipment.Range = Equipment.Range;
+    Out.Equipment.Radius = Equipment.Radius;
+    return Out.MemberId == MemberId;
 }
