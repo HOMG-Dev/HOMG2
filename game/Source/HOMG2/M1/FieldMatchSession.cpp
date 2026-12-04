@@ -33,7 +33,7 @@ void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 Refre
 }
 }
 
-void UFieldMatchSession::InitializeFixture()
+void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 {
 	if (State.SessionId.IsValid())
 	{
@@ -42,26 +42,42 @@ void UFieldMatchSession::InitializeFixture()
 	State = FFieldMatchSnapshot{};
 	EquipmentShopRefreshIndex = 0;
 	State.SessionId = FGuid::NewGuid();
-	FFieldBattalionSnapshot Battalion;
-	Battalion.Id = FGuid::NewGuid();
-	Battalion.Name = NSLOCTEXT("FieldMatch", "Vanguard", "Vanguard");
-	Battalion.Location = FVector(-2800.0f, 0.0f, 0.0f);
-	for (int32 Index = 0; Index < 3; ++Index)
+	auto CreateBattalion = [](const FText& Name, const FVector& Location, const int32 MemberCount)
 	{
-		FFieldMemberSnapshot Member;
-		Member.Id = FGuid::NewGuid();
-		Battalion.Members.Add(Member);
-	}
-	FFieldMemberSnapshot Courier;
-	Courier.Id = FGuid::NewGuid();
-	Battalion.EnRouteMembers.Add(Courier);
-	for (int32 Index = 0; Index < 6; ++Index)
+		FFieldBattalionSnapshot Battalion;
+		Battalion.Id = FGuid::NewGuid();
+		Battalion.Name = Name;
+		Battalion.Location = Location;
+		for (int32 Index = 0; Index < MemberCount; ++Index)
+		{
+			FFieldMemberSnapshot Member;
+			Member.Id = FGuid::NewGuid();
+			Battalion.Members.Add(Member);
+		}
+		return Battalion;
+	};
+
+	FFieldBattalionSnapshot Battalion = CreateBattalion(
+		NSLOCTEXT("FieldMatch", "Vanguard", "Vanguard"), FVector(-2800.0f, 0.0f, 0.0f), bIncludeOpposingBattalion ? 6 : 3);
+	if (!bIncludeOpposingBattalion)
 	{
-		FFieldMemberSnapshot Member;
-		Member.Id = FGuid::NewGuid();
-		State.AvailableMembers.Add(Member);
+		FFieldMemberSnapshot Courier;
+		Courier.Id = FGuid::NewGuid();
+		Battalion.EnRouteMembers.Add(Courier);
+		for (int32 Index = 0; Index < 6; ++Index)
+		{
+			FFieldMemberSnapshot Member;
+			Member.Id = FGuid::NewGuid();
+			State.AvailableMembers.Add(Member);
+		}
 	}
 	State.Battalions.Add(Battalion);
+	if (bIncludeOpposingBattalion)
+	{
+		State.Battalions.Add(CreateBattalion(
+			NSLOCTEXT("FieldMatch", "Opposition", "Opposition"), FVector(2800.0f, 0.0f, 0.0f), 6));
+		bSingleRoundMode = true;
+	}
 	FFieldEquipmentSnapshot Equipment;
 	Equipment.Id = FGuid::NewGuid();
 	Equipment.Kind = TEXT("TestEquipment");
@@ -480,7 +496,7 @@ bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
 #endif
 
 bool UFieldMatchSession::ConfigureAndStartClock(UWorld* World, float DeploymentSeconds,
-	float SpectatingSeconds, float SettlementSeconds)
+	float SpectatingSeconds, float SettlementSeconds, const bool bSingleRound)
 {
 	if (!IsValid(World) || !State.SessionId.IsValid() || ClockWorld.IsValid() ||
 		!FMath::IsFinite(DeploymentSeconds) || !FMath::IsFinite(SpectatingSeconds) || !FMath::IsFinite(SettlementSeconds) ||
@@ -493,11 +509,30 @@ bool UFieldMatchSession::ConfigureAndStartClock(UWorld* World, float DeploymentS
 	DeploymentDuration = DeploymentSeconds;
 	SpectatingDuration = SpectatingSeconds;
 	SettlementDuration = SettlementSeconds;
+	bSingleRoundMode = bSingleRound;
+	bMatchComplete = false;
 	PhaseDeadline = World->GetTimeSeconds() + DurationForPhase();
 	State.SecondsRemaining = FMath::CeilToInt(DurationForPhase());
 	World->GetTimerManager().SetTimer(ClockTimer, this, &UFieldMatchSession::UpdateClock, 0.1f, true);
 	Changed.Broadcast();
 	return true;
+}
+
+bool UFieldMatchSession::IsClockRunning() const
+{
+	const UWorld* World = ClockWorld.Get();
+	return World && World->GetTimerManager().IsTimerActive(ClockTimer);
+}
+
+float UFieldMatchSession::GetConfiguredDuration(const EFieldMatchPhase Phase) const
+{
+	switch (Phase)
+	{
+	case EFieldMatchPhase::Deployment: return DeploymentDuration;
+	case EFieldMatchPhase::Spectating: return SpectatingDuration;
+	case EFieldMatchPhase::Settlement: return SettlementDuration;
+	default: return 0.0f;
+	}
 }
 
 void UFieldMatchSession::StopClock()
@@ -529,6 +564,18 @@ void UFieldMatchSession::UpdateClock()
 	const double Remaining = PhaseDeadline - World->GetTimeSeconds();
 	if (Remaining <= 0.0f)
 	{
+		if (bSingleRoundMode && State.Phase == EFieldMatchPhase::Settlement)
+		{
+			if (bMatchComplete)
+			{
+				return;
+			}
+			bMatchComplete = true;
+			World->GetTimerManager().ClearTimer(ClockTimer);
+			ClockWorld.Reset();
+			Changed.Broadcast();
+			return;
+		}
 		AdvancePhase();
 		return;
 	}

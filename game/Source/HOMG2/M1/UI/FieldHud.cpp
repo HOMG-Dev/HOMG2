@@ -563,7 +563,8 @@ TSharedRef<SWidget> ActionButton(const FText& Label, const FLinearColor& Color, 
 		[Surface(Text(Label, 11, Ink, true), Color, FMargin(10, 8))];
 }
 
-TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const FOnClicked& ReadyHandler,
+TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const bool bMatchComplete, const FOnClicked& ReadyHandler,
+	const FOnClicked& RestartSingleRoundHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
 	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
 {
@@ -579,12 +580,27 @@ TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const FOnClic
 		RowWidget->AddSlot().AutoWidth().Padding(0, 0, 4, 0)[ActionButton(LOCTEXT("AirSupport", "Air support"), Row, AirSupportHandler)];
 		RowWidget->AddSlot().AutoWidth()[ActionButton(LOCTEXT("Ready", "Ready"), Selection, ReadyHandler)];
 	}
+	else if (bMatchComplete)
+	{
+		int32 TotalMembers = 0;
+		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
+		{
+			TotalMembers += Battalion.Members.Num();
+		}
+		RowWidget->AddSlot().FillWidth(1).VAlign(VAlign_Center)
+		[
+			Text(FText::Format(LOCTEXT("SingleRoundResult", "ROUND {0} COMPLETE  /  {1} BATTALIONS  /  {2} MEMBERS"),
+				FText::AsNumber(Snapshot.Round), FText::AsNumber(Snapshot.Battalions.Num()), FText::AsNumber(TotalMembers)), 10, Accent, true)
+		];
+		RowWidget->AddSlot().AutoWidth()[ActionButton(LOCTEXT("RestartSingleRound", "Restart match"), Selection, RestartSingleRoundHandler)];
+	}
 	return Surface(RowWidget, Panel, FMargin(12, 7));
 }
 
 TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlayerController* Controller,
 	UFieldMatchSession* Session,
 	const FOnClicked& ReadyHandler,
+	const FOnClicked& RestartSingleRoundHandler,
 	const FOnClicked& RefreshShopHandler,
 	const FOnClicked& UpgradeHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
@@ -605,7 +621,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
 				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler)]
 			]
-			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, ReadyHandler, TrenchHandler, WireHandler,
+			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, Session && Session->IsMatchComplete(), ReadyHandler, RestartSingleRoundHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
 		]
 		+ SOverlay::Slot()
@@ -653,6 +669,7 @@ void AFieldHud::BeginPlay()
 
 		const FFieldMatchSnapshot Snapshot = MatchSession.IsValid() ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{};
 		Layout = BuildLayout(Snapshot, FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleRestartSingleRoundClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleBattalionUpgradeClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
@@ -836,6 +853,7 @@ void AFieldHud::HandleMatchChanged()
 	{
 		RemoveLayout();
 		Layout = BuildLayout(MatchSession->GetSnapshot(), FieldController.Get(), MatchSession.Get(), FOnClicked::CreateUObject(this, &ThisClass::HandleReadyClicked),
+			FOnClicked::CreateUObject(this, &ThisClass::HandleRestartSingleRoundClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleEquipmentShopRefreshClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleBattalionUpgradeClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleTrenchClicked),
@@ -858,6 +876,15 @@ FReply AFieldHud::HandleReadyClicked()
 	if (MatchSession.IsValid())
 	{
 		MatchSession->Ready();
+	}
+	return FReply::Handled();
+}
+
+FReply AFieldHud::HandleRestartSingleRoundClicked()
+{
+	if (FieldController.IsValid())
+	{
+		FieldController->RestartSingleRound();
 	}
 	return FReply::Handled();
 }

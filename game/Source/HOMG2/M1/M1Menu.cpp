@@ -153,7 +153,8 @@ void AM1MenuPlayerController::BeginPlay()
 		}));
 	}
 	else if (!UE_BUILD_SHIPPING && (FParse::Param(FCommandLine::Get(), TEXT("M1ReturnToMenuSmokeTest")) ||
-		FParse::Param(FCommandLine::Get(), TEXT("M1FinalAcceptanceSmokeTest"))))
+		FParse::Param(FCommandLine::Get(), TEXT("M1FinalAcceptanceSmokeTest")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest"))))
 	{
 		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]
 		{
@@ -198,7 +199,11 @@ void AM1MenuPlayerController::HandleStartClicked()
 	}
 
 	UE_LOG(LogM1Menu, Display, TEXT("Starting battlefield travel: %s"), *MapPackage);
-	UGameplayStatics::OpenLevel(this, FName(*MapPackage));
+	const FString TravelOptions = FParse::Param(FCommandLine::Get(), TEXT("M2SingleRound")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest"))
+		? TEXT("M2SingleRound")
+		: FString();
+	UGameplayStatics::OpenLevel(this, FName(*MapPackage), false, TravelOptions);
 }
 
 void AM1MenuPlayerController::HandleTravelFailure(UWorld* World, ETravelFailure::Type FailureType, const FString& Reason)

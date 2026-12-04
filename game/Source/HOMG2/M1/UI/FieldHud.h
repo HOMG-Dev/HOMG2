@@ -28,6 +28,7 @@ private:
 	void HandleBattalionSelectionChanged(FGuid BattalionId);
 	void RemoveLayout();
 	FReply HandleReadyClicked();
+	FReply HandleRestartSingleRoundClicked();
 	FReply HandleTrenchClicked();
 	FReply HandleWireClicked();
 	FReply HandleAntiPersonnelMineClicked();

@@ -32,6 +32,7 @@ public:
 	bool OpenPauseMenu();
 	void ResumeFromPauseMenu();
 	bool ReturnToMainMenu();
+	bool RestartSingleRound();
 	bool IsPauseMenuOpen() const { return bPauseMenuOpen; }
 	bool HasFieldInputContext() const;
 	virtual bool InputKey(const FInputKeyEventArgs& Params) override;

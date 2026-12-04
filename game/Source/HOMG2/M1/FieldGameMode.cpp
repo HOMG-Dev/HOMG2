@@ -24,6 +24,9 @@ namespace
 	uint32 M1ReturnSmokeSessionId[8] = {};
 	int32 M1FinalAcceptanceCycle = 0;
 	uint32 M1FinalAcceptanceSessionId[4] = {};
+	int32 M2SingleRoundSmokeCycle = 0;
+	int32 M2SingleRoundCompletionCount = 0;
+	FGuid M2SingleRoundPreviousSessionId;
 
 	void QuitM1ReturnSmokeWithFailure(UObject* WorldContext, APlayerController* PlayerController, const TCHAR* Reason)
 	{
@@ -35,6 +38,65 @@ namespace
 	{
 		UE_LOG(LogTemp, Error, TEXT("M1 final acceptance: FAILED: %s"), Reason);
 		UKismetSystemLibrary::QuitGame(WorldContext, PlayerController, EQuitPreference::Quit, false);
+	}
+
+	void FailM2SingleRoundSmoke(UObject* WorldContext, APlayerController* PlayerController, const TCHAR* Reason)
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 single-round smoke: FAILED: %s"), Reason);
+		UKismetSystemLibrary::QuitGame(WorldContext, PlayerController, EQuitPreference::Quit, false);
+	}
+
+	void WaitForM2SingleRoundSmoke(TWeakObjectPtr<AFieldGameMode> WeakGameMode,
+		TWeakObjectPtr<AFieldPlayerController> WeakPlayerController, const int32 Cycle, const int32 FramesWaited)
+	{
+		AFieldGameMode* GameMode = WeakGameMode.Get();
+		AFieldPlayerController* PlayerController = WeakPlayerController.Get();
+		UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
+		UWorld* World = GameMode ? GameMode->GetWorld() : nullptr;
+		if (!GameMode || !PlayerController || !Session || !World)
+		{
+			FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("lost match objects during single-round simulation"));
+			return;
+		}
+
+		const FFieldMatchSnapshot Snapshot = Session->GetSnapshot();
+		if (Session->IsMatchComplete())
+		{
+			if (Snapshot.Round != 1 || Snapshot.Phase != EFieldMatchPhase::Settlement || !Session->IsSingleRound() ||
+				Session->IsClockRunning() || M2SingleRoundCompletionCount != Cycle)
+			{
+				FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("match did not settle once and stop its timer in round one"));
+				return;
+			}
+
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: final settlement retained; completion count=%d"), M2SingleRoundCompletionCount);
+			if (Cycle == 1)
+			{
+				M2SingleRoundPreviousSessionId = Snapshot.SessionId;
+				if (!PlayerController->RestartSingleRound())
+				{
+					FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("restart action was unavailable after settlement"));
+					return;
+				}
+				UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: restarted from settlement"));
+				return;
+			}
+
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: complete after two clean matches"));
+			UKismetSystemLibrary::QuitGame(GameMode, PlayerController, EQuitPreference::Quit, false);
+			return;
+		}
+
+		if (FramesWaited >= 180)
+		{
+			FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("short single-round clock did not settle in time"));
+			return;
+		}
+		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda(
+			[WeakGameMode, WeakPlayerController, Cycle, FramesWaited]
+			{
+				WaitForM2SingleRoundSmoke(WeakGameMode, WeakPlayerController, Cycle, FramesWaited + 1);
+			}));
 	}
 
 	void WaitForM1FinalAcceptanceNextRound(TWeakObjectPtr<AFieldGameMode> WeakGameMode,
@@ -88,11 +150,12 @@ AFieldGameMode::AFieldGameMode()
 void AFieldGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
 	Super::InitGame(MapName, Options, ErrorMessage);
+	bSingleRoundMode = UGameplayStatics::HasOption(Options, TEXT("M2SingleRound"));
 	// M1 is a local fixture, not a replicated multiplayer state source.
 	if (GetNetMode() == NM_Standalone && !MatchSession)
 	{
 		MatchSession = NewObject<UFieldMatchSession>(this);
-		MatchSession->InitializeFixture();
+		MatchSession->InitializeFixture(bSingleRoundMode);
 	}
 }
 
@@ -104,17 +167,34 @@ void AFieldGameMode::BeginPlay()
 	{
 		MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
 		const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
-		if (!Snapshot.Battalions.IsEmpty())
+		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
 		{
-			const FFieldBattalionSnapshot& Battalion = Snapshot.Battalions[0];
-			BattalionMarker = GetWorld()->SpawnActor<AFieldBattalionMarker>();
-			if (BattalionMarker)
+			if (AFieldBattalionMarker* Marker = GetWorld()->SpawnActor<AFieldBattalionMarker>())
 			{
-				BattalionMarker->Initialize(Battalion.Id, Battalion.Name, Battalion.Location);
-				BattalionMarker->SetSelectable(Snapshot.bDetailsAuthorized);
+				Marker->Initialize(Battalion.Id, Battalion.Name, Battalion.Location);
+				Marker->SetSelectable(Snapshot.bDetailsAuthorized);
+				if (!BattalionMarker)
+				{
+					BattalionMarker = Marker;
+				}
 			}
 		}
-		MatchSession->ConfigureAndStartClock(GetWorld());
+		if (bSingleRoundMode)
+		{
+			const float DeploymentSeconds = 15.0f;
+			const float SpectatingSeconds = 95.0f;
+			const float SettlementSeconds = 10.0f;
+			if (!MatchSession->ConfigureAndStartClock(GetWorld(), DeploymentSeconds, SpectatingSeconds, SettlementSeconds, true))
+			{
+				UE_LOG(LogTemp, Error, TEXT("M2 single-round clock failed to start"));
+			}
+			UE_LOG(LogTemp, Display, TEXT("M2 single-round started: deployment=%.0f spectating=%.0f settlement=%.0f battalions=%d"),
+				DeploymentSeconds, SpectatingSeconds, SettlementSeconds, Snapshot.Battalions.Num());
+		}
+		else
+		{
+			MatchSession->ConfigureAndStartClock(GetWorld());
+		}
 	}
 	if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M1PackageSmokeTest")))
 	{
@@ -443,26 +523,100 @@ void AFieldGameMode::BeginPlay()
 				}));
 		}));
 	}
+	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest")))
+	{
+		const int32 Cycle = ++M2SingleRoundSmokeCycle;
+		GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this, Cycle]
+		{
+			AFieldPlayerController* PlayerController = Cast<AFieldPlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+			if (!bSingleRoundMode || !MatchSession || !PlayerController)
+			{
+				FailM2SingleRoundSmoke(this, PlayerController, TEXT("M2 single-round startup mode is not active"));
+				return;
+			}
+
+			const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+			if (Snapshot.Battalions.Num() != 2 || Snapshot.Battalions[0].Members.Num() != 6 || Snapshot.Battalions[1].Members.Num() != 6 ||
+				Snapshot.Round != 1 || Snapshot.Phase != EFieldMatchPhase::Deployment || !MatchSession->IsSingleRound() || MatchSession->IsMatchComplete() ||
+				MatchSession->GetConfiguredDuration(EFieldMatchPhase::Deployment) != 15.0f ||
+				MatchSession->GetConfiguredDuration(EFieldMatchPhase::Spectating) != 95.0f ||
+				MatchSession->GetConfiguredDuration(EFieldMatchPhase::Settlement) != 10.0f)
+			{
+				FailM2SingleRoundSmoke(this, PlayerController, TEXT("default M2 setup did not contain two six-person sides and a 15+95+10 budget"));
+				return;
+			}
+
+			if (Cycle == 1)
+			{
+				M2SingleRoundCompletionCount = 0;
+				UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: menu started two six-person sides with 15+95+10 budget"));
+			}
+		else if (Cycle != 2 || Snapshot.SessionId == M2SingleRoundPreviousSessionId)
+		{
+			FailM2SingleRoundSmoke(this, PlayerController, TEXT("restarted session reused the previous match state"));
+			return;
+		}
+
+		int32 HudCount = 0;
+		for (TActorIterator<AFieldHud> It(GetWorld()); It; ++It) ++HudCount;
+		int32 ControllerCount = 0;
+		for (TActorIterator<AFieldPlayerController> It(GetWorld()); It; ++It) ++ControllerCount;
+		int32 MarkerCount = 0;
+		for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It) ++MarkerCount;
+		if (HudCount != 1 || ControllerCount != 1 || MarkerCount != 2 || !MatchSession->IsClockRunning())
+		{
+			FailM2SingleRoundSmoke(this, PlayerController, TEXT("reopened world has duplicate actors or a missing match clock"));
+			return;
+		}
+		UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: world actors clean; HUDs=%d controllers=%d markers=%d"),
+			HudCount, ControllerCount, MarkerCount);
+
+		const TWeakObjectPtr<UFieldMatchSession> WeakSession(MatchSession);
+		MatchSession->OnChanged().AddLambda([WeakSession]
+		{
+			if (const UFieldMatchSession* ChangedSession = WeakSession.Get())
+			{
+				if (ChangedSession->IsMatchComplete())
+				{
+					++M2SingleRoundCompletionCount;
+				}
+			}
+		});
+
+		MatchSession->StopClock();
+		if (!MatchSession->ConfigureAndStartClock(GetWorld(), 0.15f, 0.15f, 0.15f, true) || !MatchSession->IsClockRunning())
+		{
+			FailM2SingleRoundSmoke(this, PlayerController, TEXT("could not start short smoke clock"));
+			return;
+		}
+		UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: accelerated clock started"));
+		WaitForM2SingleRoundSmoke(this, PlayerController, Cycle, 0);
+	}));
+	}
 }
 
 void AFieldGameMode::SetSelectedBattalionMarker(const FGuid& BattalionId)
 {
-	if (BattalionMarker)
+	for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It)
 	{
-		BattalionMarker->SetSelected(BattalionId.IsValid() && BattalionMarker->GetBattalionId() == BattalionId);
+		It->SetSelected(BattalionId.IsValid() && It->GetBattalionId() == BattalionId);
 	}
 }
 
 void AFieldGameMode::HandleMatchChanged()
 {
-	if (!MatchSession || !BattalionMarker)
+	if (!MatchSession)
 	{
 		return;
 	}
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
-	const bool bVisible = Snapshot.bDetailsAuthorized && Snapshot.Battalions.ContainsByPredicate(
-		[this](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == BattalionMarker->GetBattalionId(); });
-	BattalionMarker->SetSelectable(bVisible);
+	for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It)
+	{
+		const FGuid MarkerId = It->GetBattalionId();
+		const bool bVisible = Snapshot.bDetailsAuthorized && Snapshot.Battalions.ContainsByPredicate(
+			[MarkerId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == MarkerId; });
+		It->SetSelectable(bVisible);
+	}
 }
 
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
