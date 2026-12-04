@@ -22,6 +22,7 @@ public:
 	UFUNCTION(BlueprintPure, Category="M1|Match")
 	UFieldMatchSession* GetMatchSession() const { return MatchSession; }
 	AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
+	bool IsSingleRoundMode() const { return bSingleRoundMode; }
 	void SetSelectedBattalionMarker(const FGuid& BattalionId);
 
 private:
@@ -34,4 +35,5 @@ private:
 	TObjectPtr<AFieldBattalionMarker> BattalionMarker;
 
 	FDelegateHandle MatchChangedHandle;
+	bool bSingleRoundMode = false;
 };

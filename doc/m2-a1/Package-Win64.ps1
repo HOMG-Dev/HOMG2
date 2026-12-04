@@ -1,0 +1,66 @@
+param(
+	[Parameter(Mandatory = $true)]
+	[string]$EngineRoot,
+	[string]$ArchiveDirectory
+)
+
+$ErrorActionPreference = "Stop"
+$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
+$SourceCommit = (& git -C $RepositoryRoot rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $SourceCommit.Length -lt 12) {
+	throw "Could not determine the source commit for this package."
+}
+
+if ([string]::IsNullOrWhiteSpace($ArchiveDirectory)) {
+	$ArchiveDirectory = Join-Path $RepositoryRoot "game/Saved/M2A1/Win64-$($SourceCommit.Substring(0, 12))"
+}
+$ArchiveDirectory = [System.IO.Path]::GetFullPath($ArchiveDirectory)
+$M1PackageScript = Join-Path $RepositoryRoot "doc/m1-i1/Package-Win64.ps1"
+& $M1PackageScript -EngineRoot $EngineRoot -ArchiveDirectory $ArchiveDirectory
+if ($LASTEXITCODE -ne 0) {
+	throw "Base Win64 package build or M1 smoke tests failed."
+}
+
+$PackageRoot = $ArchiveDirectory
+$GameExe = Join-Path $PackageRoot "HOMG2/Binaries/Win64/HOMG2.exe"
+if (-not (Test-Path -LiteralPath $GameExe)) {
+	$PackageRoot = Join-Path $ArchiveDirectory "Windows"
+	$GameExe = Join-Path $PackageRoot "HOMG2/Binaries/Win64/HOMG2.exe"
+}
+if (-not (Test-Path -LiteralPath $GameExe)) {
+	throw "Packaged executable was not found: $GameExe"
+}
+
+$LogFile = Join-Path $ArchiveDirectory "SmokeLogs/M2SingleRoundRestart.log"
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LogFile) | Out-Null
+$Process = Start-Process -FilePath $GameExe `
+	-ArgumentList @("-M2SingleRoundSmokeTest", "-unattended", "-nop4", "-abslog=$LogFile") `
+	-WorkingDirectory $PackageRoot -PassThru -Wait
+if ($Process.ExitCode -ne 0) {
+	throw "M2 single-round smoke exited with code $($Process.ExitCode). See $LogFile"
+}
+if (-not (Test-Path -LiteralPath $LogFile)) {
+	throw "M2 single-round smoke did not produce a log: $LogFile"
+}
+
+$LogText = Get-Content -LiteralPath $LogFile -Raw
+$Expected = @(
+	"M2 single-round smoke: menu started two six-person sides with 15+95+10 budget",
+	"M2 single-round smoke: final settlement retained; completion count=1",
+	"M2 single-round smoke: restarted from settlement",
+	"M2 single-round smoke: world actors clean; HUDs=1 controllers=1 markers=2",
+	"M2 single-round smoke: final settlement retained; completion count=2",
+	"M2 single-round smoke: complete after two clean matches"
+)
+foreach ($Marker in $Expected) {
+	if ($LogText -notmatch [regex]::Escape($Marker)) {
+		throw "M2 smoke did not log '$Marker'. See $LogFile"
+	}
+}
+if ($LogText -match "M2 single-round smoke: FAILED:") {
+	throw "M2 smoke reported a failure. See $LogFile"
+}
+
+Write-Output "M2SingleRoundRestart: passed (exit $($Process.ExitCode)); log: $LogFile"
+Write-Output "M2 Win64 package: $PackageRoot"
+Write-Output "Source commit: $SourceCommit"

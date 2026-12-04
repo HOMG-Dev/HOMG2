@@ -192,7 +192,7 @@ public:
 	static constexpr int32 EquipmentShopRefreshCost = 10;
 	static constexpr int32 TestBattalionUpgradeCost = 25;
 
-	void InitializeFixture();
+	void InitializeFixture(bool bIncludeOpposingBattalion = false);
 
 	UFUNCTION(BlueprintPure, Category="M1|Match")
 	FFieldMatchSnapshot GetSnapshot() const { return State; }
@@ -200,8 +200,12 @@ public:
 	FFieldMatchChanged& OnChanged() { return Changed; }
 	// Phase durations must be positive and total at most 120 seconds.
 	bool ConfigureAndStartClock(UWorld* World, float DeploymentSeconds = 45.0f,
-		float SpectatingSeconds = 45.0f, float SettlementSeconds = 5.0f);
+		float SpectatingSeconds = 45.0f, float SettlementSeconds = 5.0f, bool bSingleRound = false);
 	void StopClock();
+	bool IsSingleRound() const { return bSingleRoundMode; }
+	bool IsMatchComplete() const { return bMatchComplete; }
+	bool IsClockRunning() const;
+	float GetConfiguredDuration(EFieldMatchPhase Phase) const;
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool Ready();
 
@@ -271,6 +275,8 @@ private:
 	float DeploymentDuration = 45.0f;
 	float SpectatingDuration = 45.0f;
 	float SettlementDuration = 5.0f;
+	bool bSingleRoundMode = false;
+	bool bMatchComplete = false;
 	EFieldSkillType PendingSkill = EFieldSkillType::None;
 	int32 EquipmentShopRefreshIndex = 0;
 	FFieldMatchSnapshot State;

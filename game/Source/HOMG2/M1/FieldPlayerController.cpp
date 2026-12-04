@@ -386,6 +386,24 @@ bool AFieldPlayerController::ReturnToMainMenu()
 	return true;
 }
 
+bool AFieldPlayerController::RestartSingleRound()
+{
+	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+	UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
+	if (!GameMode || !GameMode->IsSingleRoundMode() || !Session || !Session->IsMatchComplete() || bPauseMenuOpen)
+	{
+		return false;
+	}
+
+	FString FieldMap = TEXT("/Game/Maps/M1/L_M1_Field");
+	if (!GEngine || !GEngine->MakeSureMapNameIsValid(FieldMap))
+	{
+		return false;
+	}
+	UGameplayStatics::OpenLevel(this, FName(*FieldMap), false, TEXT("M2SingleRound"));
+	return true;
+}
+
 bool AFieldPlayerController::HasFieldInputContext() const
 {
 	return EnhancedInputSubsystem.IsValid() && FieldMappingContext &&
