@@ -17,6 +17,7 @@
 #include "M1/FieldBattalionMarker.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2SceneService.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SBox.h"
@@ -395,7 +396,7 @@ bool AFieldPlayerController::RestartSingleRound()
 		return false;
 	}
 
-	FString FieldMap = TEXT("/Game/Maps/M1/L_M1_Field");
+	FString FieldMap = TEXT("/Game/Maps/M2/L_M2_Field");
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(FieldMap))
 	{
 		return false;
@@ -568,6 +569,20 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 		return true;
 	}
 	return Super::InputKey(Params);
+}
+
+void AFieldPlayerController::ToggleM2SceneDebug()
+{
+	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+	AM2SceneService* SceneService = GameMode ? GameMode->GetM2SceneService() : nullptr;
+	if (!SceneService)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ToggleM2SceneDebug requires an M2 field scene"));
+		return;
+	}
+	SceneService->ToggleDebugDrawing();
+	UE_LOG(LogTemp, Display, TEXT("M2 scene debug drawing: %s"),
+		SceneService->IsDebugDrawingEnabled() ? TEXT("on") : TEXT("off"));
 }
 
 void AFieldPlayerController::DemoWound()

@@ -46,6 +46,9 @@ if (-not (Test-Path -LiteralPath $LogFile)) {
 $LogText = Get-Content -LiteralPath $LogFile -Raw
 $Expected = @(
 	"M2 single-round smoke: menu started two six-person sides with 15+95+10 budget",
+	"Starting battlefield travel: /Game/Maps/M2/L_M2_Field",
+	"M2 scene smoke: map=L_M2_Field composition=complete targetsReachable=2 alternateRoute=1 losBlocked=1 coverRemoval=1",
+	"M2 scene smoke: scenario API passed; covers=4 routes=2 blockers=2 targets=2",
 	"M2 single-round smoke: default Mass forces verified; entities=12 unitMarkers=12 vanguard=6 opposition=6",
 	"M2 single-round smoke: Mass position and equipment replacement verified",
 	"M2 single-round smoke: final settlement retained; completion count=1",
