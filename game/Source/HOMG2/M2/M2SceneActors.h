@@ -1,0 +1,157 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "M2/M2SceneIdentityActor.h"
+#include "M2/M2SceneTypes.h"
+#include "M2SceneActors.generated.h"
+
+class UMaterialInstanceDynamic;
+class USplineComponent;
+class UStaticMeshComponent;
+class UTextRenderComponent;
+
+UCLASS()
+class HOMG2_API AM2SceneMarkerActor : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneMarkerActor();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    EM2SceneTeam GetTeam() const { return Team; }
+
+    void SetTeam(EM2SceneTeam InTeam);
+    void SetMarkerLabel(const FString& InLabel);
+    virtual void OnConstruction(const FTransform& Transform) override;
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> MarkerMesh;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UTextRenderComponent> MarkerLabel;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    EM2SceneTeam Team = EM2SceneTeam::Neutral;
+
+private:
+    void RefreshVisual();
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> MarkerMaterial;
+};
+
+UCLASS()
+class HOMG2_API AM2SceneSpawnPoint : public AM2SceneMarkerActor
+{
+    GENERATED_BODY()
+};
+
+UCLASS()
+class HOMG2_API AM2SceneTarget : public AM2SceneMarkerActor
+{
+    GENERATED_BODY()
+};
+
+UCLASS()
+class HOMG2_API AM2SceneBlocker : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneBlocker();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    FVector GetBlockingExtent() const;
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> BlockerMesh;
+};
+
+UCLASS()
+class HOMG2_API AM2SceneCover : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneCover();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsCoverAvailable() const { return bCoverAvailable && !IsHidden(); }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    FVector GetCoverLocation() const;
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetCoverAvailable(bool bInAvailable);
+
+    void SetCoverLocationOffset(const FVector& InOffset) { CoverLocationOffset = InOffset; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    UStaticMeshComponent* GetCoverMesh() const { return CoverMesh; }
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> CoverMesh;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    FVector CoverLocationOffset = FVector::ZeroVector;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    bool bCoverAvailable = true;
+};
+
+UCLASS()
+class HOMG2_API AM2SceneRoute : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneRoute();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsAlternateRoute() const { return bAlternateRoute; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    TArray<FVector> GetRoutePoints() const;
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetAlternateRoute(bool bInAlternate);
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetRoutePointsForSetup(const TArray<FVector>& WorldPoints);
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<USplineComponent> RouteSpline;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    bool bAlternateRoute = false;
+};
+
+UCLASS()
+class HOMG2_API AM2SceneDebugMarker : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneDebugMarker();
+
+    void SetDebugText(const FString& InText) { DebugText = InText; }
+    void SetDebugColor(const FLinearColor& InColor) { DebugColor = InColor; }
+
+protected:
+    virtual void BeginPlay() override;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UTextRenderComponent> DebugLabel;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    FString DebugText;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    FLinearColor DebugColor = FLinearColor(1.f, 0.75f, 0.1f, 1.f);
+};

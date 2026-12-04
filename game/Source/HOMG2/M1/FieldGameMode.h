@@ -8,6 +8,7 @@
 class UFieldMatchSession;
 class AFieldBattalionMarker;
 class AM2UnitMarker;
+class AM2SceneService;
 
 USTRUCT(BlueprintType)
 struct HOMG2_API FM2DefaultForceConfiguration
@@ -46,6 +47,7 @@ public:
     UFieldMatchSession* GetMatchSession() const { return MatchSession; }
     AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
     UUnitModel* GetUnitModel() const;
+    AM2SceneService* GetM2SceneService() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }

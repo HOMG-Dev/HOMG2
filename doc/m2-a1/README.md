@@ -1,6 +1,6 @@
 # M2 A1 Single-Round Entry
 
-The M2 startup configuration reuses the M1 menu, battlefield map, camera, and HUD. It is selected by launching the packaged game with `-M2SingleRound`; pressing the existing Start button then opens the battlefield with the M2 URL option. The normal M1 launch remains unchanged.
+The M2 startup configuration reuses the M1 menu, camera, HUD, and lifecycle entry point. It is selected by launching the packaged game with `-M2SingleRound`; pressing the existing Start button then opens the M2 URL option. Since M2 B1 (#70), the M2 menu and restart path load the independent `/Game/Maps/M2/L_M2_Field` map, while the normal M1 launch still uses `/Game/Maps/M1/L_M1_Field`.
 
 M2 starts with two six-person fixture battalions and a 15-second deployment, 95-second spectating phase, and 10-second settlement. At the end of settlement, the round-one snapshot remains visible, the match clock stops, and the HUD offers Restart match. Restart reloads the M2 field with a new session, which also clears the previous world, HUD, markers, and timers.
 

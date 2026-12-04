@@ -46,6 +46,8 @@ public:
 	void DemoRevokeDetails();
 	UFUNCTION(Exec)
 	void DemoFrontlineSample();
+	UFUNCTION(Exec)
+	void ToggleM2SceneDebug();
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

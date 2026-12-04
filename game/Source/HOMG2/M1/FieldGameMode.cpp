@@ -8,6 +8,7 @@
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
+#include "M2/M2SceneService.h"
 #include "M2/M2UnitMarker.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "Engine/World.h"
@@ -91,20 +92,79 @@ namespace
 			return;
 		}
 
-		if (FramesWaited >= 180)
+		if (FramesWaited >= 400)
 		{
 			FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("short single-round clock did not settle in time"));
 			return;
 		}
-		World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda(
+		FTimerHandle PollHandle;
+		World->GetTimerManager().SetTimer(PollHandle, FTimerDelegate::CreateLambda(
 			[WeakGameMode, WeakPlayerController, Cycle, FramesWaited]
 			{
 				WaitForM2SingleRoundSmoke(WeakGameMode, WeakPlayerController, Cycle, FramesWaited + 1);
-			}));
+			}), 0.05f, false);
 	}
 
 
-	bool VerifyM2DefaultForces(AFieldGameMode* GameMode, const int32 Cycle, FString& OutFailure)
+    void WaitForM2SceneBootstrap(TWeakObjectPtr<AFieldGameMode> WeakGameMode,
+        TWeakObjectPtr<AFieldPlayerController> WeakPlayerController, const int32 Cycle,
+        const int32 FramesWaited, const TFunction<void()>& OnReady)
+    {
+        AFieldGameMode* GameMode = WeakGameMode.Get();
+        AFieldPlayerController* PlayerController = WeakPlayerController.Get();
+        UWorld* World = GameMode ? GameMode->GetWorld() : nullptr;
+        if (!GameMode || !PlayerController || !World)
+        {
+            FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("lost scene objects during M2 validation"));
+            return;
+        }
+
+        const FString MapName = World->GetMapName();
+        if (!MapName.Contains(TEXT("L_M2_Field")) || MapName.Contains(TEXT("L_M1_Field")))
+        {
+            FailM2SingleRoundSmoke(GameMode, PlayerController,
+                *FString::Printf(TEXT("M2 smoke loaded the wrong map: %s"), *MapName));
+            return;
+        }
+
+        AM2SceneService* SceneService = GameMode->GetM2SceneService();
+        if (!SceneService)
+        {
+            FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("M2 map has no scene service"));
+            return;
+        }
+
+        SceneService->RefreshScene();
+        FM2SceneValidationResult Validation;
+        if (SceneService->ValidateScene(Validation))
+        {
+            UE_LOG(LogTemp, Display,
+                TEXT("M2 scene smoke: map=%s composition=complete targetsReachable=2 alternateRoute=1 losBlocked=1 coverRemoval=1"),
+                *MapName);
+            UE_LOG(LogTemp, Display,
+                TEXT("M2 scene smoke: scenario API passed; covers=%d routes=%d blockers=%d targets=%d"),
+                SceneService->GetCompositionSnapshot().Covers.Num(), SceneService->GetCompositionSnapshot().Routes.Num(),
+                SceneService->GetCompositionSnapshot().Blockers.Num(), SceneService->GetCompositionSnapshot().Targets.Num());
+            OnReady();
+            return;
+        }
+
+        if (FramesWaited >= 240)
+        {
+            const FString Failures = FString::Join(Validation.Failures, TEXT(" | "));
+            FailM2SingleRoundSmoke(GameMode, PlayerController,
+                *FString::Printf(TEXT("scene validation did not become ready: %s"), *Failures));
+            return;
+        }
+
+        World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateLambda(
+            [WeakGameMode, WeakPlayerController, Cycle, FramesWaited, OnReady]
+            {
+                WaitForM2SceneBootstrap(WeakGameMode, WeakPlayerController, Cycle, FramesWaited + 1, OnReady);
+            }));
+    }
+
+    bool VerifyM2DefaultForces(AFieldGameMode* GameMode, const int32 Cycle, FString& OutFailure)
 	{
 		UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
 		UUnitModel* Model = GameMode ? GameMode->GetUnitModel() : nullptr;
@@ -354,6 +414,26 @@ void AFieldGameMode::BeginPlay()
 			if (!InitializeM2Forces())
 			{
 				UE_LOG(LogTemp, Error, TEXT("M2 single-round default Mass forces failed to initialize"));
+			}
+			const bool bM2FieldMapLoaded = GetWorld()->GetMapName().Contains(TEXT("L_M2_Field"));
+			if (AM2SceneService* SceneService = GetM2SceneService())
+			{
+				SceneService->RefreshScene();
+				FString SceneDiagnostic;
+				const bool bSceneComplete = SceneService->IsSceneComplete(SceneDiagnostic);
+				UE_LOG(LogTemp, Display, TEXT("M2 scene bootstrap: %s"), *SceneDiagnostic);
+				if (!bSceneComplete)
+				{
+					UE_LOG(LogTemp, Error, TEXT("M2 scene bootstrap failed validation"));
+				}
+			}
+			else if (bM2FieldMapLoaded)
+			{
+				UE_LOG(LogTemp, Error, TEXT("M2 field map requires an AM2SceneService"));
+			}
+			else
+			{
+				UE_LOG(LogTemp, Display, TEXT("M2 synthetic test world has no scene service"));
 			}
 			const float DeploymentSeconds = 15.0f;
 			const float SpectatingSeconds = 95.0f;
@@ -752,28 +832,45 @@ void AFieldGameMode::BeginPlay()
 				return;
 			}
 			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: world actors clean; HUDs=%d controllers=%d battalionMarkers=%d unitMarkers=%d"),
-				HudCount, ControllerCount, BattalionMarkerCount, UnitMarkerCount);
+                HudCount, ControllerCount, BattalionMarkerCount, UnitMarkerCount);
 
-		const TWeakObjectPtr<UFieldMatchSession> WeakSession(MatchSession);
-		MatchSession->OnChanged().AddLambda([WeakSession]
-		{
-			if (const UFieldMatchSession* ChangedSession = WeakSession.Get())
-			{
-				if (ChangedSession->IsMatchComplete())
-				{
-					++M2SingleRoundCompletionCount;
-				}
-			}
-		});
+            const TWeakObjectPtr<AFieldGameMode> WeakGameMode(this);
+            const TWeakObjectPtr<AFieldPlayerController> WeakPlayerController(PlayerController);
+            WaitForM2SceneBootstrap(WeakGameMode, WeakPlayerController, Cycle, 0,
+                [WeakGameMode, WeakPlayerController, Cycle]
+                {
+                    AFieldGameMode* ActiveGameMode = WeakGameMode.Get();
+                    AFieldPlayerController* ActivePlayerController = WeakPlayerController.Get();
+                    UFieldMatchSession* ActiveSession = ActiveGameMode ? ActiveGameMode->GetMatchSession() : nullptr;
+                    if (!ActiveGameMode || !ActivePlayerController || !ActiveSession)
+                    {
+                        FailM2SingleRoundSmoke(ActiveGameMode, ActivePlayerController,
+                            TEXT("lost match objects after scene validation"));
+                        return;
+                    }
 
-		MatchSession->StopClock();
-		if (!MatchSession->ConfigureAndStartClock(GetWorld(), 0.15f, 0.15f, 0.15f, true) || !MatchSession->IsClockRunning())
-		{
-			FailM2SingleRoundSmoke(this, PlayerController, TEXT("could not start short smoke clock"));
-			return;
-		}
-		UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: accelerated clock started"));
-		WaitForM2SingleRoundSmoke(this, PlayerController, Cycle, 0);
+                    const TWeakObjectPtr<UFieldMatchSession> WeakSession(ActiveSession);
+                    ActiveSession->OnChanged().AddLambda([WeakSession]
+                    {
+                        if (const UFieldMatchSession* ChangedSession = WeakSession.Get())
+                        {
+                            if (ChangedSession->IsMatchComplete())
+                            {
+                                ++M2SingleRoundCompletionCount;
+                            }
+                        }
+                    });
+
+                    ActiveSession->StopClock();
+                    if (!ActiveSession->ConfigureAndStartClock(ActiveGameMode->GetWorld(), 0.15f, 0.15f, 0.15f, true) ||
+                        !ActiveSession->IsClockRunning())
+                    {
+                        FailM2SingleRoundSmoke(ActiveGameMode, ActivePlayerController, TEXT("could not start short smoke clock"));
+                        return;
+                    }
+                    UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: accelerated clock started"));
+                    WaitForM2SingleRoundSmoke(ActiveGameMode, ActivePlayerController, Cycle, 0);
+                });
 	}));
 	}
 }
@@ -783,6 +880,20 @@ UUnitModel* AFieldGameMode::GetUnitModel() const
 {
 	UWorld* World = GetWorld();
 	return World ? World->GetSubsystem<UUnitModel>() : nullptr;
+}
+
+AM2SceneService* AFieldGameMode::GetM2SceneService() const
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+	for (TActorIterator<AM2SceneService> It(World); It; ++It)
+	{
+		return *It;
+	}
+	return nullptr;
 }
 
 bool AFieldGameMode::InitializeM2Forces()

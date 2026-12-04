@@ -190,7 +190,9 @@ void AM1MenuPlayerController::HandleStartClicked()
 
 	bBattlefieldTravelPending = true;
 	Menu->SetTravelPending();
-	FString MapPackage = BattlefieldMap;
+	const bool bM2SingleRound = FParse::Param(FCommandLine::Get(), TEXT("M2SingleRound")) ||
+		FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest"));
+	FString MapPackage = bM2SingleRound ? TEXT("/Game/Maps/M2/L_M2_Field") : FString(BattlefieldMap);
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MapPackage))
 	{
 		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
@@ -199,10 +201,7 @@ void AM1MenuPlayerController::HandleStartClicked()
 	}
 
 	UE_LOG(LogM1Menu, Display, TEXT("Starting battlefield travel: %s"), *MapPackage);
-	const FString TravelOptions = FParse::Param(FCommandLine::Get(), TEXT("M2SingleRound")) ||
-		FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest"))
-		? TEXT("M2SingleRound")
-		: FString();
+	const FString TravelOptions = bM2SingleRound ? TEXT("M2SingleRound") : FString();
 	UGameplayStatics::OpenLevel(this, FName(*MapPackage), false, TravelOptions);
 }
 

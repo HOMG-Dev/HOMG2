@@ -1,0 +1,702 @@
+#include "M2/M2SceneService.h"
+
+#include "DrawDebugHelpers.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "M2/M2SceneActors.h"
+#include "NavigationPath.h"
+#include "NavigationSystem.h"
+
+namespace
+{
+bool QueryNavigationSegment(UWorld* World, const FVector& Start, const FVector& End, FString& OutDiagnostic)
+{
+    UNavigationSystemV1* NavigationSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+    if (!NavigationSystem)
+    {
+        OutDiagnostic = TEXT("navigation system is unavailable");
+        return false;
+    }
+
+    FNavLocation ProjectedStart;
+    FNavLocation ProjectedEnd;
+    const FVector ProjectionExtent(250.f, 250.f, 600.f);
+    if (!NavigationSystem->ProjectPointToNavigation(Start, ProjectedStart, ProjectionExtent))
+    {
+        OutDiagnostic = FString::Printf(TEXT("start point %s is outside the navigation mesh"), *Start.ToCompactString());
+        return false;
+    }
+    if (!NavigationSystem->ProjectPointToNavigation(End, ProjectedEnd, ProjectionExtent))
+    {
+        OutDiagnostic = FString::Printf(TEXT("end point %s is outside the navigation mesh"), *End.ToCompactString());
+        return false;
+    }
+
+    if (FVector::DistSquared(ProjectedStart.Location, ProjectedEnd.Location) <= 1.f)
+    {
+        OutDiagnostic = TEXT("zero-length navigation segment");
+        return true;
+    }
+
+    UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(
+        World, ProjectedStart.Location, ProjectedEnd.Location);
+    if (!Path || !Path->IsValid() || Path->IsPartial())
+    {
+        OutDiagnostic = FString::Printf(TEXT("no complete navigation path from %s to %s"),
+            *Start.ToCompactString(), *End.ToCompactString());
+        return false;
+    }
+
+    OutDiagnostic = FString::Printf(TEXT("path length %.1f"), Path->GetPathLength());
+    return true;
+}
+}
+
+AM2SceneService::AM2SceneService()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
+    bReplicates = false;
+}
+
+void AM2SceneService::BeginPlay()
+{
+    Super::BeginPlay();
+    RefreshScene();
+    SetActorTickEnabled(bDebugDrawingEnabled);
+}
+
+void AM2SceneService::Tick(const float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (bDebugDrawingEnabled)
+    {
+        DrawDebugScene();
+    }
+}
+
+void AM2SceneService::RefreshScene()
+{
+    SpawnPoints.Reset();
+    Targets.Reset();
+    Blockers.Reset();
+    Covers.Reset();
+    Routes.Reset();
+    DebugMarkers.Reset();
+    Composition = FM2SceneCompositionSnapshot();
+
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    TSet<FGuid> SeenIds;
+    auto RecordId = [this, &SeenIds](const AM2SceneIdentityActor* Actor) -> bool
+    {
+        if (!Actor)
+        {
+            return false;
+        }
+        const FGuid Id = Actor->GetStableId();
+        if (!Id.IsValid())
+        {
+            UE_LOG(LogTemp, Warning, TEXT("M2 scene actor %s has an invalid stable GUID"), *Actor->GetName());
+            return false;
+        }
+        if (SeenIds.Contains(Id))
+        {
+            UE_LOG(LogTemp, Error, TEXT("M2 scene contains duplicate stable GUID %s"), *Id.ToString());
+            return false;
+        }
+        SeenIds.Add(Id);
+        return true;
+    };
+
+    for (TActorIterator<AM2SceneSpawnPoint> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        SpawnPoints.Add(*It);
+        FM2SpawnPointSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Team = It->GetTeam();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.SpawnPoints.Add(Snapshot);
+    }
+
+    for (TActorIterator<AM2SceneTarget> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Targets.Add(*It);
+        FM2TargetSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Team = It->GetTeam();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Targets.Add(Snapshot);
+    }
+
+    for (TActorIterator<AM2SceneBlocker> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Blockers.Add(*It);
+        FM2BlockerSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.Extent = It->GetBlockingExtent();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Blockers.Add(Snapshot);
+    }
+
+    for (TActorIterator<AM2SceneCover> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Covers.Add(*It);
+        FM2CoverSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.CoverLocation = It->GetCoverLocation();
+        Snapshot.bAvailable = It->IsCoverAvailable();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Covers.Add(Snapshot);
+    }
+
+    for (TActorIterator<AM2SceneRoute> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Routes.Add(*It);
+        FM2RouteSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.bAlternateRoute = It->IsAlternateRoute();
+        Snapshot.Points = It->GetRoutePoints();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Routes.Add(Snapshot);
+    }
+
+    for (TActorIterator<AM2SceneDebugMarker> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        DebugMarkers.Add(*It);
+        It->SetActorHiddenInGame(!bDebugDrawingEnabled);
+    }
+    Composition.DebugMarkerCount = DebugMarkers.Num();
+
+    UE_LOG(LogTemp, Display,
+        TEXT("M2 scene discovered: spawns=%d targets=%d blockers=%d covers=%d routes=%d debugMarkers=%d"),
+        Composition.SpawnPoints.Num(), Composition.Targets.Num(), Composition.Blockers.Num(),
+        Composition.Covers.Num(), Composition.Routes.Num(), Composition.DebugMarkerCount);
+}
+
+bool AM2SceneService::IsSceneComplete(FString& OutDiagnostic) const
+{
+    bool bHasVanguardSpawn = false;
+    bool bHasOppositionSpawn = false;
+    for (const FM2SpawnPointSnapshot& Spawn : Composition.SpawnPoints)
+    {
+        bHasVanguardSpawn |= Spawn.Team == EM2SceneTeam::Vanguard;
+        bHasOppositionSpawn |= Spawn.Team == EM2SceneTeam::Opposition;
+    }
+
+    bool bHasVanguardTarget = false;
+    bool bHasOppositionTarget = false;
+    for (const FM2TargetSnapshot& Target : Composition.Targets)
+    {
+        bHasVanguardTarget |= Target.Team == EM2SceneTeam::Vanguard;
+        bHasOppositionTarget |= Target.Team == EM2SceneTeam::Opposition;
+    }
+
+    bool bHasAlternateRoute = false;
+    for (const FM2RouteSnapshot& Route : Composition.Routes)
+    {
+        bHasAlternateRoute |= Route.bAlternateRoute;
+    }
+
+    if (!bHasVanguardSpawn || !bHasOppositionSpawn || !bHasVanguardTarget || !bHasOppositionTarget ||
+        Composition.Blockers.Num() < 1 || Composition.Covers.Num() < 2 || Composition.Routes.Num() < 2 ||
+        !bHasAlternateRoute || Composition.DebugMarkerCount < 1)
+    {
+        OutDiagnostic = FString::Printf(
+            TEXT("scene composition incomplete: spawns=%d targets=%d blockers=%d covers=%d routes=%d alternate=%d debug=%d"),
+            Composition.SpawnPoints.Num(), Composition.Targets.Num(), Composition.Blockers.Num(), Composition.Covers.Num(),
+            Composition.Routes.Num(), bHasAlternateRoute ? 1 : 0, Composition.DebugMarkerCount);
+        return false;
+    }
+
+    OutDiagnostic = TEXT("scene composition complete");
+    return true;
+}
+
+bool AM2SceneService::QueryTargetReachability(const FGuid& TargetId, const FVector& StartLocation,
+    FString& OutDiagnostic) const
+{
+    AM2SceneTarget* Target = FindTargetById(TargetId);
+    if (!Target)
+    {
+        OutDiagnostic = FString::Printf(TEXT("target %s was not found"), *TargetId.ToString());
+        return false;
+    }
+    return QueryNavigationSegment(GetWorld(), StartLocation, Target->GetActorLocation(), OutDiagnostic);
+}
+
+bool AM2SceneService::QueryRouteReachability(const FGuid& RouteId, const FGuid& TargetId,
+    const FVector& StartLocation, FString& OutDiagnostic) const
+{
+    AM2SceneRoute* Route = FindRouteById(RouteId);
+    AM2SceneTarget* Target = FindTargetById(TargetId);
+    if (!Route || !Target)
+    {
+        OutDiagnostic = TEXT("route or target was not found");
+        return false;
+    }
+
+    const TArray<FVector> Points = Route->GetRoutePoints();
+    if (Points.Num() < 2)
+    {
+        OutDiagnostic = TEXT("route has fewer than two waypoints");
+        return false;
+    }
+
+    FVector Cursor = StartLocation;
+    FString SegmentDiagnostic;
+    for (const FVector& Point : Points)
+    {
+        if (!QueryNavigationSegment(GetWorld(), Cursor, Point, SegmentDiagnostic))
+        {
+            OutDiagnostic = FString::Printf(TEXT("route waypoint failed: %s"), *SegmentDiagnostic);
+            return false;
+        }
+        Cursor = Point;
+    }
+    return QueryNavigationSegment(GetWorld(), Cursor, Target->GetActorLocation(), OutDiagnostic);
+}
+
+bool AM2SceneService::QueryLineOfSight(const FVector& From, const FVector& To, FM2SceneLineOfSightResult& OutResult,
+    const AActor* IgnoreActor) const
+{
+    OutResult = FM2SceneLineOfSightResult();
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return false;
+    }
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(M2SceneLineOfSight), false);
+    if (IgnoreActor)
+    {
+        QueryParams.AddIgnoredActor(IgnoreActor);
+    }
+
+    FHitResult Hit;
+    const bool bHit = World->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, QueryParams);
+    OutResult.bBlocked = bHit;
+    if (bHit)
+    {
+        OutResult.ImpactPoint = Hit.ImpactPoint;
+        OutResult.BlockingActorName = GetNameSafe(Hit.GetActor());
+        OutResult.BlockingSceneId = FindBlockingSceneId(Hit.GetActor());
+    }
+    return true;
+}
+
+TArray<FM2CoverCandidateSnapshot> AM2SceneService::QueryCurrentCoverCandidates(const FVector& ObserverLocation,
+    const FVector& ThreatLocation, const float MaxDistance) const
+{
+    TArray<FM2CoverCandidateSnapshot> Candidates;
+    for (const TObjectPtr<AM2SceneCover>& Cover : Covers)
+    {
+        if (!IsValid(Cover) || !Cover->IsCoverAvailable())
+        {
+            continue;
+        }
+
+        const FVector CoverLocation = Cover->GetCoverLocation();
+        const float Distance = FVector::Dist(ObserverLocation, CoverLocation);
+        if (Distance > MaxDistance)
+        {
+            continue;
+        }
+
+        FM2SceneLineOfSightResult ObserverTrace;
+        if (!QueryLineOfSight(ObserverLocation, ThreatLocation, ObserverTrace) ||
+            !ObserverTrace.bBlocked || ObserverTrace.BlockingSceneId != Cover->GetStableId())
+        {
+            continue;
+        }
+
+        FM2CoverCandidateSnapshot Candidate;
+        Candidate.Id = Cover->GetStableId();
+        Candidate.CoverLocation = CoverLocation;
+        Candidate.DistanceFromObserver = Distance;
+        Candidates.Add(Candidate);
+    }
+
+    Candidates.Sort([](const FM2CoverCandidateSnapshot& A, const FM2CoverCandidateSnapshot& B)
+    {
+        return A.DistanceFromObserver < B.DistanceFromObserver;
+    });
+    return Candidates;
+}
+
+bool AM2SceneService::SetCoverAvailable(const FGuid& CoverId, const bool bAvailable)
+{
+    AM2SceneCover* Cover = FindCoverById(CoverId);
+    if (!Cover)
+    {
+        return false;
+    }
+    Cover->SetCoverAvailable(bAvailable);
+    for (FM2CoverSnapshot& Snapshot : Composition.Covers)
+    {
+        if (Snapshot.Id == CoverId)
+        {
+            Snapshot.bAvailable = Cover->IsCoverAvailable();
+            break;
+        }
+    }
+    return true;
+}
+
+bool AM2SceneService::ValidateScene(FM2SceneValidationResult& OutResult)
+{
+    OutResult = FM2SceneValidationResult();
+
+    if (UNavigationSystemV1* NavigationSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld()))
+    {
+        // RuntimeGeneration=Dynamic still needs a synchronous build in unattended packaged smoke,
+        // where no navigation invokers advance before the first scenario query.
+        NavigationSystem->Build();
+    }
+
+    FString Diagnostic;
+    OutResult.bCompositionComplete = IsSceneComplete(Diagnostic);
+    if (!OutResult.bCompositionComplete)
+    {
+        OutResult.Failures.Add(Diagnostic);
+        return false;
+    }
+
+    AM2SceneSpawnPoint* VanguardSpawn = FindSpawnPointByTeam(EM2SceneTeam::Vanguard);
+    AM2SceneSpawnPoint* OppositionSpawn = FindSpawnPointByTeam(EM2SceneTeam::Opposition);
+    AM2SceneTarget* VanguardTarget = FindTargetByTeam(EM2SceneTeam::Vanguard);
+    AM2SceneTarget* OppositionTarget = FindTargetByTeam(EM2SceneTeam::Opposition);
+    if (!VanguardSpawn || !OppositionSpawn || !VanguardTarget || !OppositionTarget)
+    {
+        OutResult.Failures.Add(TEXT("team spawns or targets could not be resolved"));
+        return false;
+    }
+
+    if (QueryTargetReachability(VanguardTarget->GetStableId(), VanguardSpawn->GetActorLocation(), Diagnostic))
+    {
+        OutResult.bVanguardTargetReachable = true;
+    }
+    else
+    {
+        OutResult.Failures.Add(FString::Printf(TEXT("vanguard target unreachable: %s"), *Diagnostic));
+    }
+
+    if (QueryTargetReachability(OppositionTarget->GetStableId(), OppositionSpawn->GetActorLocation(), Diagnostic))
+    {
+        OutResult.bOppositionTargetReachable = true;
+    }
+    else
+    {
+        OutResult.Failures.Add(FString::Printf(TEXT("opposition target unreachable: %s"), *Diagnostic));
+    }
+
+    for (const TObjectPtr<AM2SceneRoute>& Route : Routes)
+    {
+        if (!IsValid(Route) || !Route->IsAlternateRoute())
+        {
+            continue;
+        }
+        if (QueryRouteReachability(Route->GetStableId(), VanguardTarget->GetStableId(),
+            VanguardSpawn->GetActorLocation(), Diagnostic))
+        {
+            OutResult.bAlternateRouteReachable = true;
+            break;
+        }
+    }
+    if (!OutResult.bAlternateRouteReachable)
+    {
+        OutResult.Failures.Add(FString::Printf(TEXT("alternate route unreachable: %s"), *Diagnostic));
+    }
+
+    FGuid ValidationCoverId;
+    FGuid::Parse(ValidationCoverGuid, ValidationCoverId);
+    if (!ValidationCoverId.IsValid())
+    {
+        OutResult.Failures.Add(TEXT("validation cover GUID is invalid"));
+        return false;
+    }
+
+    FM2SceneLineOfSightResult BeforeLos;
+    if (QueryLineOfSight(ValidationLosStart, ValidationLosEnd, BeforeLos) && BeforeLos.bBlocked &&
+        BeforeLos.BlockingSceneId == ValidationCoverId)
+    {
+        OutResult.bDirectLineOfSightBlocked = true;
+    }
+    else
+    {
+        OutResult.Failures.Add(FString::Printf(TEXT("validation LOS was not blocked by cover %s; blocker=%s"),
+            *ValidationCoverId.ToString(), *BeforeLos.BlockingActorName));
+    }
+
+    const TArray<FM2CoverCandidateSnapshot> BeforeCandidates = QueryCurrentCoverCandidates(
+        ValidationLosStart, ValidationLosEnd);
+    OutResult.bValidationCoverCandidatePresent = BeforeCandidates.ContainsByPredicate(
+        [&ValidationCoverId](const FM2CoverCandidateSnapshot& Candidate)
+        {
+            return Candidate.Id == ValidationCoverId;
+        });
+    if (!OutResult.bValidationCoverCandidatePresent)
+    {
+        OutResult.Failures.Add(TEXT("validation cover is not an active current cover candidate"));
+    }
+
+    if (!SetCoverAvailable(ValidationCoverId, false))
+    {
+        OutResult.Failures.Add(TEXT("validation cover could not be removed"));
+        return false;
+    }
+
+    FM2SceneLineOfSightResult AfterLos;
+    OutResult.bLineOfSightUnblockedAfterCoverRemoved =
+        QueryLineOfSight(ValidationLosStart, ValidationLosEnd, AfterLos) && !AfterLos.bBlocked;
+
+    const TArray<FM2CoverCandidateSnapshot> AfterCandidates = QueryCurrentCoverCandidates(
+        ValidationLosStart, ValidationLosEnd);
+    OutResult.bValidationCoverCandidateRemoved = !AfterCandidates.ContainsByPredicate(
+        [&ValidationCoverId](const FM2CoverCandidateSnapshot& Candidate)
+        {
+            return Candidate.Id == ValidationCoverId;
+        });
+
+    SetCoverAvailable(ValidationCoverId, true);
+
+    if (!OutResult.bLineOfSightUnblockedAfterCoverRemoved)
+    {
+        OutResult.Failures.Add(TEXT("LOS stayed blocked after the validation cover was removed"));
+    }
+    if (!OutResult.bValidationCoverCandidateRemoved)
+    {
+        OutResult.Failures.Add(TEXT("validation cover remained in the active candidate query after removal"));
+    }
+
+    return OutResult.Succeeded();
+}
+
+void AM2SceneService::SetDebugDrawingEnabled(const bool bEnabled)
+{
+    bDebugDrawingEnabled = bEnabled;
+    for (const TObjectPtr<AM2SceneDebugMarker>& Marker : DebugMarkers)
+    {
+        if (IsValid(Marker))
+        {
+            Marker->SetActorHiddenInGame(!bDebugDrawingEnabled);
+        }
+    }
+    SetActorTickEnabled(bDebugDrawingEnabled);
+    if (bDebugDrawingEnabled)
+    {
+        DrawDebugScene();
+    }
+}
+
+void AM2SceneService::ToggleDebugDrawing()
+{
+    SetDebugDrawingEnabled(!bDebugDrawingEnabled);
+}
+
+void AM2SceneService::SetValidationCoverId(const FGuid& InCoverId)
+{
+    ValidationCoverGuid = InCoverId.ToString(EGuidFormats::DigitsWithHyphens);
+}
+
+void AM2SceneService::SetValidationLineOfSight(const FVector& InStart, const FVector& InEnd)
+{
+    ValidationLosStart = InStart;
+    ValidationLosEnd = InEnd;
+}
+
+FGuid AM2SceneService::ResolveSceneId(const AActor* Actor) const
+{
+    if (const AM2SceneIdentityActor* IdentityActor = Cast<AM2SceneIdentityActor>(Actor))
+    {
+        return IdentityActor->GetStableId();
+    }
+    return FGuid();
+}
+
+AM2SceneTarget* AM2SceneService::FindTargetById(const FGuid& TargetId) const
+{
+    for (const TObjectPtr<AM2SceneTarget>& Target : Targets)
+    {
+        if (IsValid(Target) && Target->GetStableId() == TargetId)
+        {
+            return Target;
+        }
+    }
+    return nullptr;
+}
+
+AM2SceneCover* AM2SceneService::FindCoverById(const FGuid& CoverId) const
+{
+    for (const TObjectPtr<AM2SceneCover>& Cover : Covers)
+    {
+        if (IsValid(Cover) && Cover->GetStableId() == CoverId)
+        {
+            return Cover;
+        }
+    }
+    return nullptr;
+}
+
+AM2SceneRoute* AM2SceneService::FindRouteById(const FGuid& RouteId) const
+{
+    for (const TObjectPtr<AM2SceneRoute>& Route : Routes)
+    {
+        if (IsValid(Route) && Route->GetStableId() == RouteId)
+        {
+            return Route;
+        }
+    }
+    return nullptr;
+}
+
+AM2SceneSpawnPoint* AM2SceneService::FindSpawnPointByTeam(const EM2SceneTeam Team) const
+{
+    for (const TObjectPtr<AM2SceneSpawnPoint>& Spawn : SpawnPoints)
+    {
+        if (IsValid(Spawn) && Spawn->GetTeam() == Team)
+        {
+            return Spawn;
+        }
+    }
+    return nullptr;
+}
+
+AM2SceneTarget* AM2SceneService::FindTargetByTeam(const EM2SceneTeam Team) const
+{
+    for (const TObjectPtr<AM2SceneTarget>& Target : Targets)
+    {
+        if (IsValid(Target) && Target->GetTeam() == Team)
+        {
+            return Target;
+        }
+    }
+    return nullptr;
+}
+
+FGuid AM2SceneService::FindBlockingSceneId(const AActor* HitActor) const
+{
+    if (const AM2SceneIdentityActor* IdentityActor = Cast<AM2SceneIdentityActor>(HitActor))
+    {
+        return IdentityActor->GetStableId();
+    }
+    return FGuid();
+}
+
+void AM2SceneService::DrawDebugScene() const
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+
+    for (const TObjectPtr<AM2SceneSpawnPoint>& Spawn : SpawnPoints)
+    {
+        if (!IsValid(Spawn))
+        {
+            continue;
+        }
+        const FColor Color = Spawn->GetTeam() == EM2SceneTeam::Vanguard ? FColor::Blue : FColor::Red;
+        DrawDebugPoint(World, Spawn->GetActorLocation() + FVector(0.f, 0.f, 20.f), 24.f, Color, false, 0.f);
+        DrawDebugString(World, Spawn->GetActorLocation() + FVector(0.f, 0.f, 150.f),
+            FString::Printf(TEXT("SPAWN %s"), *Spawn->GetSceneLabel()), nullptr, Color, 0.f, true);
+    }
+
+    for (const TObjectPtr<AM2SceneTarget>& Target : Targets)
+    {
+        if (!IsValid(Target))
+        {
+            continue;
+        }
+        const FColor Color = Target->GetTeam() == EM2SceneTeam::Vanguard ? FColor(40, 170, 255) : FColor(255, 80, 40);
+        DrawDebugPoint(World, Target->GetActorLocation() + FVector(0.f, 0.f, 20.f), 28.f, Color, false, 0.f);
+        DrawDebugString(World, Target->GetActorLocation() + FVector(0.f, 0.f, 170.f),
+            FString::Printf(TEXT("TARGET %s"), *Target->GetSceneLabel()), nullptr, Color, 0.f, true);
+    }
+
+    for (const TObjectPtr<AM2SceneBlocker>& Blocker : Blockers)
+    {
+        if (IsValid(Blocker))
+        {
+            DrawDebugBox(World, Blocker->GetActorLocation(), Blocker->GetBlockingExtent(),
+                FQuat::Identity, FColor(80, 80, 80), false, 0.f, 0, 2.f);
+        }
+    }
+
+    for (const TObjectPtr<AM2SceneCover>& Cover : Covers)
+    {
+        if (!IsValid(Cover))
+        {
+            continue;
+        }
+        const FColor Color = Cover->IsCoverAvailable() ? FColor::Orange : FColor(140, 30, 30);
+        DrawDebugPoint(World, Cover->GetCoverLocation(), 18.f, Color, false, 0.f);
+        DrawDebugString(World, Cover->GetCoverLocation() + FVector(0.f, 0.f, 100.f),
+            FString::Printf(TEXT("COVER %s"), *Cover->GetSceneLabel()), nullptr, Color, 0.f, true);
+    }
+
+    for (const TObjectPtr<AM2SceneRoute>& Route : Routes)
+    {
+        if (!IsValid(Route))
+        {
+            continue;
+        }
+        const TArray<FVector> Points = Route->GetRoutePoints();
+        const FColor Color = Route->IsAlternateRoute() ? FColor::Green : FColor(50, 180, 255);
+        for (int32 PointIndex = 0; PointIndex < Points.Num(); ++PointIndex)
+        {
+            DrawDebugPoint(World, Points[PointIndex], 14.f, Color, false, 0.f);
+            if (PointIndex > 0)
+            {
+                DrawDebugLine(World, Points[PointIndex - 1], Points[PointIndex], Color, false, 0.f, 0, 4.f);
+            }
+        }
+        if (!Points.IsEmpty())
+        {
+            DrawDebugString(World, Points[0] + FVector(0.f, 0.f, 60.f),
+                FString::Printf(TEXT("ROUTE %s%s"), *Route->GetSceneLabel(),
+                    Route->IsAlternateRoute() ? TEXT(" (ALTERNATE)") : TEXT("")), nullptr, Color, 0.f, true);
+        }
+    }
+
+    if (!ValidationLosStart.IsZero() && !ValidationLosEnd.IsZero())
+    {
+        FM2SceneLineOfSightResult Result;
+        QueryLineOfSight(ValidationLosStart, ValidationLosEnd, Result);
+        DrawDebugLine(World, ValidationLosStart, ValidationLosEnd,
+            Result.bBlocked ? FColor::Red : FColor::Green, false, 0.f, 0, 5.f);
+    }
+}
