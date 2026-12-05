@@ -9,6 +9,7 @@ class UMaterialInstanceDynamic;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class UUnitModel;
+class UM2FixedStepSimulation;
 
 // Local presentation for an M2 member. It reads the Mass-backed model by stable member GUID.
 UCLASS()
@@ -21,11 +22,13 @@ public:
 
     bool Initialize(UUnitModel* InModel, const FGuid& InMemberId, const FGuid& InBattalionId,
         EUnitTeam InTeam, const FText& InLabel);
+    void BindFixedStepSimulation(UM2FixedStepSimulation* InSimulation);
     FGuid GetMemberId() const { return MemberId; }
     FGuid GetBattalionId() const { return BattalionId; }
     EUnitTeam GetTeam() const { return Team; }
 
 protected:
+    virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
@@ -42,6 +45,8 @@ private:
     TObjectPtr<UMaterialInstanceDynamic> TeamMaterial;
 
     TWeakObjectPtr<UUnitModel> Model;
+    TWeakObjectPtr<UM2FixedStepSimulation> FixedStepSimulation;
+    bool bSimulationWasRunning = false;
     FGuid MemberId;
     FGuid BattalionId;
     EUnitTeam Team = EUnitTeam::Neutral;

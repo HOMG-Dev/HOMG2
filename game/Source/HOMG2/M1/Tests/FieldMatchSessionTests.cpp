@@ -4,6 +4,7 @@
 #include "M1/FieldGameMode.h"
 #include "Tests/AutomationCommon.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2FixedStepSimulation.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFieldMatchSessionTest, "HOMG2.M1.MatchSession",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -33,6 +34,14 @@ bool FFieldMatchSessionTest::RunTest(const FString&)
 	{
 		return false;
 	}
+	UM2FixedStepSimulation* M1SimulationA = WorldA.GetTestWorld()->GetSubsystem<UM2FixedStepSimulation>();
+	UM2FixedStepSimulation* M1SimulationB = WorldB.GetTestWorld()->GetSubsystem<UM2FixedStepSimulation>();
+	TestNotNull(TEXT("M1 world A owns the shared fixed-step subsystem"), M1SimulationA);
+	TestNotNull(TEXT("M1 world B owns the shared fixed-step subsystem"), M1SimulationB);
+	TestFalse(TEXT("M1 leaves fixed-step simulation stopped (world A)"),
+		M1SimulationA && M1SimulationA->IsRunning());
+	TestFalse(TEXT("M1 leaves fixed-step simulation stopped (world B)"),
+		M1SimulationB && M1SimulationB->IsRunning());
 	const FFieldMatchSnapshot Initial = A->GetSnapshot();
 	const FFieldMatchSnapshot Other = B->GetSnapshot();
 	if (!TestEqual(TEXT("Fixture has one battalion"), Initial.Battalions.Num(), 1) ||
