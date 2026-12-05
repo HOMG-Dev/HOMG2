@@ -1,0 +1,661 @@
+#include "M2/M2NavigationController.h"
+
+#include "CollisionQueryParams.h"
+#include "Engine/World.h"
+#include "M2/M2SceneService.h"
+#include "NavigationPath.h"
+#include "NavigationSystem.h"
+
+namespace
+{
+constexpr uint32 Fnv32Offset = 2166136261u;
+constexpr uint32 Fnv32Prime = 16777619u;
+constexpr int32 MaxNavigationEvents = 4096;
+
+uint32 Mix32(uint32 Hash, uint32 Value)
+{
+    Hash ^= Value;
+    Hash *= Fnv32Prime;
+    return Hash;
+}
+
+uint32 QuantizeCoordinate(const float Value)
+{
+    return static_cast<uint32>(FMath::RoundToInt(Value * 10.0));
+}
+
+EM2SceneTeam ToSceneTeam(const EUnitTeam Team)
+{
+    return Team == EUnitTeam::Vanguard ? EM2SceneTeam::Vanguard :
+        Team == EUnitTeam::Opposition ? EM2SceneTeam::Opposition : EM2SceneTeam::Neutral;
+}
+}
+
+bool UM2NavigationController::Configure(AM2SceneService* InSceneService,
+    const FM2NavigationConfiguration& InConfiguration, const float InFixedStepSeconds)
+{
+    if (!IsValid(InSceneService) || !FMath::IsFinite(InFixedStepSeconds) || InFixedStepSeconds < 0.001f ||
+        !FMath::IsFinite(InConfiguration.MaxSpeedUUPerSecond) || InConfiguration.MaxSpeedUUPerSecond <= 0.f ||
+        !FMath::IsFinite(InConfiguration.AgentRadius) || InConfiguration.AgentRadius <= 0.f ||
+        InConfiguration.ProjectionExtent.X <= 0.f || InConfiguration.ProjectionExtent.Y <= 0.f ||
+        InConfiguration.ProjectionExtent.Z <= 0.f)
+    {
+        SceneService.Reset();
+        FixedStepSeconds = 0.f;
+        return false;
+    }
+
+    SceneService = InSceneService;
+    Configuration = InConfiguration;
+    FixedStepSeconds = InFixedStepSeconds;
+    ResetRun();
+    return true;
+}
+
+void UM2NavigationController::ResetRun()
+{
+    ParticipantStates.Reset();
+    EventLog.Reset();
+    Summary = FM2NavigationRunSummary{};
+}
+
+bool UM2NavigationController::GetParticipantState(const FGuid& MemberId,
+    FM2NavigationParticipantState& OutState) const
+{
+    OutState = {};
+    const FM2NavigationParticipantState* State = ParticipantStates.Find(MemberId);
+    if (!State)
+    {
+        return false;
+    }
+    OutState = *State;
+    return true;
+}
+
+FString UM2NavigationController::GetEventTranscript() const
+{
+    FString Result;
+    for (const FM2NavigationEvent& Event : EventLog)
+    {
+        Result += FString::Printf(
+            TEXT("S%d|%s|K=%d|OLD=%08X|NEW=%08X|PTS=%d|GOAL=(%.1f,%.1f,%.1f)|%s\n"),
+            Event.StepIndex, *Event.MemberId.ToString(EGuidFormats::Short), static_cast<int32>(Event.Kind),
+            Event.PreviousPathFingerprint, Event.NewPathFingerprint, Event.PathPointCount,
+            Event.GoalLocation.X, Event.GoalLocation.Y, Event.GoalLocation.Z, *Event.Detail);
+    }
+    return Result;
+}
+
+void UM2NavigationController::RecordEvent(const int32 StepIndex, const FGuid& MemberId,
+    const EM2NavigationEventKind Kind, const uint32 PreviousPathFingerprint,
+    const uint32 NewPathFingerprint, const FM2NavigationParticipantState& State, const FString& Detail)
+{
+    if (EventLog.Num() >= MaxNavigationEvents)
+    {
+        EventLog.RemoveAt(0, 1, EAllowShrinking::No);
+    }
+
+    FM2NavigationEvent Event;
+    Event.StepIndex = StepIndex;
+    Event.MemberId = MemberId;
+    Event.Kind = Kind;
+    Event.PreviousPathFingerprint = PreviousPathFingerprint;
+    Event.NewPathFingerprint = NewPathFingerprint;
+    Event.PathPointCount = State.PathPoints.Num();
+    Event.GoalLocation = State.GoalLocation;
+    Event.Detail = Detail;
+    if (Kind == EM2NavigationEventKind::PathBuilt || Kind == EM2NavigationEventKind::PathReplaced)
+    {
+        Event.PathPoints = State.PathPoints;
+    }
+    EventLog.Add(MoveTemp(Event));
+    ++Summary.EventLogCount;
+}
+
+bool UM2NavigationController::ResolveGoalForTeam(const EUnitTeam Team, FVector& OutGoal) const
+{
+    OutGoal = FVector::ZeroVector;
+#if WITH_DEV_AUTOMATION_TESTS
+    if (const FVector* Override = TestTeamGoalOverrides.Find(Team))
+    {
+        OutGoal = *Override;
+        return true;
+    }
+#endif
+    const AM2SceneService* Service = SceneService.Get();
+    if (!Service)
+    {
+        return false;
+    }
+
+    const EM2SceneTeam SceneTeam = ToSceneTeam(Team);
+    const FM2TargetSnapshot* Target = Service->GetCompositionSnapshot().Targets.FindByPredicate(
+        [SceneTeam](const FM2TargetSnapshot& Candidate)
+        {
+            return Candidate.Team == SceneTeam;
+        });
+    if (!Target)
+    {
+        return false;
+    }
+
+    OutGoal = Target->Location;
+    return true;
+}
+
+FVector UM2NavigationController::ResolveParticipantGoal(const FM2ParticipantDecisionInput& Input,
+    const FVector& TeamGoal) const
+{
+    TArray<FGuid> TeamMemberIds;
+    for (const FUnitSimulationSnapshot& Sample : Input.SampledParticipants)
+    {
+        if (Sample.Team == Input.Current.Team)
+        {
+            TeamMemberIds.Add(Sample.MemberId);
+        }
+    }
+    TeamMemberIds.Sort([](const FGuid& Left, const FGuid& Right) { return Left < Right; });
+
+    const int32 SlotCount = TeamMemberIds.Num();
+    const int32 SlotIndex = TeamMemberIds.IndexOfByKey(Input.Current.MemberId);
+    if (SlotCount <= 1 || SlotIndex == INDEX_NONE)
+    {
+        return TeamGoal;
+    }
+
+    const float SlotRadius = (Configuration.AgentRadius * 2.f + Configuration.SeparationPadding) * 1.2f;
+    const double Angle = 2.0 * PI * static_cast<double>(SlotIndex) / static_cast<double>(SlotCount);
+    FVector Goal = TeamGoal;
+    Goal.X += FMath::Cos(Angle) * SlotRadius;
+    Goal.Y += FMath::Sin(Angle) * SlotRadius;
+    return Goal;
+}
+
+bool UM2NavigationController::FindPath(const FVector& Start, const FVector& Goal,
+    FPathSearchResult& OutResult)
+{
+    OutResult = {};
+#if WITH_DEV_AUTOMATION_TESTS
+    if (!bTestPathQueriesEnabled)
+    {
+        OutResult.Detail = TEXT("test-path-queries-disabled");
+        return false;
+    }
+#endif
+
+    UWorld* World = GetWorld();
+    UNavigationSystemV1* NavigationSystem = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+    if (!NavigationSystem)
+    {
+        OutResult.Detail = TEXT("navigation-system-unavailable");
+        return false;
+    }
+
+    FNavLocation ProjectedStart;
+    FNavLocation ProjectedGoal;
+    if (!NavigationSystem->ProjectPointToNavigation(Start, ProjectedStart, Configuration.ProjectionExtent))
+    {
+        OutResult.Detail = TEXT("start-outside-navmesh");
+        return false;
+    }
+    if (!NavigationSystem->ProjectPointToNavigation(Goal, ProjectedGoal, Configuration.ProjectionExtent))
+    {
+        OutResult.Detail = TEXT("goal-outside-navmesh");
+        return false;
+    }
+
+    UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(
+        World, ProjectedStart.Location, ProjectedGoal.Location);
+    if (!Path || !Path->IsValid() || Path->IsPartial() || Path->PathPoints.Num() < 2)
+    {
+        OutResult.Detail = Path && Path->IsPartial() ? TEXT("partial-path") : TEXT("no-path");
+        return false;
+    }
+
+    OutResult.Points = Path->PathPoints;
+    const FVector GoalDelta = OutResult.Points.Last() - ProjectedGoal.Location;
+    if (GoalDelta.SizeSquared2D() > FMath::Square(Configuration.ArrivalTolerance))
+    {
+        OutResult.Detail = TEXT("path-endpoint-mismatch");
+        return false;
+    }
+
+    OutResult.Fingerprint = ComputePathFingerprint(OutResult.Points);
+    OutResult.Detail = FString::Printf(TEXT("path-points=%d"), OutResult.Points.Num());
+    OutResult.bSuccess = true;
+    return true;
+}
+
+bool UM2NavigationController::PreparePath(FM2NavigationParticipantState& State,
+    const FM2ParticipantDecisionInput& Input, const FVector& Goal, const bool bForceReplan,
+    FString& OutDetail)
+{
+    const bool bGoalChanged = State.LastPlannedStep == INDEX_NONE ||
+        FVector::DistSquared2D(State.GoalLocation, Goal) > FMath::Square(50.f);
+    // A failed search must be retried after the deterministic cooldown, even when the goal is unchanged.
+    if (!bForceReplan && !bGoalChanged && State.LastPlannedStep != INDEX_NONE &&
+        Input.StepIndex - State.LastPlannedStep < Configuration.RepathCooldownSteps)
+    {
+        OutDetail = TEXT("path-cooldown");
+        return State.bHasPath;
+    }
+
+    const uint32 PreviousFingerprint = State.PathFingerprint;
+    State.GoalLocation = Goal;
+    State.LastPlannedStep = Input.StepIndex;
+
+    FPathSearchResult Search;
+    if (!FindPath(Input.Current.Location, Goal, Search))
+    {
+        State.bHasPath = false;
+        State.PathPoints.Reset();
+        State.NextPathPointIndex = INDEX_NONE;
+        ++Summary.PathBuildCount;
+        ++Summary.PathRejectionCount;
+        const FString ReplanCause = bForceReplan
+            ? (State.NoProgressSteps >= Configuration.StallReplanSteps ? TEXT("stall") : TEXT("blocked"))
+            : TEXT("initial");
+        RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::PathRejected,
+            PreviousFingerprint, 0, State,
+            FString::Printf(TEXT("cause=%s %s"), *ReplanCause, *Search.Detail));
+        OutDetail = Search.Detail;
+        return false;
+    }
+
+    State.PathPoints = MoveTemp(Search.Points);
+    State.PathFingerprint = Search.Fingerprint;
+    State.NextPathPointIndex = 1;
+    State.NoProgressSteps = 0;
+    State.BlockedSteps = 0;
+    State.BestDistanceToWaypoint = TNumericLimits<float>::Max();
+    State.bHasPath = true;
+    State.bArrived = false;
+    ++Summary.PathBuildCount;
+
+    const bool bReplaced = PreviousFingerprint != 0 && PreviousFingerprint != Search.Fingerprint;
+    if (bReplaced)
+    {
+        ++Summary.PathReplacementCount;
+        ++State.ReplanCount;
+        RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::PathReplaced,
+            PreviousFingerprint, Search.Fingerprint, State,
+            FString::Printf(TEXT("previous=%08X %s"), PreviousFingerprint, *Search.Detail));
+    }
+    else
+    {
+        RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::PathBuilt,
+            PreviousFingerprint, Search.Fingerprint, State, Search.Detail);
+    }
+
+    OutDetail = Search.Detail;
+    return true;
+}
+
+FVector UM2NavigationController::ChooseDesiredDirection(const FM2ParticipantDecisionInput& Input,
+    FM2NavigationParticipantState& State) const
+{
+    if (!State.bHasPath || !State.PathPoints.IsValidIndex(State.NextPathPointIndex))
+    {
+        return FVector::ZeroVector;
+    }
+
+    while (State.PathPoints.IsValidIndex(State.NextPathPointIndex) &&
+        FVector::DistSquared2D(Input.Current.Location, State.PathPoints[State.NextPathPointIndex]) <=
+            FMath::Square(Configuration.WaypointTolerance))
+    {
+        ++State.NextPathPointIndex;
+        State.BestDistanceToWaypoint = TNumericLimits<float>::Max();
+        State.NoProgressSteps = 0;
+    }
+
+    if (!State.PathPoints.IsValidIndex(State.NextPathPointIndex))
+    {
+        return FVector::ZeroVector;
+    }
+
+    FVector Direction = State.PathPoints[State.NextPathPointIndex] - Input.Current.Location;
+    Direction.Z = 0.f;
+    return Direction.GetSafeNormal();
+}
+
+bool UM2NavigationController::ProjectCandidate(const FVector& Candidate, FVector& OutProjected) const
+{
+    const FVector QueryCandidate = Candidate;
+    OutProjected = FVector::ZeroVector;
+    UWorld* World = GetWorld();
+    UNavigationSystemV1* NavigationSystem = World ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+    if (!NavigationSystem)
+    {
+        return false;
+    }
+
+    FNavLocation Projected;
+    if (!NavigationSystem->ProjectPointToNavigation(QueryCandidate, Projected, Configuration.ProjectionExtent))
+    {
+        return false;
+    }
+    if (FVector::DistSquared2D(QueryCandidate, Projected.Location) >
+        FMath::Square(Configuration.AgentRadius * 0.3f))
+    {
+        return false;
+    }
+
+    // A NavMesh hit is on the walkable ground plane. Simulation units retain their
+    // configured body-centre Z so the 35uu sweep does not intersect the ground.
+    OutProjected = FVector(Projected.Location.X, Projected.Location.Y, QueryCandidate.Z);
+    return true;
+}
+
+bool UM2NavigationController::SweepCandidate(const FVector& Start, const FVector& End) const
+{
+    UWorld* World = GetWorld();
+    if (!World || FVector::DistSquared(Start, End) <= 0.01f)
+    {
+        return true;
+    }
+
+    FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(M2NavigationCandidateSweep), false);
+    if (const AM2SceneService* Service = SceneService.Get())
+    {
+        QueryParams.AddIgnoredActor(Service);
+    }
+
+    FHitResult Hit;
+    return !World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Pawn,
+        FCollisionShape::MakeSphere(Configuration.AgentRadius), QueryParams);
+}
+
+bool UM2NavigationController::IsNeighborClear(const FGuid& MemberId, const FVector& Candidate,
+    const TConstArrayView<FUnitSimulationSnapshot>& Samples, float& OutClearance, FGuid& OutNearestId) const
+{
+    const float RequiredSeparation = Configuration.AgentRadius * 2.f + Configuration.SeparationPadding;
+    OutClearance = TNumericLimits<float>::Max();
+    OutNearestId.Invalidate();
+
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        if (Sample.MemberId == MemberId)
+        {
+            continue;
+        }
+
+        const float Clearance = FVector::Dist2D(Candidate, Sample.Location);
+        if (Clearance < OutClearance)
+        {
+            OutClearance = Clearance;
+            OutNearestId = Sample.MemberId;
+        }
+        if (Clearance < RequiredSeparation)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionInput& Input,
+    FM2UnitDecisionIntent& OutIntent)
+{
+    OutIntent.Kind = EM2DecisionKind::Hold;
+    OutIntent.TargetLocation = Input.Current.Location;
+    OutIntent.Reason = TEXT("m2_nav_not_configured");
+    ++Summary.DecisionCount;
+
+    if (!IsConfigured())
+    {
+        return;
+    }
+
+    FVector TeamGoal;
+    if (!ResolveGoalForTeam(Input.Current.Team, TeamGoal))
+    {
+        OutIntent.Reason = TEXT("m2_nav_goal_missing");
+        ++Summary.WaitingDecisionCount;
+        return;
+    }
+    const FVector Goal = ResolveParticipantGoal(Input, TeamGoal);
+
+    FM2NavigationParticipantState& State = ParticipantStates.FindOrAdd(Input.Current.MemberId);
+
+    if (FVector::DistSquared2D(Input.Current.Location, Goal) <= FMath::Square(Configuration.ArrivalTolerance))
+    {
+        if (!State.bArrived)
+        {
+            State.bArrived = true;
+            ++Summary.ArrivalCount;
+            RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::Arrived,
+                State.PathFingerprint, State.PathFingerprint, State, TEXT("goal-reached"));
+        }
+        OutIntent.Reason = TEXT("m2_nav_arrived");
+        return;
+    }
+
+    if (!State.bHasPath)
+    {
+        FString Detail;
+        PreparePath(State, Input, Goal, false, Detail);
+        if (!State.bHasPath)
+        {
+            OutIntent.Reason = FString::Printf(TEXT("m2_nav_wait_path:%s"), *Detail);
+            ++Summary.WaitingDecisionCount;
+            return;
+        }
+    }
+
+    const bool bStallReplan = State.NoProgressSteps >= Configuration.StallReplanSteps;
+    const bool bBlockedReplan = State.BlockedSteps >= Configuration.BlockedReplanSteps;
+    const bool bForceReplan = bStallReplan || bBlockedReplan;
+    if (bForceReplan)
+    {
+        if (bStallReplan)
+        {
+            ++Summary.StallReplanCount;
+        }
+        FString Detail;
+        PreparePath(State, Input, Goal, true, Detail);
+        if (!State.bHasPath)
+        {
+            OutIntent.Reason = FString::Printf(TEXT("m2_nav_wait_replan:%s"), *Detail);
+            ++Summary.WaitingDecisionCount;
+            return;
+        }
+    }
+
+    const FVector DesiredDirection = ChooseDesiredDirection(Input, State);
+    if (DesiredDirection.IsNearlyZero())
+    {
+        State.bArrived = true;
+        ++Summary.ArrivalCount;
+        RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::Arrived,
+            State.PathFingerprint, State.PathFingerprint, State, TEXT("path-exhausted"));
+        OutIntent.Reason = TEXT("m2_nav_arrived");
+        return;
+    }
+
+    const float CurrentWaypointDistance = FVector::Dist2D(
+        Input.Current.Location, State.PathPoints[State.NextPathPointIndex]);
+    if (CurrentWaypointDistance + 2.f < State.BestDistanceToWaypoint)
+    {
+        State.BestDistanceToWaypoint = CurrentWaypointDistance;
+        State.NoProgressSteps = 0;
+    }
+    else
+    {
+        ++State.NoProgressSteps;
+    }
+
+    const float RequiredSeparation = Configuration.AgentRadius * 2.f + Configuration.SeparationPadding;
+    const float MutualStepReach = Configuration.MaxSpeedUUPerSecond * FixedStepSeconds * 2.f;
+    FGuid PreferredNeighborId;
+    FGuid NearestLowerPriorityId;
+    float NearestLowerPriorityDistance = TNumericLimits<float>::Max();
+    for (const FUnitSimulationSnapshot& Sample : Input.SampledParticipants)
+    {
+        if (Sample.MemberId == Input.Current.MemberId)
+        {
+            continue;
+        }
+        const float Distance = FVector::Dist2D(Input.Current.Location, Sample.Location);
+        if (Distance < RequiredSeparation && !PreferredNeighborId.IsValid())
+        {
+            PreferredNeighborId = Sample.MemberId;
+        }
+        const float YieldReach = Sample.Team == Input.Current.Team
+            ? Configuration.MaxSpeedUUPerSecond * FixedStepSeconds
+            : MutualStepReach;
+        if (Sample.MemberId < Input.Current.MemberId && Distance < RequiredSeparation + YieldReach &&
+            Distance < NearestLowerPriorityDistance)
+        {
+            NearestLowerPriorityId = Sample.MemberId;
+            NearestLowerPriorityDistance = Distance;
+        }
+    }
+
+    // Decisions share one pre-commit snapshot. The numerically lower GUID owns the
+    // right of way inside this mutual-step reach, preventing two approaching units
+    // from choosing compatible-looking but simultaneously overlapping candidates.
+    if (NearestLowerPriorityId.IsValid())
+    {
+        ++Summary.WaitingDecisionCount;
+        OutIntent.Reason = TEXT("m2_nav_stable_guid_yield");
+        return;
+    }
+
+    const float PreferredSign = PreferredNeighborId.IsValid() && Input.Current.MemberId < PreferredNeighborId ? 1.f : -1.f;
+    const float CandidateAngles[] = {
+        0.f, PreferredSign * 30.f, -PreferredSign * 30.f, PreferredSign * 60.f, -PreferredSign * 60.f,
+        PreferredSign * 90.f, -PreferredSign * 90.f, PreferredSign * 135.f, -PreferredSign * 135.f, 180.f
+    };
+
+    const FVector Current = Input.Current.Location;
+    const float MaxStepDistance = Configuration.MaxSpeedUUPerSecond * FixedStepSeconds;
+    float BestScore = -TNumericLimits<float>::Max();
+    FVector BestCandidate = Current;
+    float BestAngle = 0.f;
+    bool bAnySweepBlocked = false;
+    bool bAnyNeighborBlocked = false;
+
+    for (const float AngleDegrees : CandidateAngles)
+    {
+        const FVector Direction = DesiredDirection.RotateAngleAxis(static_cast<double>(AngleDegrees), FVector::UpVector);
+        FVector Candidate = Current + Direction * MaxStepDistance;
+        Candidate.Z = Current.Z;
+        FVector ProjectedCandidate;
+        if (!ProjectCandidate(Candidate, ProjectedCandidate))
+        {
+            continue;
+        }
+
+        // NavMesh projection can move a candidate laterally. Re-clamp the projected
+        // offset so the authoritative commit never exceeds the fixed-step speed budget.
+        FVector ProjectedOffset = ProjectedCandidate - Current;
+        ProjectedOffset.Z = 0.f;
+        if (ProjectedOffset.SizeSquared() > FMath::Square(MaxStepDistance))
+        {
+            Candidate = Current + ProjectedOffset.GetSafeNormal() * MaxStepDistance;
+            Candidate.Z = Current.Z;
+            FVector ReclampedCandidate;
+            if (!ProjectCandidate(Candidate, ReclampedCandidate))
+            {
+                continue;
+            }
+            ProjectedCandidate = ReclampedCandidate;
+            ProjectedOffset = ProjectedCandidate - Current;
+            ProjectedOffset.Z = 0.f;
+            if (ProjectedOffset.SizeSquared() > FMath::Square(MaxStepDistance + 0.5f))
+            {
+                continue;
+            }
+        }
+        Candidate = ProjectedCandidate;
+
+        if (!SweepCandidate(Current, Candidate))
+        {
+            bAnySweepBlocked = true;
+            continue;
+        }
+
+        float Clearance = 0.f;
+        FGuid NearestId;
+        if (!IsNeighborClear(Input.Current.MemberId, Candidate, Input.SampledParticipants, Clearance, NearestId))
+        {
+            bAnyNeighborBlocked = true;
+            continue;
+        }
+
+        const float Forward = FVector::DotProduct(Direction, DesiredDirection);
+        const float Score = Forward * 1000.f + FMath::Min(Clearance, 200.f) * 2.f -
+            FMath::Abs(AngleDegrees) * 0.5f;
+        if (Score > BestScore)
+        {
+            BestScore = Score;
+            BestCandidate = Candidate;
+            BestAngle = AngleDegrees;
+        }
+    }
+
+    if (BestScore == -TNumericLimits<float>::Max())
+    {
+        ++State.BlockedSteps;
+        ++Summary.BlockedDecisionCount;
+        if (State.BlockedSteps == 1 || State.BlockedSteps >= Configuration.BlockedReplanSteps)
+        {
+            RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::Blocked,
+                State.PathFingerprint, State.PathFingerprint, State,
+                FString::Printf(TEXT("sweep=%d neighbor=%d blocked=%d"), bAnySweepBlocked ? 1 : 0,
+                    bAnyNeighborBlocked ? 1 : 0, State.BlockedSteps));
+        }
+        OutIntent.Reason = bAnySweepBlocked ? TEXT("m2_nav_blocked_sweep") : TEXT("m2_nav_blocked_neighbors");
+        return;
+    }
+
+    State.BlockedSteps = 0;
+    OutIntent.TargetLocation = BestCandidate;
+    if (FMath::IsNearlyZero(BestAngle, 0.1f))
+    {
+        OutIntent.Kind = EM2DecisionKind::Advance;
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_advance:p=%08X:%d"), State.PathFingerprint,
+            State.NextPathPointIndex);
+    }
+    else if (BestAngle > 0.f)
+    {
+        OutIntent.Kind = EM2DecisionKind::ShiftRight;
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_right:p=%08X:%d"), State.PathFingerprint,
+            State.NextPathPointIndex);
+    }
+    else
+    {
+        OutIntent.Kind = EM2DecisionKind::ShiftLeft;
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_left:p=%08X:%d"), State.PathFingerprint,
+            State.NextPathPointIndex);
+    }
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UM2NavigationController::SetTestTeamGoalOverride(const EUnitTeam Team, const FVector& Goal)
+{
+    TestTeamGoalOverrides.Add(Team, Goal);
+}
+
+void UM2NavigationController::ClearTestTeamGoalOverrides()
+{
+    TestTeamGoalOverrides.Reset();
+}
+#endif
+
+uint32 UM2NavigationController::ComputePathFingerprint(const TArray<FVector>& Points)
+{
+    uint32 Hash = Fnv32Offset;
+    int32 HashedPointCount = 0;
+    // The first point is the participant-dependent start. Route identity is the
+    // remaining topology through waypoints and the goal.
+    for (int32 PointIndex = 1; PointIndex < Points.Num(); ++PointIndex)
+    {
+        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].X));
+        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].Y));
+        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].Z));
+        ++HashedPointCount;
+    }
+    return Mix32(Hash, static_cast<uint32>(HashedPointCount));
+}

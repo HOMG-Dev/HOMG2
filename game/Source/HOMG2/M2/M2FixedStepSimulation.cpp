@@ -1,6 +1,7 @@
 #include "M2/M2FixedStepSimulation.h"
 
 #include "Engine/World.h"
+#include "M2/M2NavigationController.h"
 #include "Stats/Stats.h"
 
 DECLARE_CYCLE_STAT(TEXT("M2 Fixed Step Tick"), STAT_M2FixedStepSimulation, STATGROUP_Tickables);
@@ -94,6 +95,12 @@ TStatId UM2FixedStepSimulation::GetStatId() const
 
 void UM2FixedStepSimulation::Tick(float DeltaTime)
 {
+#if WITH_DEV_AUTOMATION_TESTS
+    if (!bTestAutomaticTickEnabled)
+    {
+        return;
+    }
+#endif
     AdvanceRenderTime(static_cast<double>(DeltaTime));
 }
 
@@ -161,6 +168,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     Summary = FM2FixedStepRunSummary{};
     Summary.Seed = InSeed;
     Summary.KeyEventChecksum = Mix32(Fnv32Offset, InSeed);
+    if (NavigationController)
+    {
+        NavigationController->ResetRun();
+    }
     bRunning = true;
     RefreshSummary();
 
@@ -310,6 +321,20 @@ void UM2FixedStepSimulation::ClearParticipantDecisionPolicy()
     ParticipantDecision = nullptr;
 }
 
+void UM2FixedStepSimulation::SetNavigationController(UM2NavigationController* InController)
+{
+    NavigationController = InController;
+    if (NavigationController)
+    {
+        NavigationController->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearNavigationController()
+{
+    NavigationController = nullptr;
+}
+
 UUnitModel* UM2FixedStepSimulation::GetUnitModel() const
 {
     UWorld* World = GetWorld();
@@ -380,7 +405,11 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         Intent.MemberId = Samples[Index].MemberId;
         Intent.RandomSeed = ParticipantSeed;
         Intent.TargetLocation = Samples[Index].Location;
-        if (ParticipantDecision)
+        if (NavigationController)
+        {
+            NavigationController->BuildDecisionIntent(Input, Intent);
+        }
+        else if (ParticipantDecision)
         {
             ParticipantDecision(Input, Intent);
         }
@@ -413,6 +442,21 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
 
     ++StepIndex;
     SimulationTime = static_cast<double>(StepIndex) * Configuration.FixedStepSeconds;
+#if WITH_DEV_AUTOMATION_TESTS
+    if (TestFixedStepObserver)
+    {
+        TArray<FUnitSimulationSnapshot> CurrentSamples;
+        CurrentSamples.Reserve(SortedParticipantIds.Num());
+        for (const FGuid& ParticipantId : SortedParticipantIds)
+        {
+            if (const FParticipantRuntimeState* State = RuntimeStates.Find(ParticipantId))
+            {
+                CurrentSamples.Add(State->Current);
+            }
+        }
+        TestFixedStepObserver(StepIndex, CurrentSamples);
+    }
+#endif
     RefreshSummary();
 }
 

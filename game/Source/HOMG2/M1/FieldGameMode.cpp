@@ -9,6 +9,7 @@
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
 #include "M2/M2SceneService.h"
+#include "M2/M2NavigationController.h"
 #include "M2/M2UnitMarker.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "Engine/World.h"
@@ -911,6 +912,12 @@ AM2SceneService* AFieldGameMode::GetM2SceneService() const
 	return nullptr;
 }
 
+UM2NavigationController* AFieldGameMode::GetM2NavigationController() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2NavigationController>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1029,6 +1036,27 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	{
 		return false;
 	}
+
+	// Navigation only binds for the real M2 field. Synthetic framework worlds keep the A3 no-policy hold.
+	Simulation->ClearNavigationController();
+	if (AM2SceneService* SceneService = GetM2SceneService())
+	{
+		SceneService->RefreshScene();
+		if (UM2NavigationController* NavigationController = GetM2NavigationController();
+			NavigationController && NavigationController->Configure(
+				SceneService, M2NavigationConfiguration, M2FixedStepConfiguration.FixedStepSeconds))
+		{
+			Simulation->SetNavigationController(NavigationController);
+			UE_LOG(LogTemp, Display, TEXT("M2 navigation bound: speed=%.1f radius=%.1f stall=%d blocked=%d"),
+				M2NavigationConfiguration.MaxSpeedUUPerSecond, M2NavigationConfiguration.AgentRadius,
+				M2NavigationConfiguration.StallReplanSteps, M2NavigationConfiguration.BlockedReplanSteps);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 navigation controller failed to configure on a scene-backed M2 world"));
+			return false;
+		}
+	}
 	for (const TObjectPtr<AM2UnitMarker>& Marker : M2UnitMarkers)
 	{
 		if (IsValid(Marker))
@@ -1063,6 +1091,14 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 
 void AFieldGameMode::ClearM2Forces()
 {
+	if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation())
+	{
+		Simulation->ClearNavigationController();
+	}
+	if (UM2NavigationController* NavigationController = GetM2NavigationController())
+	{
+		NavigationController->ResetRun();
+	}
 	if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation(); Simulation && Simulation->IsRunning())
 	{
 		Simulation->FreezeSimulation(EM2SimulationEndReason::WorldTeardown);
@@ -1107,6 +1143,25 @@ void AFieldGameMode::SetSelectedBattalionMarker(const FGuid& BattalionId)
 	}
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+bool AFieldGameMode::InitializeM2ForcesForTest()
+{
+	if (!MatchSession)
+	{
+		MatchSession = NewObject<UFieldMatchSession>(this);
+		MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
+	}
+	MatchSession->ResetFixtureForTest(true);
+	bSingleRoundMode = true;
+	if (!MatchSession->ConfigureAndStartClock(GetWorld(), 15.f, 95.f, 10.f, true))
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 test helper failed to configure the single-round match clock"));
+		return false;
+	}
+	return InitializeM2Forces();
+}
+#endif
+
 void AFieldGameMode::HandleMatchChanged()
 {
 	if (!MatchSession)
@@ -1130,6 +1185,7 @@ void AFieldGameMode::HandleMatchChanged()
 				if (Simulation->IsRunning())
 				{
 					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchSettlementPhase);
+					Simulation->ClearNavigationController();
 					UE_LOG(LogTemp, Display,
 						TEXT("M2 fixed-step froze at MatchSession Settlement: steps=%d terminal=%016llX"),
 						Simulation->GetStepIndex(), Simulation->GetTerminalStateChecksum());

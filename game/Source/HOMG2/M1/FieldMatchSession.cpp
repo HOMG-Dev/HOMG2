@@ -33,6 +33,38 @@ void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 Refre
 }
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalion)
+{
+	StopClock();
+	State = FFieldMatchSnapshot{};
+	EquipmentShopRefreshIndex = 0;
+	bSingleRoundMode = false;
+	InitializeFixture(bIncludeOpposingBattalion);
+
+	// B2 PIE needs a reproducible stable-GUID order for navigation right-of-way.
+	uint32 NextStableId = 0xB2001000u;
+	State.SessionId = FGuid(0xB2000001u, 0xB2000002u, 0xB2000003u, 0xB2000004u);
+	for (FFieldBattalionSnapshot& Battalion : State.Battalions)
+	{
+		Battalion.Id = FGuid(NextStableId++, 0xB2002000u, 0xB2002001u, 0xB2002002u);
+		for (FFieldMemberSnapshot& Member : Battalion.Members)
+		{
+			Member.Id = FGuid(NextStableId++, 0xB2003000u, 0xB2003001u, 0xB2003002u);
+		}
+		for (FFieldMemberSnapshot& Member : Battalion.EnRouteMembers)
+		{
+			Member.Id = FGuid(NextStableId++, 0xB2004000u, 0xB2004001u, 0xB2004002u);
+		}
+	}
+	for (FFieldMemberSnapshot& Member : State.AvailableMembers)
+	{
+		Member.Id = FGuid(NextStableId++, 0xB2005000u, 0xB2005001u, 0xB2005002u);
+	}
+	Changed.Broadcast();
+}
+#endif
+
 void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 {
 	if (State.SessionId.IsValid())

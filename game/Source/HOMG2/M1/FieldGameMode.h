@@ -4,6 +4,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "M2/M2FixedStepSimulation.h"
+#include "M2/M2NavigationController.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
@@ -50,11 +51,15 @@ public:
     UUnitModel* GetUnitModel() const;
     UM2FixedStepSimulation* GetM2FixedStepSimulation() const;
     AM2SceneService* GetM2SceneService() const;
+    UM2NavigationController* GetM2NavigationController() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
     bool IsSingleRoundMode() const { return bSingleRoundMode; }
     void SetSelectedBattalionMarker(const FGuid& BattalionId);
+#if WITH_DEV_AUTOMATION_TESTS
+    bool InitializeM2ForcesForTest();
+#endif
 
 private:
     bool InitializeM2Forces();
@@ -74,6 +79,9 @@ private:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Simulation", meta = (AllowPrivateAccess = "true"))
     FM2FixedStepConfiguration M2FixedStepConfiguration;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Navigation", meta = (AllowPrivateAccess = "true"))
+    FM2NavigationConfiguration M2NavigationConfiguration;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
