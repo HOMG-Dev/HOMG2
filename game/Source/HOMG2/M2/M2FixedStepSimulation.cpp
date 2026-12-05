@@ -1,6 +1,7 @@
 #include "M2/M2FixedStepSimulation.h"
 
 #include "Engine/World.h"
+#include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
 #include "Stats/Stats.h"
 
@@ -335,6 +336,18 @@ void UM2FixedStepSimulation::ClearNavigationController()
     NavigationController = nullptr;
 }
 
+void UM2FixedStepSimulation::SetLocalObservationSubsystem(UM2LocalPerceptionSubsystem* InSubsystem)
+{
+    if (LocalObservationSubsystem && LocalObservationSubsystem != InSubsystem)
+    {
+        LocalObservationSubsystem->ResetObservations();
+    }
+    LocalObservationSubsystem = InSubsystem;
+    if (LocalObservationSubsystem)
+    {
+        LocalObservationSubsystem->ResetObservations();
+    }
+}
 UUnitModel* UM2FixedStepSimulation::GetUnitModel() const
 {
     UWorld* World = GetWorld();
@@ -391,14 +404,22 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         State.Current = Samples[Index];
     }
 
+    // Perception consumes the exact pre-decision sample and never mutates authoritative state.
+    if (LocalObservationSubsystem)
+    {
+        LocalObservationSubsystem->UpdateObservations(InStepIndex, Samples);
+    }
+
     TArray<FM2UnitDecisionIntent> Intents;
     Intents.Reserve(Samples.Num());
     for (int32 Index = 0; Index < Samples.Num(); ++Index)
     {
         const uint32 ParticipantSeed = DeriveParticipantRandomSeed(StepSeed, Samples[Index].MemberId);
         FRandomStream Random(static_cast<int32>(ParticipantSeed));
+        const FM2LocalUnitObservation* Observation = LocalObservationSubsystem
+            ? LocalObservationSubsystem->GetObservation(Samples[Index].MemberId) : nullptr;
         const FM2ParticipantDecisionInput Input{
-            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Random
+            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Observation, Random
         };
 
         FM2UnitDecisionIntent Intent;

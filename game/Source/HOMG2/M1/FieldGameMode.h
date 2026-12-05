@@ -4,6 +4,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "M2/M2FixedStepSimulation.h"
+#include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
 #include "FieldGameMode.generated.h"
 
@@ -52,6 +53,7 @@ public:
     UM2FixedStepSimulation* GetM2FixedStepSimulation() const;
     AM2SceneService* GetM2SceneService() const;
     UM2NavigationController* GetM2NavigationController() const;
+    UM2LocalPerceptionSubsystem* GetM2LocalPerceptionSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }

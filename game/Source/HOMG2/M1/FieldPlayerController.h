@@ -48,6 +48,8 @@ public:
 	void DemoFrontlineSample();
 	UFUNCTION(Exec)
 	void ToggleM2SceneDebug();
+	UFUNCTION(Exec)
+	void ToggleM2ObservationDebug();
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;

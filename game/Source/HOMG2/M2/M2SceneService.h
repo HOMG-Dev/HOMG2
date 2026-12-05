@@ -48,6 +48,13 @@ public:
     TArray<FM2CoverCandidateSnapshot> QueryCurrentCoverCandidates(const FVector& ObserverLocation,
         const FVector& ThreatLocation, float MaxDistance = 3000.f) const;
 
+    // Builds threat-opposite cover approach points, validates real LOS and a complete Recast path,
+    // then returns stable-distance candidates plus explicit rejection diagnostics.
+    bool QueryPotentialCoverCandidates(const FVector& ObserverLocation, const FVector& ThreatLocation,
+        const TArray<FVector>& OccupiedLocations, float MaxDistance,
+        TArray<FM2CoverApproachCandidateSnapshot>& OutCandidates,
+        TArray<FM2CoverCandidateDiagnosticSnapshot>& OutDiagnostics) const;
+
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")
     bool SetCoverAvailable(const FGuid& CoverId, bool bAvailable);
 

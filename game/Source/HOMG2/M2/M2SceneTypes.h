@@ -230,3 +230,59 @@ struct FM2SceneValidationResult
             bLineOfSightUnblockedAfterCoverRemoved && bValidationCoverCandidateRemoved && Failures.IsEmpty();
     }
 };
+
+UENUM(BlueprintType)
+enum class EM2CoverCandidateStatus : uint8
+{
+    Candidate,
+    Inactive,
+    Occupied,
+    InvalidGeometry,
+    DistanceExceeded,
+    NavigationUnavailable,
+    ProjectionFailed,
+    PathFailed,
+    LosNotBlocked
+};
+
+USTRUCT(BlueprintType)
+struct FM2CoverApproachCandidateSnapshot
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FGuid CoverId;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FVector CoverLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FVector ApproachLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    float DistanceFromObserver = 0.f;
+};
+
+USTRUCT(BlueprintType)
+struct FM2CoverCandidateDiagnosticSnapshot
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FGuid CoverId;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FVector CoverLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FVector ApproachLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    float DistanceFromObserver = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    EM2CoverCandidateStatus Status = EM2CoverCandidateStatus::Inactive;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FString Reason;
+};

@@ -7,6 +7,7 @@
 
 class UUnitModel;
 class UM2NavigationController;
+struct FM2LocalUnitObservation;
 
 UENUM()
 enum class EM2DecisionKind : uint8
@@ -72,6 +73,7 @@ struct FM2ParticipantDecisionInput
     uint32 StepSeed = 0;
     TConstArrayView<FUnitSimulationSnapshot> SampledParticipants;
     FUnitSimulationSnapshot Current;
+    const FM2LocalUnitObservation* Observation = nullptr;
     FRandomStream& Random;
 };
 
@@ -168,6 +170,7 @@ public:
     void SetParticipantDecisionPolicy(FM2ParticipantDecisionPolicy&& InPolicy);
     void ClearParticipantDecisionPolicy();
     void SetNavigationController(UM2NavigationController* InController);
+    void SetLocalObservationSubsystem(class UM2LocalPerceptionSubsystem* InSubsystem);
 #if WITH_DEV_AUTOMATION_TESTS
     void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
     void SetTestFixedStepObserver(FM2FixedStepTestObserver&& InObserver) { TestFixedStepObserver = MoveTemp(InObserver); }
@@ -175,6 +178,7 @@ public:
 #endif
     void ClearNavigationController();
     UM2NavigationController* GetNavigationController() const { return NavigationController; }
+    UM2LocalPerceptionSubsystem* GetLocalObservationSubsystem() const { return LocalObservationSubsystem; }
 
 private:
     struct FParticipantRuntimeState
@@ -200,6 +204,8 @@ private:
     FM2ParticipantDecisionPolicy ParticipantDecision;
     UPROPERTY(Transient)
     TObjectPtr<UM2NavigationController> NavigationController;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2LocalPerceptionSubsystem> LocalObservationSubsystem;
     TMap<FGuid, FParticipantRuntimeState> RuntimeStates;
     TArray<FGuid> SortedParticipantIds;
     TArray<FM2FixedStepDiagnostic> DiagnosticRing;
