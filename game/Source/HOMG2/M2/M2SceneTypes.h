@@ -105,6 +105,33 @@ struct FM2RouteSnapshot
 };
 
 USTRUCT(BlueprintType)
+struct FM2WireSnapshot
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    FGuid Id;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    FVector Location = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    FRotator Rotation = FRotator::ZeroRotator;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    FVector Extent = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    float TraversalCostMultiplier = 1.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    bool bAvailable = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    FString Label;
+};
+
+USTRUCT(BlueprintType)
 struct FM2SceneCompositionSnapshot
 {
     GENERATED_BODY()
@@ -123,6 +150,9 @@ struct FM2SceneCompositionSnapshot
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
     TArray<FM2RouteSnapshot> Routes;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    TArray<FM2WireSnapshot> Wires;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
     int32 DebugMarkerCount = 0;

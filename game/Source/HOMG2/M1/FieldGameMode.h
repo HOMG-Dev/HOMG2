@@ -87,6 +87,11 @@ private:
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
 
     TArray<FGuid> M2MemberIds;
+    TArray<FGuid> MaterializedM2WireIds;
     FDelegateHandle MatchChangedHandle;
+    FGuid MaterializedM2SkillSessionId;
+    int32 MaterializedM2SkillRound = 0;
+    int32 MaterializedM2SkillPreviewCount = 0;
+    bool bMaterializedM2InDeployment = false;
     bool bSingleRoundMode = false;
 };

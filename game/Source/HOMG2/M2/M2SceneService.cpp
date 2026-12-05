@@ -82,6 +82,7 @@ void AM2SceneService::RefreshScene()
     Blockers.Reset();
     Covers.Reset();
     Routes.Reset();
+    Wires.Reset();
     DebugMarkers.Reset();
     Composition = FM2SceneCompositionSnapshot();
 
@@ -189,6 +190,24 @@ void AM2SceneService::RefreshScene()
         Composition.Routes.Add(Snapshot);
     }
 
+    for (TActorIterator<AM2SceneWire> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Wires.Add(*It);
+        FM2WireSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.Rotation = It->GetActorRotation();
+        Snapshot.Extent = It->GetWireExtent();
+        Snapshot.TraversalCostMultiplier = It->GetTraversalCostMultiplier();
+        Snapshot.bAvailable = It->IsWireAvailable();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Wires.Add(Snapshot);
+    }
+
     for (TActorIterator<AM2SceneDebugMarker> It(World); It; ++It)
     {
         if (!RecordId(*It))
@@ -198,6 +217,16 @@ void AM2SceneService::RefreshScene()
         DebugMarkers.Add(*It);
         It->SetActorHiddenInGame(!bDebugDrawingEnabled);
     }
+    Wires.Sort([](const AM2SceneWire& Left, const AM2SceneWire& Right)
+    {
+        return Left.GetStableId().ToString(EGuidFormats::DigitsWithHyphens) <
+            Right.GetStableId().ToString(EGuidFormats::DigitsWithHyphens);
+    });
+    Composition.Wires.Sort([](const FM2WireSnapshot& Left, const FM2WireSnapshot& Right)
+    {
+        return Left.Id.ToString(EGuidFormats::DigitsWithHyphens) <
+            Right.Id.ToString(EGuidFormats::DigitsWithHyphens);
+    });
     Composition.DebugMarkerCount = DebugMarkers.Num();
 
     UE_LOG(LogTemp, Display,
@@ -370,6 +399,93 @@ bool AM2SceneService::SetCoverAvailable(const FGuid& CoverId, const bool bAvaila
         {
             Snapshot.bAvailable = Cover->IsCoverAvailable();
             break;
+        }
+    }
+    return true;
+}
+
+AM2SceneWire* AM2SceneService::PlaceWire(const FVector& Location)
+{
+    return PlaceWire(Location, FVector(25.f, 400.f, 100.f), FRotator::ZeroRotator, FGuid());
+}
+
+AM2SceneWire* AM2SceneService::PlaceWire(const FVector& Location, const FVector& InExtent,
+    const FRotator& InRotation, const FGuid& InStableId)
+{
+    UWorld* World = GetWorld();
+    if (!World || !FMath::IsFinite(Location.X) || !FMath::IsFinite(Location.Y) || !FMath::IsFinite(Location.Z))
+    {
+        return nullptr;
+    }
+
+    const FGuid WireId = InStableId.IsValid() ? InStableId : FGuid::NewGuid();
+    if (AM2SceneWire* Existing = FindWireById(WireId))
+    {
+        Existing->SetWireAvailable(true);
+        RefreshScene();
+        return Existing;
+    }
+
+    const FTransform Transform(InRotation, Location);
+    AM2SceneWire* Wire = World->SpawnActorDeferred<AM2SceneWire>(
+        AM2SceneWire::StaticClass(), Transform, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+    if (!Wire)
+    {
+        return nullptr;
+    }
+
+    Wire->SetStableId(WireId);
+    Wire->SetSceneLabel(FString::Printf(TEXT("M2 Wire %s"), *WireId.ToString(EGuidFormats::Short)));
+    Wire->FinishSpawning(Transform);
+    Wire->SetWireExtent(InExtent);
+    Wire->SetWireAvailable(true);
+    RefreshScene();
+    return Wire;
+}
+
+bool AM2SceneService::SetWireAvailable(const FGuid& WireId, const bool bAvailable)
+{
+    AM2SceneWire* Wire = FindWireById(WireId);
+    if (!Wire)
+    {
+        return false;
+    }
+
+    Wire->SetWireAvailable(bAvailable);
+    for (FM2WireSnapshot& Snapshot : Composition.Wires)
+    {
+        if (Snapshot.Id == WireId)
+        {
+            Snapshot.bAvailable = Wire->IsWireAvailable();
+            break;
+        }
+    }
+    return true;
+}
+
+bool AM2SceneService::RemoveWire(const FGuid& WireId, const bool bDestroyActor)
+{
+    AM2SceneWire* Wire = FindWireById(WireId);
+    if (!Wire)
+    {
+        return false;
+    }
+
+    Wire->SetWireAvailable(false);
+    if (bDestroyActor)
+    {
+        Wire->Destroy();
+        RefreshScene();
+    }
+    else
+    {
+        for (FM2WireSnapshot& Snapshot : Composition.Wires)
+        {
+            if (Snapshot.Id == WireId)
+            {
+                Snapshot.bAvailable = false;
+                break;
+            }
         }
     }
     return true;
@@ -582,6 +698,18 @@ AM2SceneRoute* AM2SceneService::FindRouteById(const FGuid& RouteId) const
     return nullptr;
 }
 
+AM2SceneWire* AM2SceneService::FindWireById(const FGuid& WireId) const
+{
+    for (const TObjectPtr<AM2SceneWire>& Wire : Wires)
+    {
+        if (IsValid(Wire) && Wire->GetStableId() == WireId)
+        {
+            return Wire;
+        }
+    }
+    return nullptr;
+}
+
 AM2SceneSpawnPoint* AM2SceneService::FindSpawnPointByTeam(const EM2SceneTeam Team) const
 {
     for (const TObjectPtr<AM2SceneSpawnPoint>& Spawn : SpawnPoints)
@@ -690,6 +818,20 @@ void AM2SceneService::DrawDebugScene() const
                 FString::Printf(TEXT("ROUTE %s%s"), *Route->GetSceneLabel(),
                     Route->IsAlternateRoute() ? TEXT(" (ALTERNATE)") : TEXT("")), nullptr, Color, 0.f, true);
         }
+    }
+
+    for (const TObjectPtr<AM2SceneWire>& Wire : Wires)
+    {
+        if (!IsValid(Wire))
+        {
+            continue;
+        }
+        const FColor Color = Wire->IsWireAvailable() ? FColor(210, 205, 200) : FColor(80, 80, 80);
+        DrawDebugBox(World, Wire->GetActorLocation(), Wire->GetActorQuat().RotateVector(Wire->GetWireExtent()),
+            Wire->GetActorQuat(), Color, false, 0.f, 0, 2.f);
+        DrawDebugString(World, Wire->GetActorLocation() + FVector(0.f, 0.f, 130.f),
+            FString::Printf(TEXT("WIRE %s cost=%.1fx"), *Wire->GetSceneLabel(), Wire->GetTraversalCostMultiplier()),
+            nullptr, Color, 0.f, true);
     }
 
     if (!ValidationLosStart.IsZero() && !ValidationLosEnd.IsZero())

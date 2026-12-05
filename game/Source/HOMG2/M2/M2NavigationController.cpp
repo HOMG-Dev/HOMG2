@@ -2,20 +2,21 @@
 
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
+#include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 
 namespace
 {
-constexpr uint32 Fnv32Offset = 2166136261u;
-constexpr uint32 Fnv32Prime = 16777619u;
+constexpr uint32 NavigationFnv32Offset = 2166136261u;
+constexpr uint32 NavigationFnv32Prime = 16777619u;
 constexpr int32 MaxNavigationEvents = 4096;
 
-uint32 Mix32(uint32 Hash, uint32 Value)
+uint32 NavigationMix32(uint32 Hash, uint32 Value)
 {
     Hash ^= Value;
-    Hash *= Fnv32Prime;
+    Hash *= NavigationFnv32Prime;
     return Hash;
 }
 
@@ -318,6 +319,59 @@ FVector UM2NavigationController::ChooseDesiredDirection(const FM2ParticipantDeci
     return Direction.GetSafeNormal();
 }
 
+float UM2NavigationController::ComputeWireSpeedMultiplier(const FVector& SegmentStart,
+    const FVector& SegmentEnd) const
+{
+    const AM2SceneService* Service = SceneService.Get();
+    if (!Service || Configuration.WireSpeedMultiplier >= 1.f)
+    {
+        return 1.f;
+    }
+
+    float Result = 1.f;
+    for (const TObjectPtr<AM2SceneWire>& WireActor : Service->GetWires())
+    {
+        if (!IsValid(WireActor) || !WireActor->IsWireAvailable())
+        {
+            continue;
+        }
+
+        const FVector WireLocation = WireActor->GetActorLocation();
+        const FRotator WireRotation = WireActor->GetActorRotation();
+        const FVector WireExtent = WireActor->GetWireExtent();
+        const FVector LocalStart = WireRotation.UnrotateVector(SegmentStart - WireLocation);
+        const FVector LocalEnd = WireRotation.UnrotateVector(SegmentEnd - WireLocation);
+        const float HalfX = WireExtent.X + Configuration.AgentRadius;
+        const float HalfY = WireExtent.Y + Configuration.AgentRadius;
+
+        float Enter = 0.f;
+        float Exit = 1.f;
+        auto ClipAxis = [&Enter, &Exit](const float Start, const float End, const float HalfExtent) -> bool
+        {
+            const float Delta = End - Start;
+            if (FMath::IsNearlyZero(Delta))
+            {
+                return FMath::Abs(Start) <= HalfExtent;
+            }
+            float First = (-HalfExtent - Start) / Delta;
+            float Second = (HalfExtent - Start) / Delta;
+            if (First > Second)
+            {
+                Swap(First, Second);
+            }
+            Enter = FMath::Max(Enter, First);
+            Exit = FMath::Min(Exit, Second);
+            return Enter <= Exit;
+        };
+
+        if (ClipAxis(LocalStart.X, LocalEnd.X, HalfX) && ClipAxis(LocalStart.Y, LocalEnd.Y, HalfY))
+        {
+            Result = FMath::Min(Result, Configuration.WireSpeedMultiplier);
+        }
+    }
+    return Result;
+}
+
 bool UM2NavigationController::ProjectCandidate(const FVector& Candidate, FVector& OutProjected) const
 {
     const FVector QueryCandidate = Candidate;
@@ -529,16 +583,20 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     };
 
     const FVector Current = Input.Current.Location;
-    const float MaxStepDistance = Configuration.MaxSpeedUUPerSecond * FixedStepSeconds;
+    const float BaseMaxStepDistance = Configuration.MaxSpeedUUPerSecond * FixedStepSeconds;
     float BestScore = -TNumericLimits<float>::Max();
     FVector BestCandidate = Current;
     float BestAngle = 0.f;
+    float BestWireSpeedMultiplier = 1.f;
     bool bAnySweepBlocked = false;
     bool bAnyNeighborBlocked = false;
 
     for (const float AngleDegrees : CandidateAngles)
     {
         const FVector Direction = DesiredDirection.RotateAngleAxis(static_cast<double>(AngleDegrees), FVector::UpVector);
+        const FVector FullStepCandidate = Current + Direction * BaseMaxStepDistance;
+        const float WireSpeedMultiplier = ComputeWireSpeedMultiplier(Current, FullStepCandidate);
+        const float MaxStepDistance = BaseMaxStepDistance * WireSpeedMultiplier;
         FVector Candidate = Current + Direction * MaxStepDistance;
         Candidate.Z = Current.Z;
         FVector ProjectedCandidate;
@@ -592,6 +650,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
             BestScore = Score;
             BestCandidate = Candidate;
             BestAngle = AngleDegrees;
+            BestWireSpeedMultiplier = WireSpeedMultiplier;
         }
     }
 
@@ -612,23 +671,40 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
 
     State.BlockedSteps = 0;
     OutIntent.TargetLocation = BestCandidate;
+    if (BestWireSpeedMultiplier < 1.f)
+    {
+        ++Summary.WireSlowdownDecisionCount;
+        ++State.WireSlowdownSteps;
+        if (!State.bInWireCost)
+        {
+            State.bInWireCost = true;
+            RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::WireSlowdown,
+                State.PathFingerprint, State.PathFingerprint, State,
+                FString::Printf(TEXT("wire-speed=%.3f step-distance=%.2f"),
+                    BestWireSpeedMultiplier, BaseMaxStepDistance * BestWireSpeedMultiplier));
+        }
+    }
+    else
+    {
+        State.bInWireCost = false;
+    }
     if (FMath::IsNearlyZero(BestAngle, 0.1f))
     {
         OutIntent.Kind = EM2DecisionKind::Advance;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_advance:p=%08X:%d"), State.PathFingerprint,
-            State.NextPathPointIndex);
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_advance:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
     }
     else if (BestAngle > 0.f)
     {
         OutIntent.Kind = EM2DecisionKind::ShiftRight;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_right:p=%08X:%d"), State.PathFingerprint,
-            State.NextPathPointIndex);
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_right:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
     }
     else
     {
         OutIntent.Kind = EM2DecisionKind::ShiftLeft;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_left:p=%08X:%d"), State.PathFingerprint,
-            State.NextPathPointIndex);
+        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_left:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
     }
 }
 
@@ -646,16 +722,16 @@ void UM2NavigationController::ClearTestTeamGoalOverrides()
 
 uint32 UM2NavigationController::ComputePathFingerprint(const TArray<FVector>& Points)
 {
-    uint32 Hash = Fnv32Offset;
+    uint32 Hash = NavigationFnv32Offset;
     int32 HashedPointCount = 0;
     // The first point is the participant-dependent start. Route identity is the
     // remaining topology through waypoints and the goal.
     for (int32 PointIndex = 1; PointIndex < Points.Num(); ++PointIndex)
     {
-        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].X));
-        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].Y));
-        Hash = Mix32(Hash, QuantizeCoordinate(Points[PointIndex].Z));
+        Hash = NavigationMix32(Hash, QuantizeCoordinate(Points[PointIndex].X));
+        Hash = NavigationMix32(Hash, QuantizeCoordinate(Points[PointIndex].Y));
+        Hash = NavigationMix32(Hash, QuantizeCoordinate(Points[PointIndex].Z));
         ++HashedPointCount;
     }
-    return Mix32(Hash, static_cast<uint32>(HashedPointCount));
+    return NavigationMix32(Hash, static_cast<uint32>(HashedPointCount));
 }

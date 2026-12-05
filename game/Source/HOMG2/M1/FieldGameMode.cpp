@@ -1091,6 +1091,18 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 
 void AFieldGameMode::ClearM2Forces()
 {
+	if (AM2SceneService* SceneService = GetM2SceneService())
+	{
+		for (const FGuid& WireId : MaterializedM2WireIds)
+		{
+			SceneService->RemoveWire(WireId, true);
+		}
+	}
+	MaterializedM2WireIds.Reset();
+	MaterializedM2SkillSessionId.Invalidate();
+	MaterializedM2SkillRound = 0;
+	MaterializedM2SkillPreviewCount = 0;
+	bMaterializedM2InDeployment = false;
 	if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation())
 	{
 		Simulation->ClearNavigationController();
@@ -1171,6 +1183,55 @@ void AFieldGameMode::HandleMatchChanged()
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
 	if (bSingleRoundMode)
 	{
+		AM2SceneService* SceneService = GetM2SceneService();
+		const bool bDeploymentRestart = Snapshot.Phase == EFieldMatchPhase::Deployment && !bMaterializedM2InDeployment;
+		if (SceneService && (MaterializedM2SkillSessionId != Snapshot.SessionId ||
+			MaterializedM2SkillRound != Snapshot.Round || bDeploymentRestart))
+		{
+			for (const FGuid& WireId : MaterializedM2WireIds)
+			{
+				SceneService->RemoveWire(WireId, true);
+			}
+			MaterializedM2WireIds.Reset();
+			MaterializedM2SkillSessionId = Snapshot.SessionId;
+			MaterializedM2SkillRound = Snapshot.Round;
+			// Previews carried by the same snapshot are stale for the newly started
+			// deployment. Consume them without respawning after the cleanup above.
+			MaterializedM2SkillPreviewCount = Snapshot.SkillPreviews.Num();
+		}
+		bMaterializedM2InDeployment = Snapshot.Phase == EFieldMatchPhase::Deployment;
+
+		if (SceneService && Snapshot.SkillPreviews.Num() > MaterializedM2SkillPreviewCount)
+		{
+			for (int32 PreviewIndex = MaterializedM2SkillPreviewCount;
+				PreviewIndex < Snapshot.SkillPreviews.Num(); ++PreviewIndex)
+			{
+				const FFieldSkillPreview& Preview = Snapshot.SkillPreviews[PreviewIndex];
+				if (Preview.Type != EFieldSkillType::Wire)
+				{
+					++MaterializedM2SkillPreviewCount;
+					continue;
+				}
+
+				const uint32 Salt = static_cast<uint32>((Snapshot.Round * 101) + PreviewIndex + 1);
+				const FGuid WireId(
+					Snapshot.SessionId.A + Salt,
+					Snapshot.SessionId.B + static_cast<uint32>(PreviewIndex + 1),
+					Snapshot.SessionId.C ^ static_cast<uint32>(FMath::RoundToInt(Preview.Location.X * 10.0)),
+					Snapshot.SessionId.D ^ static_cast<uint32>(FMath::RoundToInt(Preview.Location.Y * 10.0)));
+				const FVector WireCenter = Preview.Location + FVector(0.f, 0.f, 100.f);
+				if (!SceneService->PlaceWire(WireCenter, FVector(25.f, 400.f, 100.f), FRotator::ZeroRotator, WireId))
+				{
+					UE_LOG(LogTemp, Error, TEXT("M2 wire materialization failed at preview %d; will retry"), PreviewIndex);
+					break;
+				}
+
+				MaterializedM2WireIds.Add(WireId);
+				++MaterializedM2SkillPreviewCount;
+				UE_LOG(LogTemp, Display, TEXT("M2 wire materialized: id=%s location=(%.1f,%.1f,%.1f)"),
+					*WireId.ToString(EGuidFormats::Short), WireCenter.X, WireCenter.Y, WireCenter.Z);
+			}
+		}
 		if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation())
 		{
 			switch (Snapshot.Phase)

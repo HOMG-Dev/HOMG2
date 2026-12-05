@@ -39,6 +39,9 @@ struct HOMG2_API FM2NavigationConfiguration
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation", meta = (ClampMin = "1"))
     int32 RepathCooldownSteps = 2;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation", meta = (ClampMin = "0.05", ClampMax = "1.0"))
+    float WireSpeedMultiplier = 0.35f;
 };
 
 UENUM()
@@ -49,7 +52,8 @@ enum class EM2NavigationEventKind : uint8
     PathReplaced,
     Blocked,
     Waiting,
-    Arrived
+    Arrived,
+    WireSlowdown
 };
 
 struct FM2NavigationEvent
@@ -76,6 +80,8 @@ struct FM2NavigationParticipantState
     int32 BlockedSteps = 0;
     int32 ReplanCount = 0;
     float BestDistanceToWaypoint = 0.f;
+    int32 WireSlowdownSteps = 0;
+    bool bInWireCost = false;
     bool bHasPath = false;
     bool bArrived = false;
 };
@@ -91,6 +97,7 @@ struct FM2NavigationRunSummary
     int32 WaitingDecisionCount = 0;
     int32 ArrivalCount = 0;
     int32 EventLogCount = 0;
+    int32 WireSlowdownDecisionCount = 0;
 };
 
 // M2 navigation is a fixed-step policy. It only emits intents; UM2FixedStepSimulation
@@ -142,6 +149,7 @@ private:
         const FVector& Goal, bool bForceReplan, FString& OutDetail);
     FVector ChooseDesiredDirection(const FM2ParticipantDecisionInput& Input,
         FM2NavigationParticipantState& State) const;
+    float ComputeWireSpeedMultiplier(const FVector& SegmentStart, const FVector& SegmentEnd) const;
     void RecordEvent(int32 StepIndex, const FGuid& MemberId, EM2NavigationEventKind Kind,
         uint32 PreviousPathFingerprint, uint32 NewPathFingerprint,
         const FM2NavigationParticipantState& State, const FString& Detail);
