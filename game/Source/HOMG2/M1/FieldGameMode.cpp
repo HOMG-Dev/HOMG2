@@ -67,13 +67,22 @@ namespace
 		const FFieldMatchSnapshot Snapshot = Session->GetSnapshot();
 		if (Session->IsMatchComplete())
 		{
+			UM2FixedStepSimulation* Simulation = GameMode->GetM2FixedStepSimulation();
 			if (Snapshot.Round != 1 || Snapshot.Phase != EFieldMatchPhase::Settlement || !Session->IsSingleRound() ||
-				Session->IsClockRunning() || M2SingleRoundCompletionCount != Cycle)
+				Session->IsClockRunning() || M2SingleRoundCompletionCount != Cycle || !Simulation ||
+				Simulation->IsRunning() || Simulation->GetEndReason() != EM2SimulationEndReason::MatchSettlementPhase ||
+				Simulation->GetStepIndex() <= 0 || Simulation->GetTerminalStateChecksum() == 0 ||
+				Simulation->GetDiagnostics().IsEmpty())
 			{
-				FailM2SingleRoundSmoke(GameMode, PlayerController, TEXT("match did not settle once and stop its timer in round one"));
+				FailM2SingleRoundSmoke(GameMode, PlayerController,
+					TEXT("match did not settle once, freeze simulation, and retain diagnostics in round one"));
 				return;
 			}
 
+			UE_LOG(LogTemp, Display,
+				TEXT("M2 fixed-step smoke: frozen at Settlement steps=%d terminal=%016llX keyEvents=%08X diagnostics=%d"),
+				Simulation->GetStepIndex(), Simulation->GetTerminalStateChecksum(),
+				Simulation->GetKeyEventChecksum(), Simulation->GetDiagnostics().Num());
 			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: final settlement retained; completion count=%d"), M2SingleRoundCompletionCount);
 			if (Cycle == 1)
 			{
@@ -882,6 +891,12 @@ UUnitModel* AFieldGameMode::GetUnitModel() const
 	return World ? World->GetSubsystem<UUnitModel>() : nullptr;
 }
 
+UM2FixedStepSimulation* AFieldGameMode::GetM2FixedStepSimulation() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2FixedStepSimulation>() : nullptr;
+}
+
 AM2SceneService* AFieldGameMode::GetM2SceneService() const
 {
 	UWorld* World = GetWorld();
@@ -995,13 +1010,64 @@ bool AFieldGameMode::InitializeM2Forces()
 		ClearM2Forces();
 		return false;
 	}
+	if (!ConfigureM2FixedStepSimulation())
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 fixed-step simulation failed to configure"));
+		ClearM2Forces();
+		return false;
+	}
+
 	UE_LOG(LogTemp, Display, TEXT("M2 default forces initialized: entities=%d unitMarkers=%d vanguard=%d opposition=%d"),
 		UnitModel->GetUnitCount(), M2UnitMarkers.Num(), Snapshot.Battalions[0].Members.Num(), Snapshot.Battalions[1].Members.Num());
 	return true;
 }
 
+bool AFieldGameMode::ConfigureM2FixedStepSimulation()
+{
+	UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
+	if (!Simulation || !Simulation->Configure(M2FixedStepConfiguration))
+	{
+		return false;
+	}
+	for (const TObjectPtr<AM2UnitMarker>& Marker : M2UnitMarkers)
+	{
+		if (IsValid(Marker))
+		{
+			Marker->BindFixedStepSimulation(Simulation);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("M2 fixed-step prepared (stopped outside Spectating): seed=%d step=%.3f units=%d"),
+		M2FixedStepConfiguration.Seed, M2FixedStepConfiguration.FixedStepSeconds, M2MemberIds.Num());
+	return true;
+}
+
+bool AFieldGameMode::StartM2FixedStepSimulation()
+{
+	UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
+	if (!Simulation || !MatchSession || MatchSession->GetSnapshot().Phase != EFieldMatchPhase::Spectating)
+	{
+		return false;
+	}
+	if (Simulation->IsRunning())
+	{
+		return true;
+	}
+	if (!Simulation->StartSimulation(M2MemberIds, static_cast<uint32>(M2FixedStepConfiguration.Seed)))
+	{
+		return false;
+	}
+	UE_LOG(LogTemp, Display, TEXT("M2 fixed-step started for Spectating: seed=%d step=%.3f units=%d"),
+		M2FixedStepConfiguration.Seed, M2FixedStepConfiguration.FixedStepSeconds, M2MemberIds.Num());
+	return true;
+}
+
 void AFieldGameMode::ClearM2Forces()
 {
+	if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation(); Simulation && Simulation->IsRunning())
+	{
+		Simulation->FreezeSimulation(EM2SimulationEndReason::WorldTeardown);
+	}
+
 	for (const TObjectPtr<AM2UnitMarker>& Marker : M2UnitMarkers)
 	{
 		if (IsValid(Marker))
@@ -1048,6 +1114,37 @@ void AFieldGameMode::HandleMatchChanged()
 		return;
 	}
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	if (bSingleRoundMode)
+	{
+		if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation())
+		{
+			switch (Snapshot.Phase)
+			{
+			case EFieldMatchPhase::Spectating:
+				if (!Simulation->IsRunning() && !StartM2FixedStepSimulation())
+				{
+					UE_LOG(LogTemp, Error, TEXT("M2 fixed-step failed to start on Spectating entry"));
+				}
+				break;
+			case EFieldMatchPhase::Settlement:
+				if (Simulation->IsRunning())
+				{
+					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchSettlementPhase);
+					UE_LOG(LogTemp, Display,
+						TEXT("M2 fixed-step froze at MatchSession Settlement: steps=%d terminal=%016llX"),
+						Simulation->GetStepIndex(), Simulation->GetTerminalStateChecksum());
+				}
+				break;
+			case EFieldMatchPhase::Deployment:
+			default:
+				if (Simulation->IsRunning())
+				{
+					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchDeploymentPhase);
+				}
+				break;
+			}
+		}
+	}
 	for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It)
 	{
 		const FGuid MarkerId = It->GetBattalionId();

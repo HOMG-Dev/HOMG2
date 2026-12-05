@@ -4,6 +4,7 @@
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M2/M2FixedStepSimulation.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -25,7 +26,8 @@ FColor TeamColor(const EUnitTeam Team)
 
 AM2UnitMarker::AM2UnitMarker()
 {
-    PrimaryActorTick.bCanEverTick = false;
+    PrimaryActorTick.bCanEverTick = true;
+    PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = false;
 
     MarkerMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MarkerMesh"));
@@ -85,6 +87,33 @@ bool AM2UnitMarker::Initialize(UUnitModel* InModel, const FGuid& InMemberId, con
     return !IsHidden();
 }
 
+void AM2UnitMarker::BindFixedStepSimulation(UM2FixedStepSimulation* InSimulation)
+{
+    FixedStepSimulation = InSimulation;
+    bSimulationWasRunning = InSimulation != nullptr && InSimulation->IsRunning();
+    SetActorTickEnabled(InSimulation != nullptr);
+    Refresh();
+}
+
+void AM2UnitMarker::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    if (!FixedStepSimulation.IsValid())
+    {
+        bSimulationWasRunning = false;
+        return;
+    }
+
+    const bool bIsRunning = FixedStepSimulation->IsRunning();
+    if (bIsRunning || bSimulationWasRunning)
+    {
+        // Refresh continuously while running, then once more on the freeze transition so the
+        // presentation lands on the authoritative terminal state rather than a stale interpolation.
+        Refresh();
+    }
+    bSimulationWasRunning = bIsRunning;
+}
+
 void AM2UnitMarker::HandleModelChanged(const FGuid ChangedMemberId)
 {
     if (ChangedMemberId == MemberId)
@@ -96,14 +125,28 @@ void AM2UnitMarker::HandleModelChanged(const FGuid ChangedMemberId)
 void AM2UnitMarker::Refresh()
 {
     FUnitSimulationSnapshot Snapshot;
-    if (!Model.IsValid() || !Model->ReadSimulationUnit(MemberId, Snapshot))
+    FM2InterpolatedUnitState Interpolated;
+    bool bHasSnapshot = false;
+    bool bUseInterpolatedLocation = false;
+    if (FixedStepSimulation.IsValid() && FixedStepSimulation->IsRunning() &&
+        FixedStepSimulation->GetInterpolatedSimulationUnit(MemberId, Interpolated))
+    {
+        Snapshot = Interpolated.Current;
+        bUseInterpolatedLocation = true;
+        bHasSnapshot = true;
+    }
+    else if (Model.IsValid())
+    {
+        bHasSnapshot = Model->ReadSimulationUnit(MemberId, Snapshot);
+    }
+    if (!bHasSnapshot)
     {
         SetActorHiddenInGame(true);
         return;
     }
 
     SetActorHiddenInGame(false);
-    SetActorLocation(Snapshot.Location);
+    SetActorLocation(bUseInterpolatedLocation ? Interpolated.InterpolatedLocation : Snapshot.Location);
     if (Snapshot.Team != Team)
     {
         Team = Snapshot.Team;
@@ -123,5 +166,8 @@ void AM2UnitMarker::EndPlay(const EEndPlayReason::Type EndPlayReason)
         Model->OnChanged().RemoveAll(this);
     }
     Model.Reset();
+    FixedStepSimulation.Reset();
+    bSimulationWasRunning = false;
+    SetActorTickEnabled(false);
     Super::EndPlay(EndPlayReason);
 }

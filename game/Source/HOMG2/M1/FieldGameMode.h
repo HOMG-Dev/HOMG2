@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M2/M2FixedStepSimulation.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
@@ -47,6 +48,7 @@ public:
     UFieldMatchSession* GetMatchSession() const { return MatchSession; }
     AFieldBattalionMarker* GetBattalionMarker() const { return BattalionMarker; }
     UUnitModel* GetUnitModel() const;
+    UM2FixedStepSimulation* GetM2FixedStepSimulation() const;
     AM2SceneService* GetM2SceneService() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
@@ -56,6 +58,8 @@ public:
 
 private:
     bool InitializeM2Forces();
+    bool ConfigureM2FixedStepSimulation();
+    bool StartM2FixedStepSimulation();
     void ClearM2Forces();
     void HandleMatchChanged();
 
@@ -67,6 +71,9 @@ private:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (AllowPrivateAccess = "true"))
     FM2DefaultForceConfiguration M2DefaultForces;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Simulation", meta = (AllowPrivateAccess = "true"))
+    FM2FixedStepConfiguration M2FixedStepConfiguration;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;

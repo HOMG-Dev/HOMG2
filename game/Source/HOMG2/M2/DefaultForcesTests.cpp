@@ -7,6 +7,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2FixedStepSimulation.h"
 #include "M2/M2UnitMarker.h"
 #include "Tests/AutomationCommon.h"
 
@@ -68,15 +69,21 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     if (!BeginM2World(FirstWorld, FirstGameWorld)) return false;
     AFieldGameMode* FirstGameMode = FirstGameWorld->GetAuthGameMode<AFieldGameMode>();
     UFieldMatchSession* FirstSession = FirstGameMode ? FirstGameMode->GetMatchSession() : nullptr;
+    UM2FixedStepSimulation* FirstSimulation = FirstGameMode ? FirstGameMode->GetM2FixedStepSimulation() : nullptr;
     if (!TestNotNull(TEXT("First M2 GameMode"), FirstGameMode) ||
         !TestNotNull(TEXT("First M2 session"), FirstSession) ||
+        !TestNotNull(TEXT("First M2 fixed-step simulation"), FirstSimulation) ||
         !TestTrue(TEXT("M2 mode is active"), FirstGameMode->IsSingleRoundMode()) ||
-        !TestTrue(TEXT("Session uses the one-round lifecycle"), FirstSession->IsSingleRound()))
+        !TestTrue(TEXT("Session uses the one-round lifecycle"), FirstSession->IsSingleRound()) ||
+        !TestFalse(TEXT("Deployment phase keeps fixed-step simulation stopped"), FirstSimulation->IsRunning()) ||
+        !TestEqual(TEXT("Unstarted simulation has zero render alpha"), FirstSimulation->GetRenderAlpha(), 0.f) ||
+        !TestEqual(TEXT("New simulation has no terminal reason"), FirstSimulation->GetEndReason(), EM2SimulationEndReason::None))
     {
         return false;
     }
 
     const FFieldMatchSnapshot FirstSnapshot = FirstSession->GetSnapshot();
+    TestEqual(TEXT("M2 begins in Deployment"), FirstSnapshot.Phase, EFieldMatchPhase::Deployment);
     if (!TestEqual(TEXT("M2 has two battalions"), FirstSnapshot.Battalions.Num(), 2) ||
         !TestEqual(TEXT("Vanguard has six members"), FirstSnapshot.Battalions[0].Members.Num(), 6) ||
         !TestEqual(TEXT("Opposition has six members"), FirstSnapshot.Battalions[1].Members.Num(), 6) ||
@@ -207,8 +214,47 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     TestFalse(TEXT("Duplicate member GUID creation is rejected"), FirstModel->CreateUnit(Duplicate).IsValid());
     TestEqual(TEXT("Rejected duplicate leaves the full world count unchanged"), FirstModel->GetUnitCount(), 13);
 
+    TestTrue(TEXT("Deployment can enter Spectating"), FirstSession->Ready());
+    TestEqual(TEXT("Fixed-step simulation starts on Spectating entry"), FirstSession->GetSnapshot().Phase, EFieldMatchPhase::Spectating);
+    TestTrue(TEXT("Spectating starts fixed-step simulation"), FirstSimulation->IsRunning());
+    TestEqual(TEXT("Spectating simulation owns all M2 members"), FirstSimulation->GetParticipantIds().Num(), 12);
+
+    FUnitSimulationSnapshot HoldBefore;
+    FUnitSimulationSnapshot HoldAfter;
+    TestTrue(TEXT("Read hold-policy state before step"), FirstModel->ReadSimulationUnit(MovedMemberId, HoldBefore));
+    FirstSimulation->AdvanceRenderTime(0.05);
+    TestTrue(TEXT("Read hold-policy state after step"), FirstModel->ReadSimulationUnit(MovedMemberId, HoldAfter));
+    TestTrue(TEXT("Production has no tactical policy and holds position"), HoldBefore.Location.Equals(HoldAfter.Location, 1e-5));
+    if (!TestTrue(TEXT("Spectating emits diagnostics"), FirstSimulation->GetDiagnostics().Num() > 0))
+    {
+        return false;
+    }
+    const FM2FixedStepDiagnostic& HoldDiagnostic = FirstSimulation->GetDiagnostics().Last();
+    TestTrue(TEXT("Every default intent is an explicit hold/no-policy intent"),
+        HoldDiagnostic.Intents.Num() == 12 && HoldDiagnostic.Intents.ContainsByPredicate(
+            [](const FM2UnitDecisionIntent& Intent)
+            {
+                return Intent.Kind != EM2DecisionKind::Hold || Intent.Reason != TEXT("m2_no_policy_hold");
+            }) == false);
+
+    const int32 FrozenStepCount = FirstSimulation->GetStepIndex();
+    const uint64 FrozenTerminal = FirstSimulation->GetTerminalStateChecksum();
+    TestTrue(TEXT("Settlement phase can be entered"), FirstSession->SetTestMatchPhase(EFieldMatchPhase::Settlement));
+    TestFalse(TEXT("Settlement immediately freezes fixed-step simulation"), FirstSimulation->IsRunning());
+    TestEqual(TEXT("Settlement freeze records the lifecycle reason"), FirstSimulation->GetEndReason(),
+        EM2SimulationEndReason::MatchSettlementPhase);
+    TestTrue(TEXT("Settlement freeze retains terminal checksum"), FirstSimulation->GetTerminalStateChecksum() == FrozenTerminal);
+    TestTrue(TEXT("Settlement freeze retains replay diagnostics"), FirstSimulation->GetDiagnostics().Num() > 0);
+    FirstSimulation->AdvanceRenderTime(0.5);
+    TestEqual(TEXT("Frozen simulation ignores later render time"), FirstSimulation->GetStepIndex(), FrozenStepCount);
+    TestTrue(TEXT("Frozen terminal checksum remains readable after extra render time"),
+        FirstSimulation->GetTerminalStateChecksum() == FrozenTerminal);
+
     const TArray<FGuid> OwnedMemberIds = FirstGameMode->GetM2MemberIds();
     FirstGameMode->EndPlay(EEndPlayReason::Quit);
+    TestFalse(TEXT("M2 GameMode EndPlay keeps fixed-step simulation stopped"), FirstSimulation->IsRunning());
+    TestEqual(TEXT("EndPlay preserves the earlier Settlement freeze reason"), FirstSimulation->GetEndReason(),
+        EM2SimulationEndReason::MatchSettlementPhase);
     for (const FGuid& MemberId : OwnedMemberIds)
     {
         TestFalse(TEXT("GameMode EndPlay removes each M2-owned entity"), FirstModel->HasUnit(MemberId));
@@ -228,8 +274,13 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
 
     AFieldGameMode* RestartedGameMode = RestartedGameWorld->GetAuthGameMode<AFieldGameMode>();
     UUnitModel* RestartedModel = RestartedGameMode ? RestartedGameMode->GetUnitModel() : nullptr;
+    UFieldMatchSession* RestartedSession = RestartedGameMode ? RestartedGameMode->GetMatchSession() : nullptr;
+    UM2FixedStepSimulation* RestartedSimulation = RestartedGameMode ? RestartedGameMode->GetM2FixedStepSimulation() : nullptr;
     if (!TestNotNull(TEXT("Restarted M2 GameMode"), RestartedGameMode) ||
+        !TestNotNull(TEXT("Restarted M2 session"), RestartedSession) ||
         !TestNotNull(TEXT("Restarted M2 unit model"), RestartedModel) ||
+        !TestNotNull(TEXT("Restarted M2 fixed-step simulation"), RestartedSimulation) ||
+        !TestFalse(TEXT("Restart starts stopped in Deployment"), RestartedSimulation->IsRunning()) ||
         !TestEqual(TEXT("Restart recreates twelve Mass entities"), RestartedModel->GetUnitCount(), 12) ||
         !TestEqual(TEXT("Restart recreates twelve unit markers"), RestartedGameMode->GetM2UnitMarkers().Num(), 12) ||
         !TestEqual(TEXT("Restart recreates twelve tracked member IDs"), RestartedGameMode->GetM2MemberIds().Num(), 12))
@@ -245,6 +296,10 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
         ++RestartedUnitMarkers;
     }
     TestEqual(TEXT("Restart does not duplicate unit-marker actors"), RestartedUnitMarkers, 12);
+    TestTrue(TEXT("Restarted Deployment can enter Spectating"), RestartedSession->Ready());
+    TestTrue(TEXT("Restarted Spectating starts a fresh fixed-step simulation"), RestartedSimulation->IsRunning());
+    TestEqual(TEXT("Restarted simulation uses a fresh run"),
+        RestartedSimulation->GetEndReason(), EM2SimulationEndReason::None);
     return true;
 }
 
