@@ -11,6 +11,7 @@ class AM2SceneDebugMarker;
 class AM2SceneRoute;
 class AM2SceneSpawnPoint;
 class AM2SceneTarget;
+class AM2SceneWire;
 
 UCLASS()
 class HOMG2_API AM2SceneService : public AActor
@@ -51,6 +52,18 @@ public:
     bool SetCoverAvailable(const FGuid& CoverId, bool bAvailable);
 
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    AM2SceneWire* PlaceWire(const FVector& Location, const FVector& InExtent,
+        const FRotator& InRotation, const FGuid& InStableId);
+
+    AM2SceneWire* PlaceWire(const FVector& Location);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    bool SetWireAvailable(const FGuid& WireId, bool bAvailable);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    bool RemoveWire(const FGuid& WireId, bool bDestroyActor = true);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
     bool ValidateScene(FM2SceneValidationResult& OutResult);
 
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")
@@ -70,12 +83,14 @@ public:
     const TArray<TObjectPtr<AM2SceneBlocker>>& GetBlockers() const { return Blockers; }
     const TArray<TObjectPtr<AM2SceneCover>>& GetCovers() const { return Covers; }
     const TArray<TObjectPtr<AM2SceneRoute>>& GetRoutes() const { return Routes; }
+    const TArray<TObjectPtr<AM2SceneWire>>& GetWires() const { return Wires; }
 
 private:
     FGuid ResolveSceneId(const AActor* Actor) const;
     AM2SceneTarget* FindTargetById(const FGuid& TargetId) const;
     AM2SceneCover* FindCoverById(const FGuid& CoverId) const;
     AM2SceneRoute* FindRouteById(const FGuid& RouteId) const;
+    AM2SceneWire* FindWireById(const FGuid& WireId) const;
     AM2SceneSpawnPoint* FindSpawnPointByTeam(EM2SceneTeam Team) const;
     AM2SceneTarget* FindTargetByTeam(EM2SceneTeam Team) const;
     FGuid FindBlockingSceneId(const AActor* HitActor) const;
@@ -107,6 +122,9 @@ private:
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2SceneRoute>> Routes;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AM2SceneWire>> Wires;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2SceneDebugMarker>> DebugMarkers;

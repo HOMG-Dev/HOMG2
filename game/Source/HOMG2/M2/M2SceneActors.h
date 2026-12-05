@@ -5,7 +5,9 @@
 #include "M2/M2SceneTypes.h"
 #include "M2SceneActors.generated.h"
 
+class UBoxComponent;
 class UMaterialInstanceDynamic;
+class UNavModifierComponent;
 class USplineComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
@@ -103,6 +105,67 @@ protected:
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
     bool bCoverAvailable = true;
+};
+
+UCLASS()
+class HOMG2_API AM2SceneWire : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneWire();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsWireAvailable() const { return bWireAvailable && !IsHidden(); }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    FVector GetWireExtent() const { return WireFootprintExtent; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    float GetTraversalCostMultiplier() const;
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    UBoxComponent* GetWireFootprint() const { return WireFootprint; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    UNavModifierComponent* GetWireNavModifier() const { return WireNavModifier; }
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetWireAvailable(bool bInAvailable);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetWireExtent(const FVector& InExtent);
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UBoxComponent> WireFootprint;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UNavModifierComponent> WireNavModifier;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> WirePostLeft;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> WirePostRight;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> WireBandLow;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> WireBandMiddle;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> WireBandHigh;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    FVector WireFootprintExtent = FVector(25.f, 400.f, 100.f);
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    bool bWireAvailable = true;
+
+private:
+    void RefreshVisualTransforms();
 };
 
 UCLASS()

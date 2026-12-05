@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "CollisionQueryParams.h"
+#include "Components/BoxComponent.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -13,6 +14,9 @@
 #include "M2/M2NavigationController.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
+#include "M2/M2WireNavArea.h"
+#include "NavModifierComponent.h"
+#include "NavMesh/RecastNavMesh.h"
 #include "NavigationData.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
@@ -336,9 +340,9 @@ public:
                 const float Lane = Unit.Team == EUnitTeam::Vanguard ? SouthLane : NorthLane;
                 const float StartX = Unit.Team == EUnitTeam::Vanguard ? -2750.f : 2750.f;
                 const int32 MemberIndex = TeamMemberIndex[Side]++;
-                const int32 Row = MemberIndex / 2;
+                const int32 MemberRow = MemberIndex / 2;
                 const int32 Column = MemberIndex % 2;
-                const FVector Location(StartX + (StartX < 0.f ? -1.f : 1.f) * Row * 150.f,
+                const FVector Location(StartX + (StartX < 0.f ? -1.f : 1.f) * MemberRow * 150.f,
                     Lane + (Column == 0 ? -45.f : 45.f), 100.f);
                 Test.TestTrue(TEXT("Reposition M2 unit for gate test"), UnitModel->SetUnitLocation(MemberId, Location));
             }
@@ -926,6 +930,383 @@ private:
     FAutomationTestBase& Test;
 };
 
+namespace
+{
+bool QueryWireTestPath(UWorld* World, const FVector& Start, const FVector& End,
+    double& OutCost, double& OutLength, uint32& OutFingerprint)
+{
+    OutCost = -1.0;
+    OutLength = -1.0;
+    OutFingerprint = 0;
+    UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(World, Start, End);
+    if (!Path || !Path->IsValid() || Path->IsPartial())
+    {
+        return false;
+    }
+    OutCost = Path->GetPathCost();
+    OutLength = Path->GetPathLength();
+    OutFingerprint = UM2NavigationController::ComputePathFingerprint(Path->PathPoints);
+    return true;
+}
+
+bool WireHasPawnOverlap(UWorld* World, const AM2SceneWire* Wire)
+{
+    if (!World || !IsValid(Wire) || !Wire->GetWireFootprint())
+    {
+        return false;
+    }
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(M2WirePawnOverlap), false);
+    return World->OverlapAnyTestByChannel(Wire->GetActorLocation(), FQuat::Identity, ECC_Pawn,
+        FCollisionShape::MakeSphere(8.f), Params);
+}
+}
+
+class FM2WireCostPIEScenarioCommand final : public IAutomationLatentCommand
+{
+public:
+    explicit FM2WireCostPIEScenarioCommand(FAutomationTestBase& InTest)
+        : Test(InTest)
+        , StartTime(FPlatformTime::Seconds())
+    {
+    }
+
+    virtual bool Update() override
+    {
+        if (FPlatformTime::Seconds() - StartTime > 120.0)
+        {
+            Test.AddError(TEXT("M2 wire cost PIE scenario timed out"));
+            return true;
+        }
+
+        UWorld* World = FindPIEWorld();
+        if (!World)
+        {
+            return false;
+        }
+
+        if (Stage == 0)
+        {
+            GameMode = World->GetAuthGameMode<AFieldGameMode>();
+            UnitModel = World->GetSubsystem<UUnitModel>();
+            Simulation = World->GetSubsystem<UM2FixedStepSimulation>();
+            NavigationController = World->GetSubsystem<UM2NavigationController>();
+            NavigationSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+            for (TActorIterator<AM2SceneService> It(World); It; ++It)
+            {
+                SceneService = *It;
+                break;
+            }
+
+            if (!SceneService || !GameMode || !UnitModel || !Simulation || !NavigationController || !NavigationSystem)
+            {
+                if (FPlatformTime::Seconds() - StartTime > 35.0)
+                {
+                    TArray<FString> Missing;
+                    if (!SceneService) Missing.Add(TEXT("AM2SceneService"));
+                    if (!GameMode) Missing.Add(TEXT("AFieldGameMode"));
+                    if (!UnitModel) Missing.Add(TEXT("UUnitModel"));
+                    if (!Simulation) Missing.Add(TEXT("UM2FixedStepSimulation"));
+                    if (!NavigationController) Missing.Add(TEXT("UM2NavigationController"));
+                    if (!NavigationSystem) Missing.Add(TEXT("UNavigationSystemV1"));
+                    Test.AddError(FString::Printf(TEXT("M2 wire PIE missing required objects: %s"),
+                        *FString::Join(Missing, TEXT(", "))));
+                    return true;
+                }
+                return false;
+            }
+
+            if (!GameMode->IsSingleRoundMode() && !GameMode->InitializeM2ForcesForTest())
+            {
+                Test.AddError(TEXT("Wire PIE failed to initialize M2 single-round forces"));
+                return true;
+            }
+            Session = GameMode->GetMatchSession();
+            if (!Session)
+            {
+                return false;
+            }
+            if (!Test.TestTrue(TEXT("Wire PIE starts in Deployment"),
+                Session->GetSnapshot().Phase == EFieldMatchPhase::Deployment))
+            {
+                return true;
+            }
+
+            CreateTwoGateFixture(World);
+            SceneService->RefreshScene();
+            NavigationSystem->Build();
+            BuildStart = FPlatformTime::Seconds();
+            Stage = 1;
+            return false;
+        }
+
+        if (UNavigationSystemV1::IsNavigationBeingBuilt(World) || FPlatformTime::Seconds() - BuildStart < 1.0)
+        {
+            return false;
+        }
+
+        const FVector Start(-2750.f, SouthLane, 100.f);
+        const FVector End(2600.f, SouthLane, 100.f);
+        const FVector WireLocation(0.f, SouthLane, 0.f);
+
+        if (Stage == 1)
+        {
+            Test.TestFalse(TEXT("Simulation is not running before baseline path query"), Simulation->IsRunning());
+            if (!Test.TestTrue(TEXT("Baseline path query succeeds"), QueryWireTestPath(
+                World, Start, End, BaselineCost, BaselineLength, BaselineFingerprint)))
+            {
+                return true;
+            }
+            Test.AddInfo(FString::Printf(TEXT("M2 wire baseline: cost=%.3f length=%.3f fingerprint=%08X"),
+                BaselineCost, BaselineLength, BaselineFingerprint));
+
+            if (!Test.TestTrue(TEXT("Begin Wire skill selection"),
+                Session->BeginSkillSelection(EFieldSkillType::Wire).Succeeded()) ||
+                !Test.TestTrue(TEXT("Commit Wire skill selection"),
+                    Session->CommitSkillSelection(WireLocation).Succeeded()))
+            {
+                return true;
+            }
+
+            if (!Test.TestEqual(TEXT("One committed Wire preview creates exactly one wire actor"),
+                SceneService->GetWires().Num(), 1))
+            {
+                return true;
+            }
+            WireActor = SceneService->GetWires()[0];
+            if (!Test.TestNotNull(TEXT("Wire actor materialized synchronously from session commit"), WireActor))
+            {
+                return true;
+            }
+
+            WireId = WireActor->GetStableId();
+            Test.TestTrue(TEXT("Wire actor has a stable GUID"), WireId.IsValid());
+            const FM2SceneCompositionSnapshot Snapshot = SceneService->GetCompositionSnapshot();
+            Test.TestEqual(TEXT("Wire composition has one stable snapshot"), Snapshot.Wires.Num(), 1);
+            Test.TestTrue(TEXT("Wire snapshot matches materialized stable id"),
+                Snapshot.Wires.Num() == 1 && Snapshot.Wires[0].Id == WireId);
+            const UM2NavArea_WireCost* WireArea = GetDefault<UM2NavArea_WireCost>();
+            Test.TestTrue(TEXT("Snapshot cost comes from the active NavArea CDO"),
+                Snapshot.Wires.Num() == 1 && WireArea &&
+                FMath::IsNearlyEqual(Snapshot.Wires[0].TraversalCostMultiplier, WireArea->DefaultCost));
+            Test.TestTrue(TEXT("Wire visual is active"), !WireActor->IsHidden());
+            Test.TestTrue(TEXT("Wire ECC_Pawn footprint overlaps while active"), WireHasPawnOverlap(World, WireActor));
+            Test.TestTrue(TEXT("Wire footprint remains query-only and traversable"),
+                WireActor->GetWireFootprint()->GetCollisionEnabled() == ECollisionEnabled::QueryOnly);
+            Test.TestTrue(TEXT("Wire nav modifier is relevant while active"),
+                WireActor->GetWireNavModifier()->IsNavigationRelevant());
+            Test.TestTrue(TEXT("Wire nav modifier uses the wire-cost area"),
+                WireActor->GetWireNavModifier()->AreaClass == UM2NavArea_WireCost::StaticClass());
+
+            SceneService->RefreshScene();
+            Test.TestEqual(TEXT("Scene refresh is idempotent for committed wire"), SceneService->GetWires().Num(), 1);
+
+            NavigationSystem->Build();
+            BuildStart = FPlatformTime::Seconds();
+            Stage = 2;
+            return false;
+        }
+
+        if (Stage == 2)
+        {
+            if (!Test.TestTrue(TEXT("Active-wire path query succeeds"),
+                QueryWireTestPath(World, Start, End, ActiveCost, ActiveLength, ActiveFingerprint)))
+            {
+                return true;
+            }
+            const bool bCostChanged = ActiveCost > BaselineCost + 0.5;
+            const bool bPathChanged = ActiveLength > BaselineLength + 0.5 || ActiveFingerprint != BaselineFingerprint;
+            Test.TestTrue(TEXT("Wire placement changes path cost or route"), bCostChanged || bPathChanged);
+            Test.AddInfo(FString::Printf(
+                TEXT("M2 wire active: cost=%.3f length=%.3f fingerprint=%08X costChanged=%d pathChanged=%d"),
+                ActiveCost, ActiveLength, ActiveFingerprint, bCostChanged ? 1 : 0, bPathChanged ? 1 : 0));
+
+            if (ANavigationData* NavigationData = NavigationSystem->GetDefaultNavDataInstance(
+                FNavigationSystem::DontCreate))
+            {
+                const int32 WireAreaId = NavigationData->GetAreaID(UM2NavArea_WireCost::StaticClass());
+                Test.TestTrue(TEXT("Wire NavArea is registered in navigation data"), WireAreaId != INDEX_NONE);
+                Test.AddInfo(FString::Printf(TEXT("M2 wire nav area id=%d runtime=%d"),
+                    WireAreaId, static_cast<int32>(NavigationData->GetRuntimeGenerationMode())));
+                if (ARecastNavMesh* Recast = Cast<ARecastNavMesh>(NavigationData))
+                {
+                    const NavNodeRef Poly = Recast->FindNearestPoly(
+                        WireActor->GetActorLocation(), FVector(40.f, 40.f, 220.f));
+                    const uint32 PolyAreaId = Recast->GetPolyAreaID(Poly);
+                    Test.AddInfo(FString::Printf(TEXT("M2 wire nearest poly=%llu areaId=%u expectedAreaId=%d"),
+                        static_cast<unsigned long long>(Poly), PolyAreaId, WireAreaId));
+                    Test.TestTrue(TEXT("Nearest NavMesh poly uses the wire cost area"),
+                        WireAreaId != INDEX_NONE && static_cast<int32>(PolyAreaId) == WireAreaId);
+                }
+            }
+
+            const FVector WireNavLocation = WireActor->GetActorLocation();
+            const int32 MemberIndex = GameMode->GetM2MemberIds().IsEmpty() ? INDEX_NONE : 0;
+            if (!Test.TestTrue(TEXT("Wire PIE has a simulation member for fixed-step slowdown test"),
+                GameMode->GetM2MemberIds().IsValidIndex(MemberIndex)))
+            {
+                return true;
+            }
+
+            const FGuid MemberId = GameMode->GetM2MemberIds()[MemberIndex];
+            FUnitSimulationSnapshot OriginalUnit;
+            if (!Test.TestTrue(TEXT("Read original Mass unit before fixed-step wire slowdown test"),
+                UnitModel->ReadSimulationUnit(MemberId, OriginalUnit)))
+            {
+                return true;
+            }
+
+            NavigationController->SetTestTeamGoalOverride(
+                OriginalUnit.Team, WireNavLocation + FVector(500.f, 0.f, 0.f));
+            if (!Test.TestTrue(TEXT("Move owned Mass unit into the wire footprint"),
+                UnitModel->SetUnitLocation(MemberId, WireNavLocation)))
+            {
+                NavigationController->ClearTestTeamGoalOverrides();
+                return true;
+            }
+
+            FUnitSimulationSnapshot BeforeStep;
+            if (!Test.TestTrue(TEXT("Sample Mass unit immediately before authoritative fixed step"),
+                UnitModel->ReadSimulationUnit(MemberId, BeforeStep)))
+            {
+                NavigationController->ClearTestTeamGoalOverrides();
+                return true;
+            }
+
+            Test.TestTrue(TEXT("Simulation has the configured M2 navigation controller"),
+                Simulation->GetNavigationController() == NavigationController);
+            Test.TestFalse(TEXT("Simulation is stopped before the authoritative wire step"), Simulation->IsRunning());
+            TArray<FGuid> SingleMember{MemberId};
+            if (!Test.TestTrue(TEXT("Start authoritative fixed-step simulation with one owned member"),
+                Simulation->StartSimulation(SingleMember, 0x484F4D47u)))
+            {
+                UnitModel->SetUnitLocation(MemberId, OriginalUnit.Location);
+                NavigationController->ClearTestTeamGoalOverrides();
+                return true;
+            }
+
+            const int32 StepBefore = Simulation->GetStepIndex();
+            Simulation->AdvanceRenderTime(Simulation->GetConfiguration().FixedStepSeconds);
+            FUnitSimulationSnapshot AfterStep;
+            const bool bReadAfterStep = UnitModel->ReadSimulationUnit(MemberId, AfterStep);
+            const FM2FixedStepRunSummary& FixedStepSummary = Simulation->GetSummary();
+            Test.TestEqual(TEXT("One render fixed-step duration executes exactly one authoritative step"),
+                Simulation->GetStepIndex(), StepBefore + 1);
+            Test.TestTrue(TEXT("Fixed-step completed with one applied intent"),
+                FixedStepSummary.TotalSteps == 1);
+            Test.TestTrue(TEXT("Fixed-step navigation records wire slowdown decisions"),
+                NavigationController->GetRunSummary().WireSlowdownDecisionCount > 0);
+            const float BaseStep = NavigationController->GetConfiguration().MaxSpeedUUPerSecond *
+                Simulation->GetConfiguration().FixedStepSeconds;
+            const float ActualStep = bReadAfterStep
+                ? FVector::Dist2D(BeforeStep.Location, AfterStep.Location) : 0.f;
+            Test.TestTrue(TEXT("Mass unit returned after authoritative fixed step"), bReadAfterStep);
+            Test.TestTrue(TEXT("Authoritative Mass movement inside wire uses the wire speed multiplier"),
+                ActualStep > 0.f && ActualStep <= BaseStep *
+                    NavigationController->GetConfiguration().WireSpeedMultiplier + 1.0f);
+            Test.AddInfo(FString::Printf(
+                TEXT("M2 wire authoritative fixed-step: base=%.3f actual=%.3f multiplier=%.3f step=%d slowdownCount=%d"),
+                BaseStep, ActualStep, NavigationController->GetConfiguration().WireSpeedMultiplier,
+                Simulation->GetStepIndex(),
+                NavigationController->GetRunSummary().WireSlowdownDecisionCount));
+
+            Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+            Test.TestFalse(TEXT("No fixed-step simulation remains running after wire slowdown test"), Simulation->IsRunning());
+            Test.TestTrue(TEXT("Restore Mass unit location after wire slowdown test"),
+                UnitModel->SetUnitLocation(MemberId, OriginalUnit.Location));
+            FUnitSimulationSnapshot RestoredUnit;
+            Test.TestTrue(TEXT("Read restored Mass unit after wire slowdown test"),
+                UnitModel->ReadSimulationUnit(MemberId, RestoredUnit));
+            Test.TestTrue(TEXT("Restored Mass unit location matches original"),
+                FVector::DistSquared(RestoredUnit.Location, OriginalUnit.Location) <= 0.01f);
+            NavigationController->ClearTestTeamGoalOverrides();
+            NavigationController->ResetRun();
+
+            if (!Test.TestTrue(TEXT("Disable wire through SceneService"), SceneService->SetWireAvailable(WireId, false)))
+            {
+                return true;
+            }
+            Test.TestTrue(TEXT("Disabled wire is hidden"), WireActor->IsHidden());
+            Test.TestTrue(TEXT("Disabled wire has no Pawn overlap"), !WireHasPawnOverlap(World, WireActor));
+            Test.TestTrue(TEXT("Disabled wire removes nav relevance"),
+                !WireActor->GetWireNavModifier()->IsNavigationRelevant());
+            const FM2SceneCompositionSnapshot DisabledComposition = SceneService->GetCompositionSnapshot();
+            const FM2WireSnapshot* DisabledSnapshot = DisabledComposition.Wires.FindByPredicate(
+                [this](const FM2WireSnapshot& Candidate) { return Candidate.Id == WireId; });
+            Test.TestTrue(TEXT("Disabled wire remains in stable snapshot as unavailable"),
+                !!DisabledSnapshot && !DisabledSnapshot->bAvailable);
+
+            NavigationSystem->Build();
+            BuildStart = FPlatformTime::Seconds();
+            Stage = 3;
+            return false;
+        }
+
+        if (Stage == 3)
+        {
+            Test.TestFalse(TEXT("No simulation remains running before removed-wire path query"), Simulation->IsRunning());
+            if (!Test.TestTrue(TEXT("Removed-wire path query succeeds"),
+                QueryWireTestPath(World, Start, End, RemovedCost, RemovedLength, RemovedFingerprint)))
+            {
+                return true;
+            }
+            const double Tolerance = FMath::Max(1.0, BaselineCost * 0.001);
+            Test.TestTrue(TEXT("Removing wire restores baseline path cost"),
+                FMath::Abs(RemovedCost - BaselineCost) <= Tolerance);
+            Test.TestTrue(TEXT("Removing wire restores baseline path length"),
+                FMath::Abs(RemovedLength - BaselineLength) <= Tolerance);
+            Test.TestTrue(TEXT("Removing wire restores baseline path fingerprint"),
+                RemovedFingerprint == BaselineFingerprint);
+            Test.AddInfo(FString::Printf(
+                TEXT("M2 wire removed: cost=%.3f length=%.3f fingerprint=%08X tolerance=%.3f"),
+                RemovedCost, RemovedLength, RemovedFingerprint, Tolerance));
+
+            Test.TestTrue(TEXT("Destroy unavailable wire actor"), SceneService->RemoveWire(WireId, true));
+            Test.TestEqual(TEXT("Destroyed wire leaves no scene actor"), SceneService->GetWires().Num(), 0);
+
+            if (!Test.TestTrue(TEXT("Begin second Wire skill selection"),
+                Session->BeginSkillSelection(EFieldSkillType::Wire).Succeeded()) ||
+                !Test.TestTrue(TEXT("Commit second Wire skill selection"),
+                    Session->CommitSkillSelection(WireLocation + FVector(0.f, 200.f, 0.f)).Succeeded()))
+            {
+                return true;
+            }
+            Test.TestEqual(TEXT("Second committed preview materializes one wire"), SceneService->GetWires().Num(), 1);
+
+            Test.TestTrue(TEXT("Test phase transitions to Spectating"), Session->SetTestMatchPhase(EFieldMatchPhase::Spectating));
+            Test.TestTrue(TEXT("Test phase transitions to Settlement"), Session->SetTestMatchPhase(EFieldMatchPhase::Settlement));
+            Test.TestTrue(TEXT("Test phase restarts Deployment"), Session->SetTestMatchPhase(EFieldMatchPhase::Deployment));
+            Test.TestEqual(TEXT("Deployment restart clears materialized wire actors"), SceneService->GetWires().Num(), 0);
+            return true;
+        }
+
+        return true;
+    }
+
+private:
+    FAutomationTestBase& Test;
+    double StartTime = 0.0;
+    double BuildStart = 0.0;
+    int32 Stage = 0;
+    UUnitModel* UnitModel = nullptr;
+    UM2FixedStepSimulation* Simulation = nullptr;
+    UM2NavigationController* NavigationController = nullptr;
+    UNavigationSystemV1* NavigationSystem = nullptr;
+    AM2SceneService* SceneService = nullptr;
+    AFieldGameMode* GameMode = nullptr;
+    UFieldMatchSession* Session = nullptr;
+    AM2SceneWire* WireActor = nullptr;
+    FGuid WireId;
+    double BaselineCost = 0.0;
+    double BaselineLength = 0.0;
+    uint32 BaselineFingerprint = 0;
+    double ActiveCost = 0.0;
+    double ActiveLength = 0.0;
+    uint32 ActiveFingerprint = 0;
+    double RemovedCost = 0.0;
+    double RemovedLength = 0.0;
+    uint32 RemovedFingerprint = 0;
+};
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2NavigationMapTest, "HOMG2.M2.NavigationMapPIE",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -941,6 +1322,24 @@ bool FM2NavigationMapTest::RunTest(const FString&)
     ADD_LATENT_AUTOMATION_COMMAND(FM2StartPIELatentCommand(*this, TEXT("/Game/Maps/M2/L_M2_Field")));
     ADD_LATENT_AUTOMATION_COMMAND(FM2NavigationPIESetupCommand(*this));
     ADD_LATENT_AUTOMATION_COMMAND(FM2NavigationScenarioCommand(*this));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2WireCostMapTest, "HOMG2.M2.WireCostMapPIE",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2WireCostMapTest::RunTest(const FString&)
+{
+    if (!GEditor || GEditor->PlayWorld)
+    {
+        AddError(TEXT("Start M2 wire cost PIE test outside PIE"));
+        return false;
+    }
+
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(TEXT("/Game/Maps/M2/L_M2_Field")));
+    ADD_LATENT_AUTOMATION_COMMAND(FM2StartPIELatentCommand(*this, TEXT("/Game/Maps/M2/L_M2_Field")));
+    ADD_LATENT_AUTOMATION_COMMAND(FM2WireCostPIEScenarioCommand(*this));
     ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
     return true;
 }

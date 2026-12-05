@@ -1,11 +1,13 @@
 #include "FieldHud.h"
 
 #include "Engine/GameViewportClient.h"
+#include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2SceneActors.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SButton.h"
@@ -81,12 +83,31 @@ FText TacticLabel(const EFieldBattalionTactic Tactic)
 		? LOCTEXT("AggressiveTactic", "Aggressive") : LOCTEXT("ConservativeTactic", "Conservative");
 }
 
-FText SkillPreviewLabel(const EFieldSkillType Type)
+bool HasMaterializedWireAt(UWorld* World, const FVector& PreviewLocation)
+{
+	if (!World)
+	{
+		return false;
+	}
+	for (TActorIterator<AM2SceneWire> It(World); It; ++It)
+	{
+		if (IsValid(*It) && It->IsWireAvailable() &&
+			FVector::DistSquared2D(It->GetActorLocation(), PreviewLocation) <= 1.f)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire)
 {
 	switch (Type)
 	{
 	case EFieldSkillType::Trench: return LOCTEXT("PreviewTrench", "TEST PREVIEW: TRENCH");
-	case EFieldSkillType::Wire: return LOCTEXT("PreviewWire", "TEST PREVIEW: WIRE");
+	case EFieldSkillType::Wire: return bMaterializedWire
+		? LOCTEXT("MaterializedWire", "WIRE OBSTACLE: ACTIVE SLOW ZONE")
+		: LOCTEXT("WirePlacementPreview", "WIRE PLACEMENT PREVIEW: SLOW ZONE");
 	case EFieldSkillType::AntiPersonnelMine: return LOCTEXT("PreviewAntiPersonnelMine", "TEST PREVIEW: AP MINE");
 	case EFieldSkillType::AntiTankMine: return LOCTEXT("PreviewAntiTankMine", "TEST PREVIEW: AT MINE");
 	case EFieldSkillType::AirSupport: return LOCTEXT("PreviewAirSupport", "TEST PREVIEW: AIR SUPPORT");
@@ -842,7 +863,10 @@ void AFieldHud::DrawHUD()
 			DrawLine(Left, Bottom, Left, Top, PreviewColor, 2.0f);
 			DrawLine(Screen.X - 7.0f, Screen.Y, Screen.X + 7.0f, Screen.Y, PreviewColor, 1.0f);
 			DrawLine(Screen.X, Screen.Y - 7.0f, Screen.X, Screen.Y + 7.0f, PreviewColor, 1.0f);
-			DrawText(SkillPreviewLabel(Preview.Type).ToString(), PreviewColor, Left, Bottom + 5.0f, nullptr, 0.85f);
+			const bool bMaterializedWire = Preview.Type == EFieldSkillType::Wire &&
+				HasMaterializedWireAt(GetWorld(), Preview.Location);
+			DrawText(SkillPreviewLabel(Preview.Type, bMaterializedWire).ToString(), PreviewColor,
+				Left, Bottom + 5.0f, nullptr, 0.85f);
 		}
 	}
 }

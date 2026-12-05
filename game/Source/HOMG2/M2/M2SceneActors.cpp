@@ -1,9 +1,12 @@
 #include "M2/M2SceneActors.h"
 
+#include "Components/BoxComponent.h"
 #include "Components/SplineComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
+#include "M2/M2WireNavArea.h"
+#include "NavModifierComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
@@ -31,6 +34,27 @@ UStaticMesh* FindBasicShapeMesh(const TCHAR* Path)
 UMaterialInterface* FindBasicShapeMaterial()
 {
     return LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+}
+
+void ConfigureWireVisual(UStaticMeshComponent* Mesh, USceneComponent* Parent, const TCHAR* MeshPath)
+{
+    if (!Mesh)
+    {
+        return;
+    }
+    Mesh->SetupAttachment(Parent);
+    Mesh->SetMobility(EComponentMobility::Static);
+    Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Mesh->SetCanEverAffectNavigation(false);
+    Mesh->SetCastShadow(true);
+    if (UStaticMesh* Shape = FindBasicShapeMesh(MeshPath))
+    {
+        Mesh->SetStaticMesh(Shape);
+    }
+    if (UMaterialInterface* Material = FindBasicShapeMaterial())
+    {
+        Mesh->SetMaterial(0, Material);
+    }
 }
 }
 
@@ -161,6 +185,134 @@ void AM2SceneCover::SetCoverAvailable(const bool bInAvailable)
     CoverMesh->SetCollisionEnabled(bCoverAvailable ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
     CoverMesh->SetCanEverAffectNavigation(bCoverAvailable);
     CoverMesh->MarkRenderStateDirty();
+}
+
+AM2SceneWire::AM2SceneWire()
+{
+    PrimaryActorTick.bCanEverTick = false;
+
+    WireFootprint = CreateDefaultSubobject<UBoxComponent>(TEXT("WireFootprint"));
+    SetRootComponent(WireFootprint);
+    WireFootprint->SetMobility(EComponentMobility::Static);
+    WireFootprint->SetBoxExtent(WireFootprintExtent, false);
+    WireFootprint->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    WireFootprint->SetCollisionObjectType(ECC_WorldDynamic);
+    WireFootprint->SetCollisionResponseToAllChannels(ECR_Ignore);
+    WireFootprint->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+    WireFootprint->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+    WireFootprint->SetGenerateOverlapEvents(true);
+    // The box is the query footprint only. NavModifier supplies the cost area
+    // through its failsafe bounds, so collision never becomes a hidden wall.
+    WireFootprint->SetCanEverAffectNavigation(false);
+
+    WireNavModifier = CreateDefaultSubobject<UNavModifierComponent>(TEXT("WireNavModifier"));
+    WireNavModifier->FailsafeExtent = WireFootprintExtent;
+    WireNavModifier->bIncludeAgentHeight = true;
+    WireNavModifier->AreaClass = UM2NavArea_WireCost::StaticClass();
+    WireNavModifier->SetNavigationRelevancy(true);
+
+    WirePostLeft = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WirePostLeft"));
+    WirePostRight = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WirePostRight"));
+    WireBandLow = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WireBandLow"));
+    WireBandMiddle = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WireBandMiddle"));
+    WireBandHigh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WireBandHigh"));
+
+    ConfigureWireVisual(WirePostLeft.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    ConfigureWireVisual(WirePostRight.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    ConfigureWireVisual(WireBandLow.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
+    ConfigureWireVisual(WireBandMiddle.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
+    ConfigureWireVisual(WireBandHigh.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
+
+    RefreshVisualTransforms();
+    SetWireAvailable(true);
+}
+
+float AM2SceneWire::GetTraversalCostMultiplier() const
+{
+    const UM2NavArea_WireCost* WireArea = GetDefault<UM2NavArea_WireCost>();
+    return WireArea ? WireArea->DefaultCost : 1.f;
+}
+
+void AM2SceneWire::SetWireExtent(const FVector& InExtent)
+{
+    WireFootprintExtent.X = FMath::Max(1.f, FMath::Abs(InExtent.X));
+    WireFootprintExtent.Y = FMath::Max(1.f, FMath::Abs(InExtent.Y));
+    WireFootprintExtent.Z = FMath::Max(1.f, FMath::Abs(InExtent.Z));
+
+    if (WireFootprint)
+    {
+        WireFootprint->SetBoxExtent(WireFootprintExtent, false);
+    }
+    if (WireNavModifier)
+    {
+        WireNavModifier->FailsafeExtent = WireFootprintExtent;
+        WireNavModifier->RefreshNavigationModifiers();
+    }
+    RefreshVisualTransforms();
+}
+
+void AM2SceneWire::SetWireAvailable(const bool bInAvailable)
+{
+    bWireAvailable = bInAvailable;
+    SetActorHiddenInGame(!bWireAvailable);
+    SetActorEnableCollision(bWireAvailable);
+
+    if (WireFootprint)
+    {
+        WireFootprint->SetCollisionEnabled(bWireAvailable ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+        WireFootprint->SetGenerateOverlapEvents(bWireAvailable);
+        WireFootprint->MarkRenderStateDirty();
+    }
+
+    if (WireNavModifier)
+    {
+        // Never overwrite a neighbouring wire area with UNavArea_Default. Removing
+        // nav relevancy drops this actor's modifier entirely so the underlying
+        // NavMesh area (including another wire) is restored untouched.
+        WireNavModifier->SetAreaClass(UM2NavArea_WireCost::StaticClass());
+        // Toggle through the opposite state after registration so the nav octree
+        // always receives a dirty/rebuild notification for dynamic enable/remove.
+        WireNavModifier->SetNavigationRelevancy(!bWireAvailable);
+        WireNavModifier->SetNavigationRelevancy(bWireAvailable);
+    }
+}
+
+void AM2SceneWire::RefreshVisualTransforms()
+{
+    const float HalfLength = FMath::Max(1.f, WireFootprintExtent.Y * 0.95f);
+    const float PostScaleXY = FMath::Clamp(WireFootprintExtent.X / 100.f, 0.08f, 0.30f);
+    const float PostScaleZ = FMath::Max(0.10f, WireFootprintExtent.Z * 2.f / 100.f);
+    const float BandScaleX = FMath::Max(0.03f, WireFootprintExtent.X * 0.2f / 100.f);
+    const float BandScaleY = HalfLength * 2.f / 100.f;
+    const float BandScaleZ = BandScaleX;
+    const float PostOffsetY = HalfLength;
+    const float BandOffsetZ = WireFootprintExtent.Z * 0.55f;
+
+    if (WirePostLeft)
+    {
+        WirePostLeft->SetRelativeLocation(FVector(0.f, -PostOffsetY, 0.f));
+        WirePostLeft->SetRelativeScale3D(FVector(PostScaleXY, PostScaleXY, PostScaleZ));
+    }
+    if (WirePostRight)
+    {
+        WirePostRight->SetRelativeLocation(FVector(0.f, PostOffsetY, 0.f));
+        WirePostRight->SetRelativeScale3D(FVector(PostScaleXY, PostScaleXY, PostScaleZ));
+    }
+    if (WireBandLow)
+    {
+        WireBandLow->SetRelativeLocation(FVector(0.f, 0.f, -BandOffsetZ));
+        WireBandLow->SetRelativeScale3D(FVector(BandScaleX, BandScaleY, BandScaleZ));
+    }
+    if (WireBandMiddle)
+    {
+        WireBandMiddle->SetRelativeLocation(FVector(0.f, 0.f, 0.f));
+        WireBandMiddle->SetRelativeScale3D(FVector(BandScaleX, BandScaleY, BandScaleZ));
+    }
+    if (WireBandHigh)
+    {
+        WireBandHigh->SetRelativeLocation(FVector(0.f, 0.f, BandOffsetZ));
+        WireBandHigh->SetRelativeScale3D(FVector(BandScaleX, BandScaleY, BandScaleZ));
+    }
 }
 
 AM2SceneRoute::AM2SceneRoute()
