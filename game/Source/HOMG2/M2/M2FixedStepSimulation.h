@@ -6,6 +6,7 @@
 #include "M2FixedStepSimulation.generated.h"
 
 class UUnitModel;
+class UM2NavigationController;
 
 UENUM()
 enum class EM2DecisionKind : uint8
@@ -109,6 +110,10 @@ struct FM2InterpolatedUnitState
 
 using FM2ParticipantDecisionPolicy =
     TFunction<void(const FM2ParticipantDecisionInput&, FM2UnitDecisionIntent&)>;
+#if WITH_DEV_AUTOMATION_TESTS
+using FM2FixedStepTestObserver =
+    TFunction<void(int32, TConstArrayView<FUnitSimulationSnapshot>)>;
+#endif
 
 UCLASS()
 class HOMG2_API UM2FixedStepSimulation : public UTickableWorldSubsystem
@@ -162,6 +167,14 @@ public:
     // It cannot commit Mass state; commit is performed centrally in stable GUID order.
     void SetParticipantDecisionPolicy(FM2ParticipantDecisionPolicy&& InPolicy);
     void ClearParticipantDecisionPolicy();
+    void SetNavigationController(UM2NavigationController* InController);
+#if WITH_DEV_AUTOMATION_TESTS
+    void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
+    void SetTestFixedStepObserver(FM2FixedStepTestObserver&& InObserver) { TestFixedStepObserver = MoveTemp(InObserver); }
+    void ClearTestFixedStepObserver() { TestFixedStepObserver = nullptr; }
+#endif
+    void ClearNavigationController();
+    UM2NavigationController* GetNavigationController() const { return NavigationController; }
 
 private:
     struct FParticipantRuntimeState
@@ -185,6 +198,8 @@ private:
     FM2FixedStepConfiguration Configuration;
     FM2FixedStepRunSummary Summary;
     FM2ParticipantDecisionPolicy ParticipantDecision;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2NavigationController> NavigationController;
     TMap<FGuid, FParticipantRuntimeState> RuntimeStates;
     TArray<FGuid> SortedParticipantIds;
     TArray<FM2FixedStepDiagnostic> DiagnosticRing;
@@ -193,4 +208,8 @@ private:
     double SimulationTime = 0.0;
     double RenderAccumulator = 0.0;
     bool bRunning = false;
+#if WITH_DEV_AUTOMATION_TESTS
+    bool bTestAutomaticTickEnabled = true;
+    FM2FixedStepTestObserver TestFixedStepObserver;
+#endif
 };
