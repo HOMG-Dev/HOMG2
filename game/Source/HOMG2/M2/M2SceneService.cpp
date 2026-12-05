@@ -1,5 +1,6 @@
 #include "M2/M2SceneService.h"
 
+#include "Components/StaticMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -9,6 +10,8 @@
 
 namespace
 {
+constexpr float CoverOccupancyRadius = 140.f;
+
 bool QueryNavigationSegment(UWorld* World, const FVector& Start, const FVector& End, FString& OutDiagnostic)
 {
     UNavigationSystemV1* NavigationSystem = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
@@ -333,6 +336,15 @@ bool AM2SceneService::QueryLineOfSight(const FVector& From, const FVector& To, F
     {
         QueryParams.AddIgnoredActor(IgnoreActor);
     }
+    // Wire footprints stay selectable by direct UI ECC_Visibility traces, but they are
+    // traversal cost zones and never block simulation line of sight.
+    for (const TObjectPtr<AM2SceneWire>& Wire : Wires)
+    {
+        if (IsValid(Wire) && Wire->IsWireAvailable())
+        {
+            QueryParams.AddIgnoredActor(Wire);
+        }
+    }
 
     FHitResult Hit;
     const bool bHit = World->LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, QueryParams);
@@ -345,7 +357,6 @@ bool AM2SceneService::QueryLineOfSight(const FVector& From, const FVector& To, F
     }
     return true;
 }
-
 TArray<FM2CoverCandidateSnapshot> AM2SceneService::QueryCurrentCoverCandidates(const FVector& ObserverLocation,
     const FVector& ThreatLocation, const float MaxDistance) const
 {
@@ -385,6 +396,191 @@ TArray<FM2CoverCandidateSnapshot> AM2SceneService::QueryCurrentCoverCandidates(c
     return Candidates;
 }
 
+bool AM2SceneService::QueryPotentialCoverCandidates(const FVector& ObserverLocation,
+    const FVector& ThreatLocation, const TArray<FVector>& OccupiedLocations, const float MaxDistance,
+    TArray<FM2CoverApproachCandidateSnapshot>& OutCandidates,
+    TArray<FM2CoverCandidateDiagnosticSnapshot>& OutDiagnostics) const
+{
+    OutCandidates.Reset();
+    OutDiagnostics.Reset();
+
+    constexpr float ApproachPadding = 70.f;
+    constexpr float EyeOffset = 60.f;
+    const FVector ProjectionExtent(260.f, 260.f, 500.f);
+    UWorld* World = GetWorld();
+    UNavigationSystemV1* NavigationSystem = World
+        ? FNavigationSystem::GetCurrent<UNavigationSystemV1>(World) : nullptr;
+
+    auto IsOccupied = [&OccupiedLocations](const FVector& Location)
+    {
+        return OccupiedLocations.ContainsByPredicate([&Location](const FVector& Occupied)
+        {
+            return FVector::DistSquared2D(Location, Occupied) <= FMath::Square(CoverOccupancyRadius);
+        });
+    };
+
+    for (const TObjectPtr<AM2SceneCover>& Cover : Covers)
+    {
+        if (!IsValid(Cover))
+        {
+            continue;
+        }
+
+        FM2CoverCandidateDiagnosticSnapshot Diagnostic;
+        Diagnostic.CoverId = Cover->GetStableId();
+        Diagnostic.CoverLocation = Cover->GetActorLocation();
+        Diagnostic.Status = EM2CoverCandidateStatus::InvalidGeometry;
+
+        if (!Cover->IsCoverAvailable())
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::Inactive;
+            Diagnostic.Reason = TEXT("cover-inactive-or-hidden");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        FVector WorldCoverCenter = Cover->GetActorLocation();
+        FVector CoverExtent(80.f, 40.f, 80.f);
+        FVector CoverScale = Cover->GetActorScale3D();
+        FQuat CoverRotation = Cover->GetActorQuat();
+        if (const UStaticMeshComponent* Mesh = Cover->GetCoverMesh())
+        {
+            FVector LocalMin;
+            FVector LocalMax;
+            Mesh->GetLocalBounds(LocalMin, LocalMax);
+            const FTransform MeshTransform = Mesh->GetComponentTransform();
+            const FVector LocalCenter = (LocalMin + LocalMax) * 0.5f;
+            CoverExtent = (LocalMax - LocalMin) * 0.5f;
+            WorldCoverCenter = MeshTransform.TransformPosition(LocalCenter);
+            CoverRotation = MeshTransform.GetRotation();
+            CoverScale = MeshTransform.GetScale3D();
+        }
+        Diagnostic.CoverLocation = WorldCoverCenter;
+
+        const FVector AwayDirection = (WorldCoverCenter - ThreatLocation).GetSafeNormal2D();
+        if (AwayDirection.IsNearlyZero())
+        {
+            Diagnostic.Reason = TEXT("cover-threat-centers-coincident");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        // Local bounds are unscaled. Multiply each local extent axis by the mesh
+        // component scale before projecting support along the rotated world direction.
+        const FVector ScaledCoverExtent = CoverExtent * CoverScale.GetAbs();
+        const FVector LocalAway = CoverRotation.Inverse().RotateVector(AwayDirection);
+        const float ProjectedHalfExtent = FMath::Abs(LocalAway.X) * ScaledCoverExtent.X +
+            FMath::Abs(LocalAway.Y) * ScaledCoverExtent.Y +
+            FMath::Abs(LocalAway.Z) * ScaledCoverExtent.Z;
+        FVector ApproachLocation = WorldCoverCenter + AwayDirection * (ProjectedHalfExtent + ApproachPadding);
+        ApproachLocation.Z = ObserverLocation.Z;
+        Diagnostic.ApproachLocation = ApproachLocation;
+        Diagnostic.DistanceFromObserver = FVector::Dist(ObserverLocation, ApproachLocation);
+
+        if (Diagnostic.DistanceFromObserver > MaxDistance)
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::DistanceExceeded;
+            Diagnostic.Reason = FString::Printf(TEXT("unprojected-approach-distance %.1f > %.1f"),
+                Diagnostic.DistanceFromObserver, MaxDistance);
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        if (!NavigationSystem)
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::NavigationUnavailable;
+            Diagnostic.Reason = TEXT("navigation-system-unavailable");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        FNavLocation ProjectedObserver;
+        if (!NavigationSystem->ProjectPointToNavigation(ObserverLocation, ProjectedObserver, ProjectionExtent))
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::ProjectionFailed;
+            Diagnostic.Reason = TEXT("observer-outside-recast-navmesh");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        FNavLocation ProjectedApproach;
+        if (!NavigationSystem->ProjectPointToNavigation(ApproachLocation, ProjectedApproach, ProjectionExtent))
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::ProjectionFailed;
+            Diagnostic.Reason = TEXT("approach-outside-recast-navmesh");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+        Diagnostic.ApproachLocation = ProjectedApproach.Location;
+        Diagnostic.DistanceFromObserver = FVector::Dist(ObserverLocation, ProjectedApproach.Location);
+        if (Diagnostic.DistanceFromObserver > MaxDistance)
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::DistanceExceeded;
+            Diagnostic.Reason = FString::Printf(TEXT("projected-approach-distance %.1f > %.1f"),
+                Diagnostic.DistanceFromObserver, MaxDistance);
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        if (IsOccupied(ProjectedApproach.Location))
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::Occupied;
+            Diagnostic.Reason = FString::Printf(TEXT("approach-occupied radius=%.1f"), CoverOccupancyRadius);
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        FM2SceneLineOfSightResult Los;
+        if (!QueryLineOfSight(ProjectedApproach.Location + FVector(0.f, 0.f, EyeOffset),
+            ThreatLocation + FVector(0.f, 0.f, EyeOffset), Los) || !Los.bBlocked ||
+            Los.BlockingSceneId != Cover->GetStableId())
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::LosNotBlocked;
+            Diagnostic.Reason = Los.bBlocked
+                ? FString::Printf(TEXT("los-blocked-by-other:%s"), *Los.BlockingActorName)
+                : TEXT("los-not-blocked-by-cover");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(
+            World, ProjectedObserver.Location, ProjectedApproach.Location);
+        if (!Path || !Path->IsValid() || Path->IsPartial())
+        {
+            Diagnostic.Status = EM2CoverCandidateStatus::PathFailed;
+            Diagnostic.Reason = Path && Path->IsPartial() ? TEXT("recast-path-partial") : TEXT("recast-path-unavailable");
+            OutDiagnostics.Add(Diagnostic);
+            continue;
+        }
+
+        FM2CoverApproachCandidateSnapshot Candidate;
+        Candidate.CoverId = Cover->GetStableId();
+        Candidate.CoverLocation = WorldCoverCenter;
+        Candidate.ApproachLocation = ProjectedApproach.Location;
+        Candidate.DistanceFromObserver = Diagnostic.DistanceFromObserver;
+        OutCandidates.Add(Candidate);
+
+        Diagnostic.Status = EM2CoverCandidateStatus::Candidate;
+        Diagnostic.Reason = FString::Printf(TEXT("cover-blocks-threat path=%.1f"), Path->GetPathLength());
+        OutDiagnostics.Add(Diagnostic);
+    }
+
+    OutCandidates.Sort([](const FM2CoverApproachCandidateSnapshot& Left,
+        const FM2CoverApproachCandidateSnapshot& Right)
+    {
+        if (!FMath::IsNearlyEqual(Left.DistanceFromObserver, Right.DistanceFromObserver, 0.01f))
+        {
+            return Left.DistanceFromObserver < Right.DistanceFromObserver;
+        }
+        return Left.CoverId < Right.CoverId;
+    });
+    OutDiagnostics.Sort([](const FM2CoverCandidateDiagnosticSnapshot& Left,
+        const FM2CoverCandidateDiagnosticSnapshot& Right)
+    {
+        return Left.CoverId < Right.CoverId;
+    });
+    return NavigationSystem != nullptr;
+}
 bool AM2SceneService::SetCoverAvailable(const FGuid& CoverId, const bool bAvailable)
 {
     AM2SceneCover* Cover = FindCoverById(CoverId);

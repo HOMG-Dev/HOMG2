@@ -17,6 +17,7 @@
 #include "M1/FieldBattalionMarker.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2LocalPerception.h"
 #include "M2/M2SceneService.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
@@ -585,6 +586,19 @@ void AFieldPlayerController::ToggleM2SceneDebug()
 		SceneService->IsDebugDrawingEnabled() ? TEXT("on") : TEXT("off"));
 }
 
+void AFieldPlayerController::ToggleM2ObservationDebug()
+{
+	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+	UM2LocalPerceptionSubsystem* Perception = GameMode ? GameMode->GetM2LocalPerceptionSubsystem() : nullptr;
+	if (!Perception)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ToggleM2ObservationDebug requires an M2 perception world"));
+		return;
+	}
+	Perception->ToggleDebugDrawing();
+	UE_LOG(LogTemp, Display, TEXT("M2 local observation debug: %s"),
+		Perception->IsDebugDrawingEnabled() ? TEXT("on") : TEXT("off"));
+}
 void AFieldPlayerController::DemoWound()
 {
 	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>())

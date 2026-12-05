@@ -918,6 +918,12 @@ UM2NavigationController* AFieldGameMode::GetM2NavigationController() const
 	return World ? World->GetSubsystem<UM2NavigationController>() : nullptr;
 }
 
+UM2LocalPerceptionSubsystem* AFieldGameMode::GetM2LocalPerceptionSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2LocalPerceptionSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1037,10 +1043,21 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 		return false;
 	}
 
-	// Navigation only binds for the real M2 field. Synthetic framework worlds keep the A3 no-policy hold.
+	// Local perception and navigation only bind for the real M2 field.
 	Simulation->ClearNavigationController();
+	Simulation->SetLocalObservationSubsystem(nullptr);
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
+		if (UM2LocalPerceptionSubsystem* Perception = GetM2LocalPerceptionSubsystem();
+			Perception && Perception->Configure(SceneService))
+		{
+			Simulation->SetLocalObservationSubsystem(Perception);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 local perception failed to configure on a scene-backed world"));
+			return false;
+		}
 		SceneService->RefreshScene();
 		if (UM2NavigationController* NavigationController = GetM2NavigationController();
 			NavigationController && NavigationController->Configure(
@@ -1106,6 +1123,11 @@ void AFieldGameMode::ClearM2Forces()
 	if (UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation())
 	{
 		Simulation->ClearNavigationController();
+		Simulation->SetLocalObservationSubsystem(nullptr);
+	}
+	if (UM2LocalPerceptionSubsystem* Perception = GetM2LocalPerceptionSubsystem())
+	{
+		Perception->ResetObservations();
 	}
 	if (UM2NavigationController* NavigationController = GetM2NavigationController())
 	{
