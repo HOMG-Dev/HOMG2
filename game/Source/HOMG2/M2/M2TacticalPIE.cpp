@@ -221,6 +221,10 @@ public:
             // Keep ClockWorld valid for deployment commands. The scenario runs synchronously
             // inside one latent command, so the real-time phase timer cannot tick mid-run.
             Simulation->ClearCoordinationSubsystem();
+            // C2 tactic comparison is a single-variable fixture. D2 damage changes
+            // organization between policy runs and is covered by dedicated D2 tests.
+            Simulation->ClearCombatSimulationSubsystem();
+            Simulation->ClearUnitStateResolverSubsystem();
             Simulation->SetTestAutomaticTickEnabled(false);
             if (Simulation->IsRunning())
             {

@@ -26,6 +26,17 @@
 
 namespace
 {
+EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
+{
+	switch (Condition)
+	{
+	case EUnitCondition::Incapacitated: return EFieldUnitCondition::Incapacitated;
+	case EUnitCondition::Critical: return EFieldUnitCondition::Critical;
+	case EUnitCondition::Wounded: return EFieldUnitCondition::Wounded;
+	default: return EFieldUnitCondition::Healthy;
+	}
+}
+
 #if !UE_BUILD_SHIPPING
 	int32 M1ReturnSmokeCycle = 0;
 	uint32 M1ReturnSmokeSessionId[8] = {};
@@ -407,6 +418,11 @@ void AFieldGameMode::BeginPlay()
 	Super::BeginPlay();
 	if (MatchSession)
 	{
+		if (UUnitModel* UnitModel = GetUnitModel())
+		{
+			M2UnitChangedHandle = UnitModel->OnChanged().AddUObject(
+				this, &ThisClass::HandleM2UnitChanged);
+		}
 		MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
 		const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
 		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
@@ -944,6 +960,12 @@ UM2TeamCoordinationSubsystem* AFieldGameMode::GetM2TeamCoordinationSubsystem() c
 	return World ? World->GetSubsystem<UM2TeamCoordinationSubsystem>() : nullptr;
 }
 
+UM2UnitStateResolverSubsystem* AFieldGameMode::GetM2UnitStateResolverSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2UnitStateResolverSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -957,6 +979,9 @@ bool AFieldGameMode::InitializeM2Forces()
 		UE_LOG(LogTemp, Error, TEXT("M2 default forces require the world unit model"));
 		return false;
 	}
+	UnitModel->OnChanged().Remove(M2UnitChangedHandle);
+	M2UnitChangedHandle = UnitModel->OnChanged().AddUObject(
+		this, &ThisClass::HandleM2UnitChanged);
 
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
 	if (Snapshot.Battalions.Num() != 2 ||
@@ -1052,6 +1077,8 @@ bool AFieldGameMode::InitializeM2Forces()
 
 	UE_LOG(LogTemp, Display, TEXT("M2 default forces initialized: entities=%d unitMarkers=%d vanguard=%d opposition=%d"),
 		UnitModel->GetUnitCount(), M2UnitMarkers.Num(), Snapshot.Battalions[0].Members.Num(), Snapshot.Battalions[1].Members.Num());
+	bM2ConditionsReady = true;
+	SyncM2MemberConditions();
 	return true;
 }
 
@@ -1069,6 +1096,7 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	Simulation->ClearTacticalDecisionSubsystem();
 	Simulation->ClearCoordinationSubsystem();
 	Simulation->ClearCombatSimulationSubsystem();
+	Simulation->ClearUnitStateResolverSubsystem();
 	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
@@ -1085,6 +1113,15 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	}
 	Simulation->SetTacticalDecisionSubsystem(TacticalDecision);
 	Simulation->SetCoordinationSubsystem(Coordination);
+	UM2UnitStateResolverSubsystem* UnitStateResolver = GetM2UnitStateResolverSubsystem();
+	FString ResolverDiagnostic;
+	if (!UnitStateResolver || !UnitStateResolver->Configure(
+		M2UnitStateResolverConfiguration, &ResolverDiagnostic))
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 unit-state resolver failed to configure: %s"), *ResolverDiagnostic);
+		return false;
+	}
+	Simulation->SetUnitStateResolverSubsystem(UnitStateResolver);
 	SyncM2BattalionOrders(MatchSession ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{});
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
@@ -1159,6 +1196,7 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 
 void AFieldGameMode::ClearM2Forces()
 {
+	bM2ConditionsReady = false;
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
 		for (const FGuid& WireId : MaterializedM2WireIds)
@@ -1177,6 +1215,7 @@ void AFieldGameMode::ClearM2Forces()
 		Simulation->SetLocalObservationSubsystem(nullptr);
 		Simulation->ClearTacticalDecisionSubsystem();
 		Simulation->ClearCombatSimulationSubsystem();
+		Simulation->ClearUnitStateResolverSubsystem();
 	}
 	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
 	{
@@ -1190,6 +1229,10 @@ void AFieldGameMode::ClearM2Forces()
 	if (UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem())
 	{
 		Combat->ResetRun();
+	}
+	if (UM2UnitStateResolverSubsystem* UnitStateResolver = GetM2UnitStateResolverSubsystem())
+	{
+		UnitStateResolver->ResetRun();
 	}
 	if (UM2NavigationController* NavigationController = GetM2NavigationController())
 	{
@@ -1257,6 +1300,39 @@ bool AFieldGameMode::InitializeM2ForcesForTest()
 	return InitializeM2Forces();
 }
 #endif
+
+void AFieldGameMode::HandleM2UnitChanged(FGuid MemberId)
+{
+	if (!bM2ConditionsReady || !MatchSession || !M2MemberIds.Contains(MemberId)) return;
+	UUnitModel* UnitModel = GetUnitModel();
+	FUnitSnapshot Snapshot;
+	if (!UnitModel || !UnitModel->ReadUnit(MemberId, Snapshot)) return;
+
+	TArray<FFieldMemberConditionUpdate> Updates;
+	FFieldMemberConditionUpdate& Update = Updates.AddDefaulted_GetRef();
+	Update.MemberId = MemberId;
+	Update.Condition = ToFieldCondition(Snapshot.Condition);
+	MatchSession->ApplyAuthoritativeMemberConditions(Updates);
+}
+
+void AFieldGameMode::SyncM2MemberConditions()
+{
+	if (!bM2ConditionsReady || !MatchSession) return;
+	UUnitModel* UnitModel = GetUnitModel();
+	if (!UnitModel) return;
+
+	TArray<FFieldMemberConditionUpdate> Updates;
+	Updates.Reserve(M2MemberIds.Num());
+	for (const FGuid& MemberId : M2MemberIds)
+	{
+		FUnitSnapshot Snapshot;
+		if (!UnitModel->ReadUnit(MemberId, Snapshot)) continue;
+		FFieldMemberConditionUpdate& Update = Updates.AddDefaulted_GetRef();
+		Update.MemberId = MemberId;
+		Update.Condition = ToFieldCondition(Snapshot.Condition);
+	}
+	if (!Updates.IsEmpty()) MatchSession->ApplyAuthoritativeMemberConditions(Updates);
+}
 
 void AFieldGameMode::SyncM2BattalionOrders(const FFieldMatchSnapshot& Snapshot)
 {
@@ -1383,6 +1459,11 @@ void AFieldGameMode::HandleMatchChanged()
 
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UUnitModel* UnitModel = GetUnitModel())
+	{
+		UnitModel->OnChanged().Remove(M2UnitChangedHandle);
+	}
+	M2UnitChangedHandle.Reset();
 	ClearM2Forces();
 	if (MatchSession)
 	{

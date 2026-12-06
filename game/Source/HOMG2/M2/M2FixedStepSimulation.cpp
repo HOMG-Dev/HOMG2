@@ -6,6 +6,7 @@
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
+#include "M2/M2UnitStateResolver.h"
 #include "Stats/Stats.h"
 
 DECLARE_CYCLE_STAT(TEXT("M2 Fixed Step Tick"), STAT_M2FixedStepSimulation, STATGROUP_Tickables);
@@ -51,6 +52,8 @@ uint64 MixSnapshot64(uint64 Hash, const FUnitSimulationSnapshot& Snapshot)
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Location.Z * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.CurrentHealth * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.MaximumHealth * 1000.0)));
+    Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.CurrentOrganization * 1000.0)));
+    Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.MaximumOrganization * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(Snapshot.Equipment.Kind));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Damage * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Range * 1000.0)));
@@ -72,6 +75,8 @@ FString CommitStateText(EM2IntentCommitState State)
         return TEXT("applied");
     case EM2IntentCommitState::Rejected:
         return TEXT("rejected");
+    case EM2IntentCommitState::Skipped:
+        return TEXT("skipped");
     default:
         return TEXT("not-attempted");
     }
@@ -187,6 +192,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     if (CoordinationSubsystem)
     {
         CoordinationSubsystem->ResetRun();
+    }
+    if (UnitStateResolverSubsystem)
+    {
+        UnitStateResolverSubsystem->ResetRun();
     }
     bRunning = true;
     RefreshSummary();
@@ -313,14 +322,16 @@ FString UM2FixedStepSimulation::GetKeyEventTranscript() const
     FString Result;
     for (const FM2FixedStepDiagnostic& Diagnostic : DiagnosticRing)
     {
-        Result += FString::Printf(TEXT("S%d|T=%.4f|SEED=%08X|SAMPLE=%08X|EVENTS=%08X\n"),
+        Result += FString::Printf(TEXT("S%d|T=%.4f|SEED=%08X|SAMPLE=%08X|POST=%08X|DMG=%d|EVENTS=%08X\n"),
             Diagnostic.StepIndex, Diagnostic.StepStartTime, Diagnostic.StepSeed,
-            Diagnostic.SampledStateChecksum, Diagnostic.IntentChecksum);
+            Diagnostic.SampledStateChecksum, Diagnostic.PostDamageStateChecksum,
+            Diagnostic.ResolvedDamageEventIds.Num(), Diagnostic.IntentChecksum);
         for (const FM2UnitDecisionIntent& Intent : Diagnostic.Intents)
         {
-            Result += FString::Printf(TEXT("  %s|RS=%08X|K=%d|R=%s|T=(%.3f,%.3f,%.3f)|C=%s\n"),
+            Result += FString::Printf(TEXT("  %s|RS=%08X|K=%d|OC=%d|R=%s|T=(%.3f,%.3f,%.3f)|C=%s\n"),
                 *Intent.MemberId.ToString(EGuidFormats::Short), Intent.RandomSeed, static_cast<int32>(Intent.Kind),
-                *Intent.Reason, Intent.TargetLocation.X, Intent.TargetLocation.Y,
+                Intent.bObjectiveContestEligible ? 1 : 0, *Intent.Reason,
+                Intent.TargetLocation.X, Intent.TargetLocation.Y,
                 Intent.TargetLocation.Z, *CommitStateText(Intent.CommitState));
         }
     }
@@ -435,6 +446,28 @@ void UM2FixedStepSimulation::ClearCombatSimulationSubsystem()
     CombatSimulationSubsystem = nullptr;
 }
 
+void UM2FixedStepSimulation::SetUnitStateResolverSubsystem(UM2UnitStateResolverSubsystem* InSubsystem)
+{
+    if (UnitStateResolverSubsystem && UnitStateResolverSubsystem != InSubsystem)
+    {
+        UnitStateResolverSubsystem->ResetRun();
+    }
+    UnitStateResolverSubsystem = InSubsystem;
+    if (UnitStateResolverSubsystem)
+    {
+        UnitStateResolverSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearUnitStateResolverSubsystem()
+{
+    if (UnitStateResolverSubsystem)
+    {
+        UnitStateResolverSubsystem->ResetRun();
+    }
+    UnitStateResolverSubsystem = nullptr;
+}
+
 void UM2FixedStepSimulation::ClearTacticalDecisionSubsystem()
 {
     if (TacticalDecisionSubsystem)
@@ -480,6 +513,7 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         return;
     }
 
+    UUnitModel* UnitModel = GetUnitModel();
     TArray<FUnitSimulationSnapshot> Samples;
     if (!SampleSortedParticipants(Samples))
     {
@@ -512,11 +546,6 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
             InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(),
             TacticalDecisionSubsystem, CombatSimulationSubsystem);
     }
-    if (TacticalDecisionSubsystem && LocalObservationSubsystem)
-    {
-        TacticalDecisionSubsystem->UpdateDecisions(
-            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
-    }
     if (CombatSimulationSubsystem && LocalObservationSubsystem)
     {
         const TMap<FGuid, bool>* FireEligibility = CoordinationSubsystem &&
@@ -524,6 +553,45 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
                 ? &CoordinationSubsystem->GetFireEligibility() : nullptr;
         CombatSimulationSubsystem->ProcessFire(
             InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility);
+    }
+
+    const int64 AppliedDamageBefore = UnitStateResolverSubsystem
+        ? UnitStateResolverSubsystem->GetTotalAppliedDamageEvents() : 0;
+    if (UnitStateResolverSubsystem && CombatSimulationSubsystem)
+    {
+        FString StateDiagnostic;
+        UnitStateResolverSubsystem->ResolveDamageEvents(
+            InStepIndex, CombatSimulationSubsystem->GetDamageEvents(), &StateDiagnostic);
+    }
+    const bool bDamageApplied = UnitStateResolverSubsystem &&
+        UnitStateResolverSubsystem->GetTotalAppliedDamageEvents() > AppliedDamageBefore;
+    if (bDamageApplied)
+    {
+        TArray<FUnitSimulationSnapshot> PostDamageSamples;
+        if (!SampleSortedParticipants(PostDamageSamples))
+        {
+            UE_LOG(LogTemp, Error, TEXT("M2 fixed-step post-damage sample phase failed at step %d"), InStepIndex);
+            FreezeSimulation(EM2SimulationEndReason::ParticipantUnavailable);
+            return;
+        }
+        Samples = MoveTemp(PostDamageSamples);
+        for (int32 Index = 0; Index < SortedParticipantIds.Num(); ++Index)
+        {
+            FParticipantRuntimeState& State = RuntimeStates.FindChecked(SortedParticipantIds[Index]);
+            State.Current = Samples[Index];
+        }
+        if (CoordinationSubsystem)
+        {
+            CoordinationSubsystem->ApplyAuthoritativeAvailability(Samples);
+        }
+    }
+
+    // C2 evaluates post-damage health/organization. A unit incapacitated by this
+    // step's D1 volley is removed before any movement intent is generated.
+    if (TacticalDecisionSubsystem && LocalObservationSubsystem)
+    {
+        TacticalDecisionSubsystem->UpdateDecisions(
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
     }
 
     TArray<FM2UnitDecisionIntent> Intents;
@@ -544,6 +612,17 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         Intent.MemberId = Samples[Index].MemberId;
         Intent.RandomSeed = ParticipantSeed;
         Intent.TargetLocation = Samples[Index].Location;
+        Intent.bObjectiveContestEligible = UnitModel
+            ? UnitModel->CanParticipateInObjectiveContest(Samples[Index].MemberId) : false;
+        if (!FMath::IsFinite(Samples[Index].CurrentHealth) || Samples[Index].CurrentHealth <= 0.f)
+        {
+            Intent.Kind = EM2DecisionKind::Hold;
+            Intent.Reason = TEXT("m2_incapacitated_no_action");
+            Intent.CommitState = EM2IntentCommitState::Skipped;
+            Intent.CommitDetail = TEXT("incapacitated-before-decision");
+            Intents.Add(MoveTemp(Intent));
+            continue;
+        }
         if (NavigationController)
         {
             NavigationController->BuildDecisionIntent(Input, Intent);
@@ -559,6 +638,8 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         // Reassert scheduler-owned identity/seed metadata after the policy callback.
         Intent.MemberId = Samples[Index].MemberId;
         Intent.RandomSeed = ParticipantSeed;
+        Intent.bObjectiveContestEligible = UnitModel
+            ? UnitModel->CanParticipateInObjectiveContest(Samples[Index].MemberId) : false;
         Intents.Add(MoveTemp(Intent));
     }
 
@@ -574,8 +655,16 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     Diagnostic.StepStartTime = StepStartTime;
     Diagnostic.StepSeed = StepSeed;
     Diagnostic.SampledStateChecksum = SampleChecksum;
+    Diagnostic.PostDamageStateChecksum = bDamageApplied ? ComputeSampledStateChecksum(Samples) : SampleChecksum;
     Diagnostic.IntentChecksum = ComputeIntentChecksum(Intents);
     Diagnostic.ParticipantIds = SortedParticipantIds;
+    if (UnitStateResolverSubsystem)
+    {
+        for (const FM2UnitStateDamageEvent& Event : UnitStateResolverSubsystem->GetAppliedEvents())
+        {
+            if (Event.StepIndex == InStepIndex) Diagnostic.ResolvedDamageEventIds.Add(Event.DamageEventId);
+        }
+    }
     Diagnostic.Intents = Intents;
     AppendDiagnostic(MoveTemp(Diagnostic));
 
@@ -647,6 +736,7 @@ uint32 UM2FixedStepSimulation::ComputeIntentChecksum(
         Hash = Mix32(Hash, Intent.MemberId.D);
         Hash = Mix32(Hash, Intent.RandomSeed);
         Hash = Mix32(Hash, static_cast<uint32>(Intent.Kind));
+        Hash = Mix32(Hash, Intent.bObjectiveContestEligible ? 1u : 0u);
         Hash = Mix32(Hash, static_cast<uint32>(Intent.CommitState));
         Hash = Mix32(Hash, static_cast<uint32>(FMath::RoundToInt(Intent.TargetLocation.X * 1000.0)));
         Hash = Mix32(Hash, static_cast<uint32>(FMath::RoundToInt(Intent.TargetLocation.Y * 1000.0)));
@@ -675,11 +765,24 @@ uint64 UM2FixedStepSimulation::ComputeTerminalStateChecksum() const
 
 void UM2FixedStepSimulation::SubmitIntent(FM2UnitDecisionIntent& Intent)
 {
+    if (Intent.CommitState == EM2IntentCommitState::Skipped)
+    {
+        return;
+    }
     UUnitModel* UnitModel = GetUnitModel();
     if (!UnitModel)
     {
         Intent.CommitState = EM2IntentCommitState::Rejected;
         Intent.CommitDetail = TEXT("unit-model-missing");
+        return;
+    }
+
+    FUnitSimulationSnapshot Authoritative;
+    if (!UnitModel->ReadSimulationUnit(Intent.MemberId, Authoritative) ||
+        !FMath::IsFinite(Authoritative.CurrentHealth) || Authoritative.CurrentHealth <= 0.f)
+    {
+        Intent.CommitState = EM2IntentCommitState::Skipped;
+        Intent.CommitDetail = TEXT("incapacitated-at-commit");
         return;
     }
 
@@ -723,6 +826,7 @@ void UM2FixedStepSimulation::UpdateKeyEventHash(const FM2UnitDecisionIntent& Int
     Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum, Intent.MemberId.D);
     Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum, Intent.RandomSeed);
     Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum, static_cast<uint32>(Intent.Kind));
+    Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum, Intent.bObjectiveContestEligible ? 1u : 0u);
     Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum, static_cast<uint32>(Intent.CommitState));
     Summary.KeyEventChecksum = Mix32(Summary.KeyEventChecksum,
         static_cast<uint32>(FMath::RoundToInt(Intent.TargetLocation.X * 1000.0)));

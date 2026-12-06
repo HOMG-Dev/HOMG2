@@ -18,8 +18,11 @@ enum class EFieldUnitCondition : uint8
 {
 	Healthy,
 	Wounded,
-	Critical
+	Critical,
+	Incapacitated
 };
+
+HOMG2_API FText FieldUnitConditionDisplayName(EFieldUnitCondition Condition);
 
 UENUM(BlueprintType)
 enum class EFieldEquipmentSlot : uint8
@@ -101,6 +104,12 @@ struct FFieldMemberSnapshot
 	UPROPERTY(BlueprintReadOnly) FFieldEquipmentSnapshot PrimarySpecialization;
 	UPROPERTY(BlueprintReadOnly) bool bHasSecondarySpecialization = false;
 	UPROPERTY(BlueprintReadOnly) FFieldEquipmentSnapshot SecondarySpecialization;
+};
+
+struct HOMG2_API FFieldMemberConditionUpdate
+{
+	FGuid MemberId;
+	EFieldUnitCondition Condition = EFieldUnitCondition::Healthy;
 };
 
 USTRUCT(BlueprintType)
@@ -236,6 +245,8 @@ public:
 		EFieldEquipmentSlot Slot);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool SetTestWound();
+	// M1 boundary for Mass-owned state: condition-only, batched, and never copies numeric health/org.
+	bool ApplyAuthoritativeMemberConditions(TConstArrayView<FFieldMemberConditionUpdate> Updates);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	bool SetTestDetailsAuthorization(bool bAuthorized);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")

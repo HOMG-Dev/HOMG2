@@ -584,6 +584,10 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
     const float MaximumHealth = FMath::Max(1.f, Input.Current.MaximumHealth);
     const float HealthRatio = FMath::Clamp(Input.Current.CurrentHealth / MaximumHealth, 0.f, 1.f);
     const float HealthRisk = 1.f - HealthRatio;
+    const float MaximumOrganization = FMath::Max(1.f, Input.Current.MaximumOrganization);
+    const float OrganizationRatio = FMath::Clamp(
+        Input.Current.CurrentOrganization / MaximumOrganization, 0.f, 1.f);
+    const float OrganizationRisk = 1.f - OrganizationRatio;
     const float OrderDistance = FVector::Dist2D(Input.Current.Location, Order.TargetLocation);
     const float OrderProgressPotential = 1.f - FMath::Clamp(OrderDistance / UtilityOrderProgressScale, 0.f, 1.f);
     const float ObservationRadius = FMath::Max(1.f, Input.Observation ? Input.Observation->ObservationRadius : 3500.f);
@@ -729,6 +733,13 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
     AddComponent(TEXT("health"), HealthSafety, TacticSafetyWeight,
         FString::Printf(TEXT("health=%.1f/%.1f severity=%.3f"), Input.Current.CurrentHealth,
             Input.Current.MaximumHealth, HealthRisk));
+    const float OrganizationSafety =
+        Action == EM2LocalCandidateKind::Disengage ? OrganizationRisk * 1.25f :
+        Action == EM2LocalCandidateKind::SeekCover ? OrganizationRisk * 0.90f :
+        Action == EM2LocalCandidateKind::Hold ? OrganizationRisk * 0.20f : 0.f;
+    AddComponent(TEXT("organization"), OrganizationSafety, TacticSafetyWeight,
+        FString::Printf(TEXT("organization=%.1f/%.1f severity=%.3f"),
+            Input.Current.CurrentOrganization, Input.Current.MaximumOrganization, OrganizationRisk));
     AddComponent(TEXT("support"), LocalSupport, SupportWeight,
         FString::Printf(TEXT("nearby-allies=%d/%d"), NearbyAllies,
             Input.Observation ? Input.Observation->Allies.Num() : 0));

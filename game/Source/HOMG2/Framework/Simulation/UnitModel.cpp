@@ -26,6 +26,7 @@ void UUnitModel::Initialize(FSubsystemCollectionBase& Collection)
         FUnitIdentityFragment::StaticStruct(),
         FUnitTransformFragment::StaticStruct(),
         FUnitHealthFragment::StaticStruct(),
+        FUnitOrganizationFragment::StaticStruct(),
         FUnitEquipmentFragment::StaticStruct()
     };
     Archetype = Mass->GetMutableEntityManager().CreateArchetype(Types);
@@ -37,6 +38,7 @@ void UUnitModel::Deinitialize()
     // World-scoped Mass manager owns any fallback teardown. GameMode still performs
     // explicit match cleanup so stale IDs cannot survive a normal restart.
     Units.Reset();
+    ProcessedDamageEventIds.Reset();
     Archetype = FMassArchetypeHandle();
     Mass = nullptr;
     Super::Deinitialize();
@@ -65,6 +67,7 @@ bool UUnitModel::IsValidDefinition(const FUnitSpawnDefinition& Definition) const
         (Definition.Team == EUnitTeam::Vanguard || Definition.Team == EUnitTeam::Opposition) &&
         IsFiniteVector(Definition.Location) &&
         FMath::IsFinite(Definition.MaximumHealth) && Definition.MaximumHealth > 0.f &&
+        FMath::IsFinite(Definition.MaximumOrganization) && Definition.MaximumOrganization > 0.f &&
         IsValidEquipment(Definition.Equipment);
 }
 
@@ -84,6 +87,8 @@ FGuid UUnitModel::CreateEntity(const FUnitSpawnDefinition& Definition)
     Manager.GetFragmentDataChecked<FUnitTransformFragment>(Entity).Location = Definition.Location;
     auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(Entity);
     Health.Current = Health.Maximum = Definition.MaximumHealth;
+    auto& Organization = Manager.GetFragmentDataChecked<FUnitOrganizationFragment>(Entity);
+    Organization.Current = Organization.Maximum = Definition.MaximumOrganization;
     auto& Equipment = Manager.GetFragmentDataChecked<FUnitEquipmentFragment>(Entity);
     Equipment.Kind = Definition.Equipment.Kind;
     Equipment.Damage = Definition.Equipment.Damage;
@@ -178,6 +183,8 @@ bool UUnitModel::SetUnitLocation(FGuid Id, const FVector& Location)
 {
     auto* Entity = Units.Find(Id);
     if (!CanWrite() || !Entity || !IsFiniteVector(Location)) return false;
+    const auto& Health = Mass->GetMutableEntityManager().GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    if (!FMath::IsFinite(Health.Current) || Health.Current <= 0.f) return false;
     Mass->GetMutableEntityManager().GetFragmentDataChecked<FUnitTransformFragment>(*Entity).Location = Location;
     Changed.Broadcast(Id);
     return true;
@@ -196,6 +203,78 @@ bool UUnitModel::SetUnitEquipment(FGuid Id, const FUnitEquipmentProfile& Equipme
     return true;
 }
 
+bool UUnitModel::ApplyAuthoritativeDamage(const FUnitDamageApplication& Application,
+    FUnitDamageApplicationResult* OutResult)
+{
+    FUnitDamageApplicationResult LocalResult;
+    LocalResult.DamageEventId = Application.DamageEventId;
+    LocalResult.TargetId = Application.TargetId;
+
+    auto Finish = [&LocalResult, OutResult](EUnitDamageApplicationStatus Status, bool bApplied)
+    {
+        LocalResult.Status = Status;
+        LocalResult.bApplied = bApplied;
+        if (OutResult) *OutResult = LocalResult;
+        return bApplied;
+    };
+
+    if (!Application.DamageEventId.IsValid() || !Application.TargetId.IsValid())
+    {
+        return Finish(EUnitDamageApplicationStatus::InvalidEvent, false);
+    }
+    if (ProcessedDamageEventIds.Contains(Application.DamageEventId))
+    {
+        return Finish(EUnitDamageApplicationStatus::DuplicateEvent, false);
+    }
+
+    const bool bCanWrite = CanWrite();
+    auto* Entity = bCanWrite ? Units.Find(Application.TargetId) : nullptr;
+    if (!bCanWrite || !Entity)
+    {
+        return Finish(bCanWrite ? EUnitDamageApplicationStatus::InvalidTarget
+            : EUnitDamageApplicationStatus::WriteRejected, false);
+    }
+    if (!FMath::IsFinite(Application.HealthDamage) || Application.HealthDamage <= 0.f ||
+        !FMath::IsFinite(Application.OrganizationDamage) || Application.OrganizationDamage < 0.f)
+    {
+        return Finish(EUnitDamageApplicationStatus::InvalidDamage, false);
+    }
+
+    auto& Manager = Mass->GetMutableEntityManager();
+    auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    auto& Organization = Manager.GetFragmentDataChecked<FUnitOrganizationFragment>(*Entity);
+    LocalResult.HealthBefore = Health.Current;
+    LocalResult.OrganizationBefore = Organization.Current;
+    LocalResult.ConditionBefore = DeriveCondition(Health.Current, Health.Maximum,
+        Organization.Current, Organization.Maximum);
+
+    if (!FMath::IsFinite(Health.Current) || Health.Current <= 0.f)
+    {
+        // Consume the event even when an earlier deterministic event already incapacitated it.
+        ProcessedDamageEventIds.Add(Application.DamageEventId);
+        LocalResult.HealthAfter = Health.Current;
+        LocalResult.OrganizationAfter = Organization.Current;
+        LocalResult.ConditionAfter = LocalResult.ConditionBefore;
+        return Finish(EUnitDamageApplicationStatus::TargetIncapacitated, false);
+    }
+
+    Health.Current = FMath::Clamp(Health.Current - Application.HealthDamage, 0.f, Health.Maximum);
+    Organization.Current = FMath::Clamp(
+        Organization.Current - Application.OrganizationDamage, 0.f, Organization.Maximum);
+    LocalResult.HealthAfter = Health.Current;
+    LocalResult.OrganizationAfter = Organization.Current;
+    LocalResult.ConditionAfter = DeriveCondition(Health.Current, Health.Maximum,
+        Organization.Current, Organization.Maximum);
+    ProcessedDamageEventIds.Add(Application.DamageEventId);
+    Changed.Broadcast(Application.TargetId);
+    return Finish(EUnitDamageApplicationStatus::Applied, true);
+}
+
+void UUnitModel::ResetDamageApplicationLedger()
+{
+    ProcessedDamageEventIds.Reset();
+}
+
 bool UUnitModel::DestroyUnit(FGuid Id)
 {
     if (!CanWrite()) return false;
@@ -212,10 +291,9 @@ bool UUnitModel::ReadUnit(FGuid Id, FUnitSnapshot& Out) const
     const auto* Entity = Units.Find(Id);
     if (!Entity || GetWorld()->GetNetMode() == NM_Client || !Mass) return false;
     const auto& H = Mass->GetEntityManager().GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    const auto& O = Mass->GetEntityManager().GetFragmentDataChecked<FUnitOrganizationFragment>(*Entity);
     Out.Id = Id;
-    Out.Condition = H.Current <= 0 ? EUnitCondition::Incapacitated :
-        H.Current <= H.Maximum * .25f ? EUnitCondition::Critical :
-        H.Current < H.Maximum ? EUnitCondition::Wounded : EUnitCondition::Healthy;
+    Out.Condition = DeriveCondition(H.Current, H.Maximum, O.Current, O.Maximum);
     return true;
 }
 
@@ -229,6 +307,7 @@ bool UUnitModel::ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out
     const auto& Identity = Manager.GetFragmentDataChecked<FUnitIdentityFragment>(*Entity);
     const auto& Transform = Manager.GetFragmentDataChecked<FUnitTransformFragment>(*Entity);
     const auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    const auto& Organization = Manager.GetFragmentDataChecked<FUnitOrganizationFragment>(*Entity);
     const auto& Equipment = Manager.GetFragmentDataChecked<FUnitEquipmentFragment>(*Entity);
     Out.MemberId = Identity.MemberId;
     Out.BattalionId = Identity.BattalionId;
@@ -236,9 +315,61 @@ bool UUnitModel::ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out
     Out.Location = Transform.Location;
     Out.CurrentHealth = Health.Current;
     Out.MaximumHealth = Health.Maximum;
+    Out.CurrentOrganization = Organization.Current;
+    Out.MaximumOrganization = Organization.Maximum;
     Out.Equipment.Kind = Equipment.Kind;
     Out.Equipment.Damage = Equipment.Damage;
     Out.Equipment.Range = Equipment.Range;
     Out.Equipment.Radius = Equipment.Radius;
     return Out.MemberId == MemberId;
 }
+
+bool UUnitModel::CanParticipateInObjectiveContest(FGuid Id) const
+{
+    const auto* Entity = Units.Find(Id);
+    const UWorld* World = GetWorld();
+    if (!Entity || !Mass || !World || World->GetNetMode() == NM_Client) return false;
+    const auto& Health = Mass->GetEntityManager().GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    return FMath::IsFinite(Health.Current) && Health.Current > 0.f;
+}
+
+EUnitCondition UUnitModel::DeriveCondition(float CurrentHealth, float MaximumHealth,
+    float CurrentOrganization, float MaximumOrganization)
+{
+    if (!FMath::IsFinite(CurrentHealth) || CurrentHealth <= 0.f)
+    {
+        return EUnitCondition::Incapacitated;
+    }
+    const float HealthRatio = MaximumHealth > 0.f && FMath::IsFinite(MaximumHealth)
+        ? CurrentHealth / MaximumHealth : 0.f;
+    const float OrganizationRatio = MaximumOrganization > 0.f && FMath::IsFinite(MaximumOrganization)
+        ? CurrentOrganization / MaximumOrganization : 0.f;
+    if (HealthRatio <= .25f || OrganizationRatio <= .25f)
+    {
+        return EUnitCondition::Critical;
+    }
+    if (HealthRatio < 1.f || OrganizationRatio < 1.f)
+    {
+        return EUnitCondition::Wounded;
+    }
+    return EUnitCondition::Healthy;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+bool UUnitModel::SetUnitStateForTest(FGuid Id, float CurrentHealth, float CurrentOrganization)
+{
+    auto* Entity = Units.Find(Id);
+    if (!CanWrite() || !Entity || !FMath::IsFinite(CurrentHealth) ||
+        !FMath::IsFinite(CurrentOrganization))
+    {
+        return false;
+    }
+    auto& Manager = Mass->GetMutableEntityManager();
+    auto& Health = Manager.GetFragmentDataChecked<FUnitHealthFragment>(*Entity);
+    auto& Organization = Manager.GetFragmentDataChecked<FUnitOrganizationFragment>(*Entity);
+    Health.Current = FMath::Clamp(CurrentHealth, 0.f, Health.Maximum);
+    Organization.Current = FMath::Clamp(CurrentOrganization, 0.f, Organization.Maximum);
+    Changed.Broadcast(Id);
+    return true;
+}
+#endif

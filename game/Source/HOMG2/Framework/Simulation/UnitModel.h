@@ -47,6 +47,9 @@ struct HOMG2_API FUnitSpawnDefinition
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit", meta = (ClampMin = "0.0"))
     float MaximumHealth = 100.f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit", meta = (ClampMin = "0.0"))
+    float MaximumOrganization = 100.f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit")
     FUnitEquipmentProfile Equipment;
 };
@@ -74,8 +77,48 @@ struct HOMG2_API FUnitSimulationSnapshot
     UPROPERTY(BlueprintReadOnly, Category = "Unit")
     float MaximumHealth = 0.f;
 
+    // Server-only simulation data. Public FUnitSnapshot intentionally exposes only EUnitCondition.
+    UPROPERTY(BlueprintReadOnly, Category = "Unit")
+    float CurrentOrganization = 100.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Unit")
+    float MaximumOrganization = 100.f;
+
     UPROPERTY(BlueprintReadOnly, Category = "Unit")
     FUnitEquipmentProfile Equipment;
+};
+
+enum class EUnitDamageApplicationStatus : uint8
+{
+    Applied,
+    DuplicateEvent,
+    InvalidEvent,
+    InvalidTarget,
+    InvalidDamage,
+    TargetIncapacitated,
+    WriteRejected
+};
+
+struct HOMG2_API FUnitDamageApplication
+{
+    FGuid DamageEventId;
+    FGuid TargetId;
+    float HealthDamage = 0.f;
+    float OrganizationDamage = 0.f;
+};
+
+struct HOMG2_API FUnitDamageApplicationResult
+{
+    EUnitDamageApplicationStatus Status = EUnitDamageApplicationStatus::InvalidEvent;
+    FGuid DamageEventId;
+    FGuid TargetId;
+    float HealthBefore = 0.f;
+    float HealthAfter = 0.f;
+    float OrganizationBefore = 0.f;
+    float OrganizationAfter = 0.f;
+    EUnitCondition ConditionBefore = EUnitCondition::Healthy;
+    EUnitCondition ConditionAfter = EUnitCondition::Healthy;
+    bool bApplied = false;
 };
 
 UCLASS()
@@ -97,11 +140,25 @@ public:
     bool SetHealth(FGuid Id, float Current);
     bool SetUnitLocation(FGuid Id, const FVector& Location);
     bool SetUnitEquipment(FGuid Id, const FUnitEquipmentProfile& Equipment);
+    // Authoritative server-only damage boundary. Validates stable identity, finite
+    // amounts, a live target, and exactly-once processing before mutating Mass.
+    bool ApplyAuthoritativeDamage(const FUnitDamageApplication& Application,
+        FUnitDamageApplicationResult* OutResult = nullptr);
+    void ResetDamageApplicationLedger();
     bool DestroyUnit(FGuid Id);
     bool ReadUnit(FGuid Id, FUnitSnapshot& Out) const;
     bool ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out) const;
     bool HasUnit(FGuid MemberId) const { return Units.Contains(MemberId); }
     int32 GetUnitCount() const { return Units.Num(); }
+    // Shared authoritative gate for objective/scoring consumers. The caller must use this
+    // instead of maintaining a parallel health cache. Client worlds and stale IDs fail closed.
+    bool CanParticipateInObjectiveContest(FGuid Id) const;
+
+    static EUnitCondition DeriveCondition(float CurrentHealth, float MaximumHealth,
+        float CurrentOrganization, float MaximumOrganization);
+#if WITH_DEV_AUTOMATION_TESTS
+    bool SetUnitStateForTest(FGuid Id, float CurrentHealth, float CurrentOrganization);
+#endif
 
     DECLARE_EVENT_OneParam(UUnitModel, FChanged, FGuid);
     FChanged& OnChanged() { return Changed; }
@@ -116,4 +173,5 @@ private:
     UPROPERTY() TObjectPtr<UMassEntitySubsystem> Mass;
     FMassArchetypeHandle Archetype;
     TMap<FGuid, FMassEntityHandle> Units;
+    TSet<FGuid> ProcessedDamageEventIds;
 };

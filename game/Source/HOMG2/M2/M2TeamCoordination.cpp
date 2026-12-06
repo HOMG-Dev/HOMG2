@@ -231,6 +231,56 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     }
 }
 
+void UM2TeamCoordinationSubsystem::ApplyAuthoritativeAvailability(
+    const TConstArrayView<FUnitSimulationSnapshot> Samples)
+{
+    TSet<FGuid> IncapacitatedIds;
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        if (Sample.MemberId.IsValid() && (!FMath::IsFinite(Sample.CurrentHealth) || Sample.CurrentHealth <= 0.f))
+        {
+            IncapacitatedIds.Add(Sample.MemberId);
+        }
+    }
+    if (IncapacitatedIds.IsEmpty()) return;
+
+    TSet<FGuid> AffectedIds = IncapacitatedIds;
+    for (const TPair<FGuid, FGuid>& Pair : Partners)
+    {
+        if (IncapacitatedIds.Contains(Pair.Key) && Pair.Value.IsValid())
+        {
+            AffectedIds.Add(Pair.Value);
+        }
+    }
+    for (const FGuid& MemberId : AffectedIds)
+    {
+        Roles.Remove(MemberId);
+        Partners.Remove(MemberId);
+        RoleStartSteps.Remove(MemberId);
+        RoleCycles.Remove(MemberId);
+        FireEligibility.Remove(MemberId);
+        CurrentPositions.Remove(MemberId);
+        PreviousPositions.Remove(MemberId);
+        StepEvidence.Remove(MemberId);
+        RoleSwapMembers.Remove(MemberId);
+    }
+
+    TArray<FGuid> ExpiredLeaseIds;
+    for (const TPair<FGuid, FCoverLeaseState>& Pair : CoverLeases)
+    {
+        if (IncapacitatedIds.Contains(Pair.Value.OwnerId))
+        {
+            ExpiredLeaseIds.Add(Pair.Key);
+        }
+    }
+    for (const FGuid& CoverId : ExpiredLeaseIds) CoverLeases.Remove(CoverId);
+
+    Signals.RemoveAll([&IncapacitatedIds](const FM2TeamCoordinationSignal& Signal)
+    {
+        return IncapacitatedIds.Contains(Signal.SourceMemberId);
+    });
+}
+
 void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const uint32 StepSeed,
     const TConstArrayView<FUnitSimulationSnapshot> Samples,
     const TMap<FGuid, FM2LocalUnitObservation>& Observations,

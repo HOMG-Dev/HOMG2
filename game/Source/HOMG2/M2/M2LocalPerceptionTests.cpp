@@ -513,6 +513,10 @@ public:
 
             Simulation->ClearNavigationController();
             Simulation->SetTestAutomaticTickEnabled(false);
+            // This C1 fixture runs during Deployment without a production session transition.
+            // D2 damage would legitimately update M1 conditions and freeze the simulation through
+            // FieldGameMode's phase guard, so keep this map test isolated to perception.
+            Simulation->ClearUnitStateResolverSubsystem();
             Test.TestTrue(TEXT("M2 enters Spectating"), Session->Ready());
             Session->StopClock();
             VisibleIntelBefore = MakeVisibleIntelTranscript(Session->GetSnapshot());

@@ -56,6 +56,18 @@ struct FUnitHealthFragment : public FMassFragment
 };
 
 USTRUCT()
+struct FUnitOrganizationFragment : public FMassFragment
+{
+    GENERATED_BODY()
+
+    UPROPERTY()
+    float Current = 1.f;
+
+    UPROPERTY()
+    float Maximum = 1.f;
+};
+
+USTRUCT()
 struct FUnitEquipmentFragment : public FMassFragment
 {
     GENERATED_BODY()
