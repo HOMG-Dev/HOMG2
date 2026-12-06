@@ -118,6 +118,7 @@ bool AM2UnitMarker::Initialize(UUnitModel* InModel, const FGuid& InMemberId, con
     BattalionId = InBattalionId;
     Team = InTeam;
     Label = InLabel;
+    bObserverAuthorizedVisible = true;
     PresentationStatusText.Reset();
     bLastMoving = false;
     FiringPulseRemaining = 0.f;
@@ -219,7 +220,7 @@ void AM2UnitMarker::Refresh()
         return;
     }
 
-    SetActorHiddenInGame(false);
+    SetActorHiddenInGame(!bObserverAuthorizedVisible);
     SetActorLocation(bUseInterpolatedLocation ? Interpolated.InterpolatedLocation : Snapshot.Location);
     if (Snapshot.Team != Team)
     {
@@ -340,6 +341,19 @@ void AM2UnitMarker::SetPresentationEnabled(const bool bEnabled)
 {
     bPresentationEnabled = bEnabled;
     RefreshPresentation(bLastMoving);
+}
+
+void AM2UnitMarker::SetObserverAuthorizedVisible(const bool bVisible)
+{
+    bObserverAuthorizedVisible = bVisible;
+    if (Model.IsValid())
+    {
+        Refresh();
+    }
+    else if (!bObserverAuthorizedVisible)
+    {
+        SetActorHiddenInGame(true);
+    }
 }
 
 void AM2UnitMarker::ShowFiringPulse(const float DurationSeconds)

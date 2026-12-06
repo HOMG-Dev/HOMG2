@@ -7,8 +7,10 @@
 #include "M2UnitPresentation.generated.h"
 
 class AM2UnitMarker;
+class UFieldMatchSession;
 class UM2CombatSimulationSubsystem;
 class UM2FixedStepSimulation;
+class UM2LocalPerceptionSubsystem;
 class UM2UnitStateResolverSubsystem;
 class UUnitModel;
 struct FM2CombatProjectileEvent;
@@ -30,6 +32,7 @@ public:
 
     bool Initialize(UUnitModel* InModel, UM2FixedStepSimulation* InSimulation,
         UM2CombatSimulationSubsystem* InCombat, UM2UnitStateResolverSubsystem* InResolver,
+        UM2LocalPerceptionSubsystem* InPerception, UFieldMatchSession* InSession,
         const TArray<TObjectPtr<AM2UnitMarker>>& InMarkers);
     void Shutdown();
 
@@ -44,6 +47,12 @@ public:
     UFUNCTION(BlueprintPure, Category = "M2|Presentation")
     bool IsPresentationEnabled() const { return bPresentationEnabled; }
 
+    void SetFullMapDebugEnabled(bool bEnabled);
+    bool IsFullMapDebugEnabled() const { return bFullMapDebugEnabled; }
+    bool IsMemberVisibleToObserver(const FGuid& MemberId) const { return AuthorizedMemberIds.Contains(MemberId); }
+    int32 GetObserverVisibleMemberCount() const { return AuthorizedMemberIds.Num(); }
+    bool IsProjectileAuthorizedForObserver(const FM2CombatProjectileEvent& Event) const;
+
     // Public so deterministic tests and offline frame capture can advance the same
     // presentation path as Tick without introducing a render-only alternative.
     void AdvancePresentation(float DeltaSeconds);
@@ -56,6 +65,7 @@ public:
     int64 GetConsumedDamageCount() const { return NextDamageTotal; }
     int64 GetConsumedAppliedDamageCount() const { return NextAppliedTotal; }
     int64 GetSpawnedProjectileCueCount() const { return SpawnedProjectileCues; }
+    int64 GetFilteredProjectileEventCount() const { return FilteredProjectileEvents; }
     int64 GetSpawnedDamageCueCount() const { return SpawnedDamageCues; }
     int64 GetSpawnedAppliedCueCount() const { return SpawnedAppliedCues; }
     int64 GetSkippedProjectileEventCount() const { return SkippedProjectileEvents; }
@@ -81,6 +91,8 @@ private:
     void PruneCues();
     void ClearActiveCues();
     void RefreshMarkerPresentationMode();
+    void RefreshObserverProjection();
+    bool IsDamageTargetAuthorized(const FGuid& MemberId) const;
     FString GetConditionText(EUnitCondition Condition) const;
 
     UPROPERTY(EditDefaultsOnly, Category = "M2|Presentation")
@@ -96,7 +108,12 @@ private:
     TWeakObjectPtr<UM2FixedStepSimulation> Simulation;
     TWeakObjectPtr<UM2CombatSimulationSubsystem> Combat;
     TWeakObjectPtr<UM2UnitStateResolverSubsystem> Resolver;
+    TWeakObjectPtr<UM2LocalPerceptionSubsystem> Perception;
+    TWeakObjectPtr<UFieldMatchSession> Session;
     TMap<FGuid, TWeakObjectPtr<AM2UnitMarker>> MarkersByMember;
+    TSet<FGuid> AuthorizedMemberIds;
+    TMap<FGuid, FVector> LastKnownEnemyLocations;
+    TMap<FGuid, EUnitCondition> LastKnownEnemyConditions;
 
     int32 ObservedCombatRunGeneration = INDEX_NONE;
     int32 ObservedResolverRunGeneration = INDEX_NONE;
@@ -104,6 +121,7 @@ private:
     int64 NextDamageTotal = 0;
     int64 NextAppliedTotal = 0;
     int64 SpawnedProjectileCues = 0;
+    int64 FilteredProjectileEvents = 0;
     int64 SpawnedDamageCues = 0;
     int64 SpawnedAppliedCues = 0;
     int64 SkippedProjectileEvents = 0;
@@ -111,4 +129,5 @@ private:
     int64 SkippedAppliedEvents = 0;
     bool bInitialized = false;
     bool bRoundActive = false;
+    bool bFullMapDebugEnabled = false;
 };

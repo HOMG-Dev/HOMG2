@@ -1,6 +1,7 @@
 #include "FieldHud.h"
 
 #include "Engine/GameViewportClient.h"
+#include "Engine/Canvas.h"
 #include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
@@ -256,7 +257,7 @@ TSharedRef<SWidget> RosterButton(const FFieldBattalionSnapshot& Battalion, bool 
 }
 
 TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
-	AFieldPlayerController* Controller)
+	AFieldPlayerController* Controller, const AFieldGameMode* GameMode)
 {
 	TSharedRef<SVerticalBox> List = SNew(SVerticalBox);
 	List->AddSlot().AutoHeight().Padding(0, 0, 0, 14)
@@ -274,7 +275,8 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 				}))
 		]
 	];
-	if (!Snapshot.bDetailsAuthorized || Snapshot.Battalions.IsEmpty())
+	if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled())) ||
+        Snapshot.Battalions.IsEmpty())
 	{
 		List->AddSlot().AutoHeight()[Text(LOCTEXT("NoVisibleBattalions", "No visible battalions"), 11, Muted)];
 	}
@@ -282,6 +284,7 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 	{
 		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
 		{
+            if (GameMode && !GameMode->IsBattalionVisibleToObserver(Battalion.Id)) continue;
 			const FGuid Id = Battalion.Id;
 			const FOnClicked SelectHandler = FOnClicked::CreateLambda(
 				[WeakController = TWeakObjectPtr<AFieldPlayerController>(Controller), Id]
@@ -427,14 +430,18 @@ FText ConditionLabel(const EFieldUnitCondition Condition)
 }
 
 TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
-	UFieldMatchSession* Session, const FOnClicked& UpgradeHandler)
+	UFieldMatchSession* Session, const FOnClicked& UpgradeHandler, const AFieldGameMode* GameMode)
 {
-	if (!Snapshot.bDetailsAuthorized)
+	if (!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled()))
 	{
 		return Surface(Text(LOCTEXT("DetailsRevoked", "Unit details unavailable"), 14, Muted, true), Panel, FMargin(12));
 	}
 	const FFieldBattalionSnapshot* Battalion = Snapshot.Battalions.FindByPredicate(
 		[&SelectedBattalion](const FFieldBattalionSnapshot& Candidate) { return Candidate.Id == SelectedBattalion; });
+    if (Battalion && GameMode && !GameMode->IsBattalionVisibleToObserver(Battalion->Id))
+    {
+        Battalion = nullptr;
+    }
 	if (!SelectedBattalion.IsValid() || !Battalion)
 	{
 		return Surface(SNew(SVerticalBox)
@@ -655,6 +662,8 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
 	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
 {
+    const AFieldGameMode* GameMode = Controller && Controller->GetWorld()
+        ? Controller->GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
 	return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
 		+ SOverlay::Slot().Padding(12)
 		[
@@ -664,11 +673,11 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 			[
 				SNew(SHorizontalBox).Visibility(EVisibility::SelfHitTestInvisible)
 				+ SHorizontalBox::Slot().FillWidth(0.19f)
-				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller)]
+				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller, GameMode)]
 				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
 				[EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
-				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler)]
+				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler, GameMode)]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, Session && Session->IsMatchComplete(), ReadyHandler, RestartSingleRoundHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
@@ -688,6 +697,11 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 AFieldHud::AFieldHud()
 {
 	PrimaryActorTick.bCanEverTick = false;
+}
+
+void AFieldHud::RefreshM2ObserverView()
+{
+    HandleMatchChanged();
 }
 
 void AFieldHud::BeginPlay()
@@ -756,6 +770,12 @@ void AFieldHud::DrawHUD()
 	}
 
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+    const AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+    if (GameMode && GameMode->IsM2FullMapDebugEnabled())
+    {
+        DrawText(TEXT("FULL MAP DEBUG - UNFILTERED"), FLinearColor(1.f, 0.12f, 0.08f, 1.f),
+            FMath::Max(24.f, Canvas->ClipX - 420.f), 24.f, nullptr, 1.15f);
+    }
 	const TArray<FFieldIntelSnapshot>& Markers = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
@@ -779,13 +799,16 @@ void AFieldHud::DrawHUD()
 		FVector2D Screen;
 		if (Controller->ProjectWorldLocationToScreen(Marker.Location, Screen))
 		{
-			DrawText(Marker.Label.ToString(), MarkerColor, Screen.X, Screen.Y, nullptr, 1.1f);
+            const FLinearColor ContactColor = Marker.bLastKnown
+                ? FLinearColor(0.55f, 0.62f, 0.68f, 0.75f) : MarkerColor;
+			DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
 		}
 	}
-	if (Snapshot.bDetailsAuthorized)
+	if (Snapshot.bDetailsAuthorized || (GameMode && GameMode->IsM2FullMapDebugEnabled()))
 	{
 		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
 		{
+            if (GameMode && !GameMode->IsBattalionVisibleToObserver(Battalion.Id)) continue;
 			FVector2D Screen;
 			if (Controller->ProjectWorldLocationToScreen(Battalion.Location, Screen))
 			{

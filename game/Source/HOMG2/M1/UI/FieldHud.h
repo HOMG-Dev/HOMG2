@@ -17,6 +17,7 @@ class HOMG2_API AFieldHud : public AHUD
 
 public:
 	AFieldHud();
+	void RefreshM2ObserverView();
 
 protected:
 	virtual void BeginPlay() override;

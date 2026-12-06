@@ -32,6 +32,8 @@ public:
     // Presentation-only controls. They never write simulation or Mass state.
     void SetPresentationEnabled(bool bEnabled);
     bool IsPresentationEnabled() const { return bPresentationEnabled; }
+    void SetObserverAuthorizedVisible(bool bVisible);
+    bool IsObserverAuthorizedVisible() const { return bObserverAuthorizedVisible; }
     void ShowFiringPulse(float DurationSeconds);
     bool IsFiringPulseActive() const { return FiringPulseRemaining > 0.f; }
     bool IsPresentationIncapacitated() const;
@@ -76,6 +78,7 @@ private:
     TWeakObjectPtr<UM2FixedStepSimulation> FixedStepSimulation;
     bool bSimulationWasRunning = false;
     bool bPresentationEnabled = true;
+    bool bObserverAuthorizedVisible = true;
     bool bPresentationIncapacitated = false;
     bool bLastMoving = false;
     float FiringPulseRemaining = 0.f;

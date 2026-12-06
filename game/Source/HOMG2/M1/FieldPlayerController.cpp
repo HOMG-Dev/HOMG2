@@ -586,6 +586,17 @@ void AFieldPlayerController::ToggleM2SceneDebug()
 		SceneService->IsDebugDrawingEnabled() ? TEXT("on") : TEXT("off"));
 }
 
+void AFieldPlayerController::ToggleM2IntelFullMapDebug()
+{
+    AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+    if (!GameMode || !GameMode->IsSingleRoundMode() || !GameMode->GetM2UnitPresentation())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("ToggleM2IntelFullMapDebug requires an initialized M2 single-round field"));
+        return;
+    }
+    GameMode->SetM2FullMapDebugEnabled(!GameMode->IsM2FullMapDebugEnabled());
+}
+
 void AFieldPlayerController::ToggleM2ObservationDebug()
 {
 	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
