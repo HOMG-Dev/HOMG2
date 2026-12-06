@@ -247,6 +247,17 @@ bool FC4SuppressionPIEScenarioCommand::InitializeWorld(UWorld* InWorld)
         return false;
     }
     MemberIds = GameMode->GetM2MemberIds();
+    UM2SuppressionSimulationSubsystem* ProductionSuppression =
+        GameMode->GetM2SuppressionSimulationSubsystem();
+    if (!Test.TestNotNull(TEXT("Production GameMode exposes C4 after ConfigureM2FixedStepSimulation"),
+            ProductionSuppression) ||
+        !Test.TestTrue(TEXT("Production scene-backed GameMode configured C4 defaults"),
+            ProductionSuppression && ProductionSuppression->IsConfigured()) ||
+        !Test.TestTrue(TEXT("Production GameMode bound C4 to its fixed-step simulation"),
+            Simulation->GetSuppressionSimulationSubsystem() == ProductionSuppression))
+    {
+        return false;
+    }
     if (!Test.TestEqual(TEXT("C4 PIE runs the full 12-unit fixture"), MemberIds.Num(), 12))
     {
         return false;
@@ -325,7 +336,6 @@ bool FC4SuppressionPIEScenarioCommand::InitializeWorld(UWorld* InWorld)
     Simulation->SetTacticalDecisionSubsystem(Tactical);
     Simulation->SetNavigationController(Navigation);
     Simulation->SetUnitStateResolverSubsystem(Resolver);
-    Simulation->SetSuppressionSimulationSubsystem(Suppression);
 
     PressureIds.Reset();
     ThreatIds.Reset();
@@ -881,7 +891,8 @@ bool FC4SuppressionPIEScenarioCommand::Update()
         CleanupScenario();
         Stage = 4;
         return false;
-    }    if (Stage == 4)
+    }
+    if (Stage == 4)
     {
         if (!IsNavigationReady(World, 1.0))
         {
@@ -929,6 +940,14 @@ bool FC4SuppressionPIEScenarioCommand::Update()
                 Evidence.ReorganizeMovementDistance, Evidence.ReorganizeFireEvents,
                 Evidence.OrganizationAfterReengage, Evidence.MaxOrganization,
                 Evidence.SuppressionChecksum, Evidence.KeyEventChecksum, Evidence.TerminalChecksum));
+        }
+        GameMode->ClearM2ForcesForTest();
+        if (!Test.TestTrue(TEXT("Production ClearM2Forces unbinds C4"),
+                Simulation->GetSuppressionSimulationSubsystem() == nullptr) ||
+            !Test.TestTrue(TEXT("Production ClearM2Forces resets C4 state and transcript"),
+                Suppression->GetUnitStates().IsEmpty() && Suppression->GetStateTranscript().IsEmpty()))
+        {
+            return true;
         }
         return true;
     }

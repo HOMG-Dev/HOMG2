@@ -6,6 +6,8 @@ C4 在 M2 固定步模拟中实现确定性的受压、后撤、重整状态机�
 
 主导模块：`UM2SuppressionSimulationSubsystem`。固定步仍由 `UM2FixedStepSimulation::ExecuteFixedStep()` 统一调度，Mass 写入仍只发生在 `SubmitIntent()`。
 
+生产接线由 `AFieldGameMode::ConfigureM2FixedStepSimulation()` 完成：仅在场景服务存在的真实 M2 world 中，读取 GameMode 的默认 `M2SuppressionConfiguration`，配置 `UM2SuppressionSimulationSubsystem` 并绑定到 fixed-step。`ClearM2Forces()` 会解绑并 reset C4；MapPIE 在施加测试专用配置前，先断言生产初始化已完成 Configure/Set，最后再验证生产清理路径。
+
 ## 固定步顺序
 
 ```text
@@ -72,7 +74,7 @@ C4 每步遍历 C1 的可行 `SeekCover` 候选，候选必须同时满足：
 - 同一 cover 的完整路径成本变化超过阈值。
 - 撤退目标位置改变。
 
-Navigation 对 `FM2PressureDirective::bForceRetreat` 使用明确优先级：撤退目标覆盖普通 C2 目标；`GoalRevision` 改变会强制 `PreparePath(..., bForceReplan=true)`，即使目标坐标未超过通常的 50uu 差异。动态障碍造成的路径拓扑变化因此进入 `PathReplaced`，而不是等待 stall。
+`AFieldGameMode::ConfigureM2FixedStepSimulation()` 在真实 scene-backed 单回合中配置并绑定 C4 suppression subsystem；MapPIE 验证 GameMode 实例已配置且绑定到 fixed-step。Navigation 对 `FM2PressureDirective::bForceRetreat` 使用明确优先级：撤退目标覆盖普通 C2 目标；`GoalRevision` 改变会强制 `PreparePath(..., bForceReplan=true)`，即使目标坐标未超过通常的 50uu 差异。动态障碍造成的路径拓扑变化因此进入 `PathReplaced`，而不是等待 stall。
 
 无可见敌人时 C1 不再生成 cover 候选。若单兵已经位于此前验证过的 cover 点，C4 保留该点用于压力消退，避免把“威胁消失”误判为路线消失。
 
@@ -129,13 +131,13 @@ C4 从不写入 Mass，也从不调用组织度恢复 API。组织度只可能�
 
 ## 当前验证记录（2026-12-06）
 
-- `HOMG2Editor Win64 Development`：成功；`game/Saved/M2B1Work/build-editor-20261206-c4-bounded5.log`。
-- `Game Win64 Development`：成功；`game/Saved/M2B1Work/build-game-20261206-c4-final2.log`。
-- C4 targeted（pure + MapPIE）：3/3；`game/Saved/M2B1Work/automation-c4-full-20261206-bounded5.log`。
-- 全 M2：34/34；`game/Saved/M2B1Work/automation-m2-full-20261206-c4-final2.log`。
-- M1：14/14；`game/Saved/M2B1Work/automation-m1-full-20261206-c4-final2.log`。
-- Framework：2/2；`game/Saved/M2B1Work/automation-framework-full-20261206-c4-final2.log`。
-- C3 回归复核：3 seed 均恢复 `restricted=1`；`game/Saved/M2B1Work/automation-c3-map-20261206-c4fix.log`。
+- `HOMG2Editor Win64 Development`：成功；`game/Saved/M2B1Work/build-editor-20261206-c4-production-verified.log`。
+- `Game Win64 Development`：成功；`game/Saved/M2B1Work/build-game-20261206-c4-production-verified.log`。
+- C4 targeted（pure + MapPIE）：3/3；`game/Saved/M2B1Work/automation-c4-targeted-20261206-production-verified.log`。
+- 全 M2：34/34；`game/Saved/M2B1Work/automation-m2-full-20261206-c4-production-verified.log`。
+- M1：14/14；`game/Saved/M2B1Work/automation-m1-full-20261206-c4-production-verified.log`。
+- Framework：2/2；`game/Saved/M2B1Work/automation-framework-full-20261206-c4-production-verified.log`。
+- C3 回归复核：3 seed 均恢复 `restricted=1`；`game/Saved/M2B1Work/automation-m2-full-20261206-c4-production-wire.log`。
 
 真实 `/Game/Maps/M2/L_M2_Field` 三 seed：
 

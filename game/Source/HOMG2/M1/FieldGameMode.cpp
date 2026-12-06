@@ -973,6 +973,12 @@ UM2UnitStateResolverSubsystem* AFieldGameMode::GetM2UnitStateResolverSubsystem()
 	return World ? World->GetSubsystem<UM2UnitStateResolverSubsystem>() : nullptr;
 }
 
+UM2SuppressionSimulationSubsystem* AFieldGameMode::GetM2SuppressionSimulationSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2SuppressionSimulationSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1106,6 +1112,7 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	Simulation->ClearCombatSimulationSubsystem();
 	Simulation->ClearMineSimulationSubsystem();
 	Simulation->ClearUnitStateResolverSubsystem();
+		Simulation->ClearSuppressionSimulationSubsystem();
 	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
@@ -1144,6 +1151,15 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 			UE_LOG(LogTemp, Error, TEXT("M2 local perception failed to configure on a scene-backed world"));
 			return false;
 		}
+		UM2SuppressionSimulationSubsystem* Suppression = GetM2SuppressionSimulationSubsystem();
+		FString SuppressionDiagnostic;
+		if (!Suppression || !Suppression->Configure(M2SuppressionConfiguration, &SuppressionDiagnostic))
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 suppression simulation failed to configure on a scene-backed world: %s"),
+				*SuppressionDiagnostic);
+			return false;
+		}
+		Simulation->SetSuppressionSimulationSubsystem(Suppression);
 		SceneService->RefreshScene();
 		UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem();
 		FString CombatDiagnostic;
@@ -1240,6 +1256,11 @@ void AFieldGameMode::ClearM2Forces()
 		Simulation->ClearCombatSimulationSubsystem();
 		Simulation->ClearMineSimulationSubsystem();
 		Simulation->ClearUnitStateResolverSubsystem();
+		Simulation->ClearSuppressionSimulationSubsystem();
+	}
+	if (UM2SuppressionSimulationSubsystem* Suppression = GetM2SuppressionSimulationSubsystem())
+	{
+		Suppression->ResetRun();
 	}
 	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
 	{
@@ -1326,6 +1347,10 @@ bool AFieldGameMode::InitializeM2ForcesForTest()
 		return false;
 	}
 	return InitializeM2Forces();
+}
+void AFieldGameMode::ClearM2ForcesForTest()
+{
+	ClearM2Forces();
 }
 #endif
 

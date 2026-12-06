@@ -11,6 +11,7 @@
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
 #include "M2/M2UnitStateResolver.h"
+#include "M2/M2SuppressionSimulation.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
@@ -65,6 +66,8 @@ public:
     UM2MineSimulationSubsystem* GetM2MineSimulationSubsystem() const;
     UM2TeamCoordinationSubsystem* GetM2TeamCoordinationSubsystem() const;
     UM2UnitStateResolverSubsystem* GetM2UnitStateResolverSubsystem() const;
+    UM2SuppressionSimulationSubsystem* GetM2SuppressionSimulationSubsystem() const;
+    const FM2SuppressionConfiguration& GetM2SuppressionConfiguration() const { return M2SuppressionConfiguration; }
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
@@ -72,6 +75,7 @@ public:
     void SetSelectedBattalionMarker(const FGuid& BattalionId);
 #if WITH_DEV_AUTOMATION_TESTS
     bool InitializeM2ForcesForTest();
+    void ClearM2ForcesForTest();
 #endif
 
 private:
@@ -110,6 +114,9 @@ private:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Unit State", meta = (AllowPrivateAccess = "true"))
     FM2UnitStateResolverConfiguration M2UnitStateResolverConfiguration;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Suppression", meta = (AllowPrivateAccess = "true"))
+    FM2SuppressionConfiguration M2SuppressionConfiguration;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
