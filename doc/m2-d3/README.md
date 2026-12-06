@@ -188,11 +188,11 @@ Capture polish 说明：原始 300 帧中，索引 `1/5/13/14/37/44/56/74` 错�
 
 主代理在最终提交 `5597825`（含更短 V/O 单位标签）之后，重新运行真实 RHI 捕获：
 
-- 最终录像：`game/Saved/M2D3/M2D3_issue80_presentation_master_review_20261206.mp4`
-- Contact sheet：`game/Saved/M2D3/M2D3_issue80_contact_sheet_master_review_20261206.png`
+- PR 可直接查看的最终录像：[M2D3_issue80_presentation_20261206.mp4](evidence/M2D3_issue80_presentation_20261206.mp4)；工作区原件：`game/Saved/M2D3/M2D3_issue80_presentation_master_review_20261206.mp4`。
+- Contact sheet：[M2D3_issue80_contact_sheet_20261206.png](evidence/M2D3_issue80_contact_sheet_20261206.png)。
 - 原始本次捕获：`game/Saved/M2D3/d3_frames_20261206_214947/`，300 张 PNG。
 - 交付视频序列：`game/Saved/M2D3/d3_frames_master_review_20261206_214947/`，300 张 PNG，1274x682。
-- 事件和帧时间线：`d3_event_timeline_20261206_214947.csv`、`d3_frame_timeline_20261206_214947.csv`。
+- 事件和帧时间线：[d3_event_timeline_20261206.csv](evidence/d3_event_timeline_20261206.csv)、[d3_frame_timeline_20261206.csv](evidence/d3_frame_timeline_20261206.csv)。
 - 最终源码 RHI automation：`game/Saved/M2D3/automation-d3-visual-capture-20261206-master-review.log`。
 
 RHI test 1/1 成功，300/300 帧非空；统计为 moved=12、incap=6、projectile/damage/condition cues=11/29/9。录像编码为 H.264/yuv420p、1274x682、30 FPS、10 秒。
