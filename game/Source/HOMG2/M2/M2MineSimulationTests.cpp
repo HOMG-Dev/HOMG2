@@ -159,6 +159,7 @@ bool FM2MineTriggerConsumeReplayTest::RunTest(const FString&)
         !TestEqual(TEXT("AP mine appends one damage event"), Combat->GetDamageEvents().Num(), 1) ||
         !TestEqual(TEXT("AP mine applies one D2 damage event"), Resolver->GetTotalAppliedDamageEvents(), static_cast<int64>(1)) ||
         !TestTrue(TEXT("AP mine consumes its stable actor"), Mine->IsConsumed()) ||
+        !TestTrue(TEXT("AP mine shows the triggered effect"), Mine->IsTriggerEffectVisible()) ||
         !TestEqual(TEXT("AP mine event identity matches actor"), MineSimulation->GetTriggerEvents()[0].MineId, MineId) ||
         !TestEqual(TEXT("AP mine damage identity matches event"), MineSimulation->GetTriggerEvents()[0].DamageEventId,
             Combat->GetDamageEvents()[0].DamageEventId) ||
@@ -196,6 +197,7 @@ bool FM2MineTriggerConsumeReplayTest::RunTest(const FString&)
     TestTrue(TEXT("Restore target for same-seed replay"), UnitModel->SetUnitStateForTest(TargetId, 100.f, 100.f));
     TestTrue(TEXT("Same-seed replay starts"), Simulation->StartSimulation({TargetId}, Seed));
     TestFalse(TEXT("Run reset rearms mine visual state"), Mine->IsConsumed());
+    TestFalse(TEXT("Run reset hides the mine trigger effect"), Mine->IsTriggerEffectVisible());
     TestEqual(TEXT("Run reset clears mine consumed ledger"), MineSimulation->GetConsumedMineIds().Num(), 0);
     TestEqual(TEXT("Run reset clears mine trigger transcript"), MineSimulation->GetTriggerEvents().Num(), 0);
     TestEqual(TEXT("Run reset clears combat damage queue"), Combat->GetDamageEvents().Num(), 0);
@@ -209,6 +211,7 @@ bool FM2MineTriggerConsumeReplayTest::RunTest(const FString&)
     TestEqual(TEXT("Same-seed replay preserves canonical damage identity"),
         Combat->GetDamageEvents()[0].DamageEventId, FirstDamageEventId);
     TestTrue(TEXT("Same-seed replay reconsumes the visual actor exactly once"), Mine->IsConsumed());
+    TestTrue(TEXT("Same-seed replay restores the trigger effect"), Mine->IsTriggerEffectVisible());
     return true;
 }
 

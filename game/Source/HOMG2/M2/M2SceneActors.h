@@ -193,6 +193,9 @@ public:
     bool IsArmed() const { return !bConsumed; }
 
     UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsTriggerEffectVisible() const;
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
     USphereComponent* GetTriggerVolume() const { return TriggerVolume; }
 
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")

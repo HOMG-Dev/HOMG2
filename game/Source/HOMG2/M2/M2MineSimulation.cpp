@@ -10,23 +10,23 @@ namespace
 {
 constexpr uint32 MineFnvOffset = 2166136261u;
 
-uint32 MixValue(uint32 Hash, uint32 Value)
+uint32 MixMineValue(uint32 Hash, uint32 Value)
 {
     Hash ^= Value;
     Hash *= 16777619u;
     return Hash;
 }
 
-uint32 MixGuidValue(uint32 Hash, const FGuid& Guid)
+uint32 MixMineGuidValue(uint32 Hash, const FGuid& Guid)
 {
-    Hash = MixValue(Hash, Guid.A);
-    Hash = MixValue(Hash, Guid.B);
-    Hash = MixValue(Hash, Guid.C);
-    Hash = MixValue(Hash, Guid.D);
+    Hash = MixMineValue(Hash, Guid.A);
+    Hash = MixMineValue(Hash, Guid.B);
+    Hash = MixMineValue(Hash, Guid.C);
+    Hash = MixMineValue(Hash, Guid.D);
     return Hash;
 }
 
-void AppendU32LittleEndian(TArray<uint8>& Bytes, uint32 Value)
+void AppendMineU32LittleEndian(TArray<uint8>& Bytes, uint32 Value)
 {
     Bytes.Add(static_cast<uint8>(Value & 0xFFu));
     Bytes.Add(static_cast<uint8>((Value >> 8) & 0xFFu));
@@ -34,15 +34,15 @@ void AppendU32LittleEndian(TArray<uint8>& Bytes, uint32 Value)
     Bytes.Add(static_cast<uint8>((Value >> 24) & 0xFFu));
 }
 
-void AppendGuidLittleEndian(TArray<uint8>& Bytes, const FGuid& Guid)
+void AppendMineGuidLittleEndian(TArray<uint8>& Bytes, const FGuid& Guid)
 {
-    AppendU32LittleEndian(Bytes, Guid.A);
-    AppendU32LittleEndian(Bytes, Guid.B);
-    AppendU32LittleEndian(Bytes, Guid.C);
-    AppendU32LittleEndian(Bytes, Guid.D);
+    AppendMineU32LittleEndian(Bytes, Guid.A);
+    AppendMineU32LittleEndian(Bytes, Guid.B);
+    AppendMineU32LittleEndian(Bytes, Guid.C);
+    AppendMineU32LittleEndian(Bytes, Guid.D);
 }
 
-uint32 ReadU32LittleEndian(const uint8* Bytes, int32 Offset)
+uint32 ReadMineU32LittleEndian(const uint8* Bytes, int32 Offset)
 {
     return static_cast<uint32>(Bytes[Offset]) |
         (static_cast<uint32>(Bytes[Offset + 1]) << 8) |
@@ -50,34 +50,34 @@ uint32 ReadU32LittleEndian(const uint8* Bytes, int32 Offset)
         (static_cast<uint32>(Bytes[Offset + 3]) << 24);
 }
 
-FGuid ComputeDeterministicGuid(TArray<uint8>& CanonicalBytes)
+FGuid ComputeMineDeterministicGuid(TArray<uint8>& CanonicalBytes)
 {
     uint8 Digest[16];
     FMD5 Md5;
     Md5.Update(CanonicalBytes.GetData(), static_cast<uint64>(CanonicalBytes.Num()));
     Md5.Final(Digest);
-    return FGuid(ReadU32LittleEndian(Digest, 0), ReadU32LittleEndian(Digest, 4),
-        ReadU32LittleEndian(Digest, 8), ReadU32LittleEndian(Digest, 12));
+    return FGuid(ReadMineU32LittleEndian(Digest, 0), ReadMineU32LittleEndian(Digest, 4),
+        ReadMineU32LittleEndian(Digest, 8), ReadMineU32LittleEndian(Digest, 12));
 }
 
-FGuid BuildStableGuid(const FGuid& MineId, int32 StepIndex, uint32 StepSeed,
+FGuid BuildMineStableGuid(const FGuid& MineId, int32 StepIndex, uint32 StepSeed,
     const FGuid& UnitId, uint32 Domain, uint32 Subtype, uint32 Ordinal = 0)
 {
     // All identity fields participate in a schema-versioned canonical byte stream.
     TArray<uint8> CanonicalBytes;
     CanonicalBytes.Reserve(60);
-    AppendU32LittleEndian(CanonicalBytes, 0xB4A00001u); // Mine identity schema/version.
-    AppendU32LittleEndian(CanonicalBytes, Domain);
-    AppendGuidLittleEndian(CanonicalBytes, MineId);
-    AppendU32LittleEndian(CanonicalBytes, static_cast<uint32>(StepIndex));
-    AppendU32LittleEndian(CanonicalBytes, StepSeed);
-    AppendGuidLittleEndian(CanonicalBytes, UnitId);
-    AppendU32LittleEndian(CanonicalBytes, Subtype);
-    AppendU32LittleEndian(CanonicalBytes, Ordinal);
-    return ComputeDeterministicGuid(CanonicalBytes);
+    AppendMineU32LittleEndian(CanonicalBytes, 0xB4A00001u); // Mine identity schema/version.
+    AppendMineU32LittleEndian(CanonicalBytes, Domain);
+    AppendMineGuidLittleEndian(CanonicalBytes, MineId);
+    AppendMineU32LittleEndian(CanonicalBytes, static_cast<uint32>(StepIndex));
+    AppendMineU32LittleEndian(CanonicalBytes, StepSeed);
+    AppendMineGuidLittleEndian(CanonicalBytes, UnitId);
+    AppendMineU32LittleEndian(CanonicalBytes, Subtype);
+    AppendMineU32LittleEndian(CanonicalBytes, Ordinal);
+    return ComputeMineDeterministicGuid(CanonicalBytes);
 }
 
-bool IsOpposingTeam(const EUnitTeam A, const EUnitTeam B)
+bool IsOpposingMineTeam(const EUnitTeam A, const EUnitTeam B)
 {
     return A != EUnitTeam::Neutral && B != EUnitTeam::Neutral && A != B;
 }
@@ -224,7 +224,7 @@ bool UM2MineSimulationSubsystem::ProcessMines(const int32 StepIndex, const uint3
         bool bSawTagMismatch = false;
         for (const FUnitSimulationSnapshot* Candidate : OrderedSamples)
         {
-            if (!Candidate || !Candidate->MemberId.IsValid() || !IsOpposingTeam(Mine->GetOwnerTeam(), Candidate->Team) ||
+            if (!Candidate || !Candidate->MemberId.IsValid() || !IsOpposingMineTeam(Mine->GetOwnerTeam(), Candidate->Team) ||
                 !Mine->ContainsUnitLocation2D(Candidate->Location))
             {
                 continue;
@@ -318,13 +318,13 @@ bool UM2MineSimulationSubsystem::ProcessMines(const int32 StepIndex, const uint3
 FGuid UM2MineSimulationSubsystem::ComputeTriggerEventId(const FGuid& MineId, const int32 StepIndex,
     const uint32 StepSeed, const FGuid& TriggeringUnitId)
 {
-    return BuildStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xE4E10001u, 0u);
+    return BuildMineStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xE4E10001u, 0u);
 }
 
 FGuid UM2MineSimulationSubsystem::ComputeMineDamageEventId(const FGuid& MineId, const int32 StepIndex,
     const uint32 StepSeed, const FGuid& TriggeringUnitId)
 {
-    return BuildStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xDA4A0001u, 0u);
+    return BuildMineStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xDA4A0001u, 0u);
 }
 
 void UM2MineSimulationSubsystem::AddDiagnostic(const int32 StepIndex, const uint32 StepSeed,
@@ -391,18 +391,18 @@ void UM2MineSimulationSubsystem::HashDiagnostic(const FM2MineDiagnostic& Diagnos
 
 uint32 UM2MineSimulationSubsystem::Mix(const uint32 Hash, const uint32 Value) const
 {
-    return MixValue(Hash, Value);
+    return MixMineValue(Hash, Value);
 }
 
 uint32 UM2MineSimulationSubsystem::MixGuid(const uint32 Hash, const FGuid& Guid) const
 {
-    return MixGuidValue(Hash, Guid);
+    return MixMineGuidValue(Hash, Guid);
 }
 
 FGuid UM2MineSimulationSubsystem::BuildDiagnosticId(const int32 StepIndex, const uint32 StepSeed,
     const FGuid& MineId, const FGuid& TriggeringUnitId, const EM2MineDiagnosticCode Code)
 {
-    return BuildStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xD1A60001u,
+    return BuildMineStableGuid(MineId, StepIndex, StepSeed, TriggeringUnitId, 0xD1A60001u,
         static_cast<uint32>(Code), static_cast<uint32>(NextDiagnosticOrdinal++));
 }
 

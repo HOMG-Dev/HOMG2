@@ -392,6 +392,11 @@ void AM2SceneMine::SetConsumed(const bool bInConsumed)
     RefreshVisual();
 }
 
+bool AM2SceneMine::IsTriggerEffectVisible() const
+{
+    return TriggerRingMesh && TriggerRingMesh->IsVisible();
+}
+
 bool AM2SceneMine::ContainsUnitLocation2D(const FVector& UnitLocation) const
 {
     return !bConsumed && FMath::IsFinite(UnitLocation.X) && FMath::IsFinite(UnitLocation.Y) &&

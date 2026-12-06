@@ -100,7 +100,7 @@ HUD 不使用 Preview 位置来声称命中；命中只来自 Mine subsystem 的
 | AT 走测试 vehicle tag proxy | `TagGateAtProxyAndDeadTrigger`、`MapPIE` |
 | 标签不匹配不触发 | `TagGateAtProxyAndDeadTrigger`、`MapPIE` |
 | 失能单位不触发、不重复 | `TagGateAtProxyAndDeadTrigger`、`MapPIE` |
-| trigger/effect event 的 MineId 对应消费 Actor | `MapPIE` |
+| trigger/effect event 的 MineId 对应消费 Actor，Triggered ring 可见 | `TriggerConsumeExactlyOnceAndReplay`、`MapPIE` |
 | trigger event DamageEventId = Combat/D2 Applied event | 所有 targeted 与 `MapPIE` |
 | 同固定步重入 / 次步 overlap exactly-once | `TriggerConsumeExactlyOnceAndReplay`、`MapPIE` |
 | replay reset 视觉、queue、ledger 一致 | 两个 gameplay tests |
@@ -128,10 +128,10 @@ $ProjectFile = (Resolve-Path "game/HOMG2.uproject").Path
 
 正式日志写入 `game/Saved/M2B1Work/`：
 
-- Editor build：`build-editor-20261206-b4-final.log`
-- Game build：`build-game-20261206-b4-md5.log`
-- Mine targeted：`automation-b4-all-20261206-final.log`，4/4 Success。
-- 全 M2：`automation-m2-full-20261206-b4-md5.log`，31/31 Success。
-- 全 M1：`automation-m1-full-20261206-b4-final.log`，14/14 Success。
-- Framework：`automation-framework-full-20261206-b4-final.log`，2/2 Success。
+- Editor build：`build-editor-20261206-b4-final3.log`
+- Game build：`build-game-20261206-b4-final3.log`
+- Mine targeted：`automation-b4-all-20261206-final4.log`，4/4 Success。
+- 全 M2：`automation-m2-full-20261206-b4-final.log`，31/31 Success。
+- 全 M1：`automation-m1-full-20261206-b4-final2.log`，14/14 Success。
+- Framework：`automation-framework-full-20261206-b4-final2.log`，2/2 Success。
 - Replay seed：`0xB400A401`。

@@ -358,7 +358,9 @@ private:
             return true;
         }
         Test.TestFalse(TEXT("B4 PIE reset rearms AP visual"), ApMine->IsConsumed());
+        Test.TestFalse(TEXT("B4 PIE reset hides AP trigger effect"), ApMine->IsTriggerEffectVisible());
         Test.TestFalse(TEXT("B4 PIE reset rearms AT visual"), AtMine->IsConsumed());
+        Test.TestFalse(TEXT("B4 PIE reset hides AT trigger effect"), AtMine->IsTriggerEffectVisible());
         Test.TestEqual(TEXT("B4 PIE reset clears combat canonical damage IDs"),
             Combat->GetDamageEvents().Num(), 0);
         Test.TestEqual(TEXT("B4 PIE reset clears D2 applied damage IDs"),
@@ -428,7 +430,8 @@ private:
             const FM2CombatDamageEvent* QueuedDamage = FindCombatDamageById(Combat, Event.DamageEventId);
             const FM2UnitStateDamageEvent* AppliedDamage = FindAppliedDamageById(Resolver, Event.DamageEventId);
             if (!Test.TestTrue(TEXT("B4 PIE trigger event mine identity maps to the consumed visual actor"),
-                    EventVisual && EventVisual->GetStableId() == Event.MineId && EventVisual->IsConsumed()) ||
+                    EventVisual && EventVisual->GetStableId() == Event.MineId &&
+                    EventVisual->IsConsumed() && EventVisual->IsTriggerEffectVisible()) ||
                 !Test.TestTrue(TEXT("B4 PIE trigger event damage identity exists in the D1/D2 combat queue"),
                     QueuedDamage && QueuedDamage->ProjectileId == Event.MineId &&
                     QueuedDamage->ShooterId == Event.MineId &&
