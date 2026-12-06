@@ -184,6 +184,23 @@ projectile/damage/condition cues=11/29/9
 
 Capture polish 说明：原始 300 帧中，索引 `1/5/13/14/37/44/56/74` 错捕到 editor overview（`1082x557`）。最终序列仅用各自前一张真实 game-viewport 帧替换这 8 项；原始捕获目录未修改。其他帧保持原样，ffmpeg 不再发生 runtime resolution reconfiguration。
 
+## 最终源代码复核录像（2026-12-06 21:49，Asia/Shanghai）
+
+主代理在最终提交 `5597825`（含更短 V/O 单位标签）之后，重新运行真实 RHI 捕获：
+
+- 最终录像：`game/Saved/M2D3/M2D3_issue80_presentation_master_review_20261206.mp4`
+- Contact sheet：`game/Saved/M2D3/M2D3_issue80_contact_sheet_master_review_20261206.png`
+- 原始本次捕获：`game/Saved/M2D3/d3_frames_20261206_214947/`，300 张 PNG。
+- 交付视频序列：`game/Saved/M2D3/d3_frames_master_review_20261206_214947/`，300 张 PNG，1274x682。
+- 事件和帧时间线：`d3_event_timeline_20261206_214947.csv`、`d3_frame_timeline_20261206_214947.csv`。
+- 最终源码 RHI automation：`game/Saved/M2D3/automation-d3-visual-capture-20261206-master-review.log`。
+
+RHI test 1/1 成功，300/300 帧非空；统计为 moved=12、incap=6、projectile/damage/condition cues=11/29/9。录像编码为 H.264/yuv420p、1274x682、30 FPS、10 秒。
+
+原始捕获中帧 1、5、13、14、37、44、56、74 是 1082x557 的 editor overview；交付序列只在这 8 个索引复用前一张 1274x682 的真实 viewport 帧。其余帧不变，原始 300 帧保持完整。
+
+最终源码复核日志：D3 targeted 3/3、全 M2 37/37、全 M1 14/14、Framework 2/2，分别见 `automation-d3-targeted-20261206-master-review.log`、`automation-m2-full-20261206-master-review.log`、`automation-m1-full-20261206-master-review.log`、`automation-framework-full-20261206-master-review.log`。Win64 Development Editor/Game 最终构建成功，见上方 `final3` 构建日志。
+
 ## 当前验证记录（2026-12-06）
 
 - `HOMG2Editor Win64 Development`：成功；`game/Saved/M2D3/build-editor-20261206-d3-final3.log`。
