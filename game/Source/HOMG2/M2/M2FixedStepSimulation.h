@@ -9,6 +9,7 @@ class UUnitModel;
 class UM2NavigationController;
 class UM2TacticalDecisionSubsystem;
 class UM2CombatSimulationSubsystem;
+class UM2TeamCoordinationSubsystem;
 struct FM2LocalUnitObservation;
 struct FM2TacticalActionDecision;
 
@@ -176,6 +177,7 @@ public:
     void SetNavigationController(UM2NavigationController* InController);
     void SetLocalObservationSubsystem(class UM2LocalPerceptionSubsystem* InSubsystem);
     void SetTacticalDecisionSubsystem(UM2TacticalDecisionSubsystem* InSubsystem);
+    void SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem);
     void SetCombatSimulationSubsystem(UM2CombatSimulationSubsystem* InSubsystem);
 #if WITH_DEV_AUTOMATION_TESTS
     void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
@@ -184,11 +186,13 @@ public:
 #endif
     void ClearNavigationController();
     void ClearTacticalDecisionSubsystem();
+    void ClearCoordinationSubsystem();
     void ClearCombatSimulationSubsystem();
     UM2NavigationController* GetNavigationController() const { return NavigationController; }
     UM2LocalPerceptionSubsystem* GetLocalObservationSubsystem() const { return LocalObservationSubsystem; }
     UM2TacticalDecisionSubsystem* GetTacticalDecisionSubsystem() const { return TacticalDecisionSubsystem; }
     UM2CombatSimulationSubsystem* GetCombatSimulationSubsystem() const { return CombatSimulationSubsystem; }
+    UM2TeamCoordinationSubsystem* GetCoordinationSubsystem() const { return CoordinationSubsystem; }
 
 private:
     struct FParticipantRuntimeState
@@ -220,6 +224,8 @@ private:
     TObjectPtr<UM2TacticalDecisionSubsystem> TacticalDecisionSubsystem;
     UPROPERTY(Transient)
     TObjectPtr<UM2CombatSimulationSubsystem> CombatSimulationSubsystem;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2TeamCoordinationSubsystem> CoordinationSubsystem;
     TMap<FGuid, FParticipantRuntimeState> RuntimeStates;
     TArray<FGuid> SortedParticipantIds;
     TArray<FM2FixedStepDiagnostic> DiagnosticRing;

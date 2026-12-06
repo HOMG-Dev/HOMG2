@@ -220,6 +220,7 @@ public:
             }
             // Keep ClockWorld valid for deployment commands. The scenario runs synchronously
             // inside one latent command, so the real-time phase timer cannot tick mid-run.
+            Simulation->ClearCoordinationSubsystem();
             Simulation->SetTestAutomaticTickEnabled(false);
             if (Simulation->IsRunning())
             {

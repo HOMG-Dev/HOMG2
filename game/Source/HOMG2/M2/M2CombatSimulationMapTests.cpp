@@ -250,6 +250,7 @@ private:
 
         Simulation->ClearNavigationController();
         Simulation->ClearTacticalDecisionSubsystem();
+        Simulation->ClearCoordinationSubsystem();
         Simulation->ClearParticipantDecisionPolicy();
         Simulation->SetLocalObservationSubsystem(Perception);
         Simulation->SetCombatSimulationSubsystem(Combat);

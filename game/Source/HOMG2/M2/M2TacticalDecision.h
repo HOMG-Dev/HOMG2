@@ -21,6 +21,7 @@ enum class EM2TacticalPreference : uint8
 };
 
 struct FM2ParticipantDecisionInput;
+class UM2TeamCoordinationSubsystem;
 
 struct HOMG2_API FM2BattalionOrder
 {
@@ -119,6 +120,8 @@ public:
     bool Configure(const FM2TacticalConfiguration& InConfiguration);
     bool IsConfigured() const;
     void ResetRun();
+    void SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem);
+    UM2TeamCoordinationSubsystem* GetCoordinationSubsystem() const { return CoordinationSubsystem; }
 
     // Orders are already mapped to M2-owned types by the M1 boundary. Invalid/duplicate orders
     // are rejected atomically; a material change invalidates retained actions immediately.
@@ -181,6 +184,8 @@ private:
     TArray<FM2TacticalDecisionEvent> DecisionEvents;
     uint32 OrdersChecksum = 0;
     uint32 DecisionChecksum = 2166136261u;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2TeamCoordinationSubsystem> CoordinationSubsystem;
     int32 OrdersRevision = 0;
     bool bConfigured = false;
 #if WITH_DEV_AUTOMATION_TESTS

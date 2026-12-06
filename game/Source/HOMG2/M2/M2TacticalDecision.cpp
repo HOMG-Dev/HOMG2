@@ -2,6 +2,7 @@
 
 #include "Engine/World.h"
 #include "M2/M2FixedStepSimulation.h"
+#include "M2/M2TeamCoordination.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 
@@ -179,6 +180,11 @@ void UM2TacticalDecisionSubsystem::ResetRun()
     ParticipantStates.Reset();
     DecisionEvents.Reset();
     DecisionChecksum = UtilityFnv32Offset;
+}
+
+void UM2TacticalDecisionSubsystem::SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem)
+{
+    CoordinationSubsystem = InSubsystem;
 }
 
 bool UM2TacticalDecisionSubsystem::SetBattalionOrders(const TConstArrayView<FM2BattalionOrder> InOrders,
@@ -729,6 +735,69 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
     AddComponent(TEXT("equipment"), EquipmentFit, 0.48f,
         FString::Printf(TEXT("kind=%d range=%.1f goal-threat-distance=%.1f"),
             static_cast<int32>(Input.Current.Equipment.Kind), EquipmentRange, GoalThreatDistance));
+    if (CoordinationSubsystem && CoordinationSubsystem->AreSharedSignalsEnabled())
+    {
+        const EM2CoordinationRole Role = CoordinationSubsystem->GetRole(Input.Current.MemberId);
+        if (Role != EM2CoordinationRole::None)
+        {
+            float RoleFit = 0.f;
+            if (Role == EM2CoordinationRole::Mover)
+            {
+                RoleFit = Action == EM2LocalCandidateKind::Advance || Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
+                    Action == EM2LocalCandidateKind::SeekCover ? 1.f : (Action == EM2LocalCandidateKind::Disengage ? -0.8f : -1.f);
+            }
+            else
+            {
+                RoleFit = Action == EM2LocalCandidateKind::Hold ? 1.f :
+                    (Action == EM2LocalCandidateKind::SeekCover ? -0.45f : -1.f);
+            }
+            AddComponent(TEXT("team_role"), RoleFit, CoordinationSubsystem->GetConfiguration().RoleScoreWeight,
+                FString::Printf(TEXT("role=%s local-shared-signal"), *UM2TeamCoordinationSubsystem::RoleText(Role)));
+        }
+
+        int32 LocallyReadMovingAllies = 0;
+        int32 LocallyReadSupportingAllies = 0;
+        if (Input.Observation)
+        {
+            for (const FM2LocalObservedMember& Ally : Input.Observation->Allies)
+            {
+                const FM2TeamCoordinationSignal* Signal = CoordinationSubsystem->FindLocalSignal(
+                    Input.Current.MemberId, Ally.MemberId);
+                if (!Signal)
+                {
+                    continue;
+                }
+                LocallyReadMovingAllies += Signal->Role == EM2CoordinationRole::Mover ? 1 : 0;
+                LocallyReadSupportingAllies += Signal->Role == EM2CoordinationRole::FireSupport ? 1 : 0;
+            }
+        }
+
+        if (Role == EM2CoordinationRole::FireSupport && LocallyReadMovingAllies > 0)
+        {
+            const float CoverSignalFit = Action == EM2LocalCandidateKind::Hold ? 1.f :
+                (Action == EM2LocalCandidateKind::SeekCover ? -0.25f : -0.75f);
+            AddComponent(TEXT("ally_signal"), CoverSignalFit, 0.24f,
+                FString::Printf(TEXT("locally-observed-movers=%d"), LocallyReadMovingAllies));
+        }
+        else if (Role == EM2CoordinationRole::Mover && LocallyReadSupportingAllies > 0)
+        {
+            const float PushSignalFit = Action == EM2LocalCandidateKind::Advance || Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
+                Action == EM2LocalCandidateKind::SeekCover ? 1.f : -0.5f;
+            AddComponent(TEXT("ally_signal"), PushSignalFit, 0.24f,
+                FString::Printf(TEXT("locally-observed-supporters=%d"), LocallyReadSupportingAllies));
+        }
+
+        if (Action == EM2LocalCandidateKind::SeekCover && CoverId.IsValid() && Input.Observation)
+        {
+            FGuid LeaseOwner;
+            if (CoordinationSubsystem->HasActiveCoverLeaseFromLocalAlly(Input.Current.MemberId, CoverId,
+                *Input.Observation, Input.StepIndex, LeaseOwner))
+            {
+                AddComponent(TEXT("cover_lease"), -1.f, CoordinationSubsystem->GetConfiguration().CoverLeaseScoreWeight,
+                    FString::Printf(TEXT("reserved-by-local-ally=%s"), *LeaseOwner.ToString(EGuidFormats::Short)));
+            }
+        }
+    }
     AddComponent(TEXT("noise"), NoiseRaw, 0.025f, TEXT("deterministic seeded tie-break"));
 
     Evaluation.ScoreBreakdown = MakeScoreBreakdown(Evaluation.Components);

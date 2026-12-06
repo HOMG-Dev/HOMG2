@@ -8,6 +8,7 @@
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
+#include "M2/M2TeamCoordination.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
@@ -59,6 +60,7 @@ public:
     UM2LocalPerceptionSubsystem* GetM2LocalPerceptionSubsystem() const;
     UM2TacticalDecisionSubsystem* GetM2TacticalDecisionSubsystem() const;
     UM2CombatSimulationSubsystem* GetM2CombatSimulationSubsystem() const;
+    UM2TeamCoordinationSubsystem* GetM2TeamCoordinationSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
@@ -93,6 +95,9 @@ private:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Combat", meta = (AllowPrivateAccess = "true"))
     FM2CombatSimulationConfiguration M2CombatSimulationConfiguration;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Coordination", meta = (AllowPrivateAccess = "true"))
+    FM2TeamCoordinationConfiguration M2TeamCoordinationConfiguration;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;

@@ -196,7 +196,8 @@ void UM2CombatSimulationSubsystem::BuildOrderedSamples(
 
 bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
     TConstArrayView<FUnitSimulationSnapshot> Samples,
-    const TMap<FGuid, FM2LocalUnitObservation>& Observations)
+    const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+    const TMap<FGuid, bool>* FireEligibility)
 {
     LastProcessedStepIndex = StepIndex;
     if (!IsConfigured())
@@ -225,6 +226,18 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
             AddDiagnostic(StepIndex, StepSeed, Shooter->MemberId, EM2CombatDiagnosticCode::ShooterDead,
                 FGuid(), TEXT("dead-shooter-not-eligible"));
             continue;
+        }
+
+        if (FireEligibility)
+        {
+            const bool* Eligible = FireEligibility->Find(Shooter->MemberId);
+            if (!Eligible || !*Eligible)
+            {
+                AddDiagnostic(StepIndex, StepSeed, Shooter->MemberId,
+                    EM2CombatDiagnosticCode::CoordinationRestricted, FGuid(),
+                    TEXT("coordination-role-not-fire-support"));
+                continue;
+            }
         }
 
         const FM2LocalUnitObservation* Observation = Observations.Find(Shooter->MemberId);
@@ -769,6 +782,7 @@ FString UM2CombatSimulationSubsystem::DiagnosticCodeText(EM2CombatDiagnosticCode
     case EM2CombatDiagnosticCode::TargetInvalid: return TEXT("TargetInvalid");
     case EM2CombatDiagnosticCode::LosQueryFailed: return TEXT("LosQueryFailed");
     case EM2CombatDiagnosticCode::ShooterDead: return TEXT("ShooterDead");
+    case EM2CombatDiagnosticCode::CoordinationRestricted: return TEXT("CoordinationRestricted");
     default: return TEXT("Unknown");
     }
 }

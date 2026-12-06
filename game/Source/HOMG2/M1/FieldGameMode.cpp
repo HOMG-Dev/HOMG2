@@ -11,6 +11,7 @@
 #include "M2/M2SceneService.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
+#include "M2/M2TeamCoordination.h"
 #include "M2/M2UnitMarker.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "Engine/World.h"
@@ -937,6 +938,12 @@ UM2CombatSimulationSubsystem* AFieldGameMode::GetM2CombatSimulationSubsystem() c
 	return World ? World->GetSubsystem<UM2CombatSimulationSubsystem>() : nullptr;
 }
 
+UM2TeamCoordinationSubsystem* AFieldGameMode::GetM2TeamCoordinationSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2TeamCoordinationSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1060,6 +1067,7 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	Simulation->ClearNavigationController();
 	Simulation->SetLocalObservationSubsystem(nullptr);
 	Simulation->ClearTacticalDecisionSubsystem();
+	Simulation->ClearCoordinationSubsystem();
 	Simulation->ClearCombatSimulationSubsystem();
 	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
 	FM2TacticalConfiguration TacticalConfiguration;
@@ -1069,7 +1077,14 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 		UE_LOG(LogTemp, Error, TEXT("M2 tactical decision subsystem failed to configure"));
 		return false;
 	}
+	UM2TeamCoordinationSubsystem* Coordination = GetM2TeamCoordinationSubsystem();
+	if (!Coordination || !Coordination->Configure(M2TeamCoordinationConfiguration))
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 team coordination subsystem failed to configure"));
+		return false;
+	}
 	Simulation->SetTacticalDecisionSubsystem(TacticalDecision);
+	Simulation->SetCoordinationSubsystem(Coordination);
 	SyncM2BattalionOrders(MatchSession ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{});
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
