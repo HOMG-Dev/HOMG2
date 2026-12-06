@@ -86,6 +86,7 @@ void AM2SceneService::RefreshScene()
     Covers.Reset();
     Routes.Reset();
     Wires.Reset();
+    Mines.Reset();
     DebugMarkers.Reset();
     Composition = FM2SceneCompositionSnapshot();
 
@@ -211,6 +212,24 @@ void AM2SceneService::RefreshScene()
         Composition.Wires.Add(Snapshot);
     }
 
+    for (TActorIterator<AM2SceneMine> It(World); It; ++It)
+    {
+        if (!RecordId(*It))
+        {
+            continue;
+        }
+        Mines.Add(*It);
+        FM2MineSnapshot Snapshot;
+        Snapshot.Id = It->GetStableId();
+        Snapshot.Kind = It->GetMineKind();
+        Snapshot.Location = It->GetActorLocation();
+        Snapshot.TriggerRadius = It->GetTriggerRadius();
+        Snapshot.OwnerTeam = It->GetOwnerTeam();
+        Snapshot.bConsumed = It->IsConsumed();
+        Snapshot.Label = It->GetSceneLabel();
+        Composition.Mines.Add(Snapshot);
+    }
+
     for (TActorIterator<AM2SceneDebugMarker> It(World); It; ++It)
     {
         if (!RecordId(*It))
@@ -230,12 +249,23 @@ void AM2SceneService::RefreshScene()
         return Left.Id.ToString(EGuidFormats::DigitsWithHyphens) <
             Right.Id.ToString(EGuidFormats::DigitsWithHyphens);
     });
+    Mines.Sort([](const AM2SceneMine& Left, const AM2SceneMine& Right)
+    {
+        return Left.GetStableId().ToString(EGuidFormats::DigitsWithHyphens) <
+            Right.GetStableId().ToString(EGuidFormats::DigitsWithHyphens);
+    });
+    Composition.Mines.Sort([](const FM2MineSnapshot& Left, const FM2MineSnapshot& Right)
+    {
+        return Left.Id.ToString(EGuidFormats::DigitsWithHyphens) <
+            Right.Id.ToString(EGuidFormats::DigitsWithHyphens);
+    });
     Composition.DebugMarkerCount = DebugMarkers.Num();
 
     UE_LOG(LogTemp, Display,
-        TEXT("M2 scene discovered: spawns=%d targets=%d blockers=%d covers=%d routes=%d debugMarkers=%d"),
+        TEXT("M2 scene discovered: spawns=%d targets=%d blockers=%d covers=%d routes=%d wires=%d mines=%d debugMarkers=%d"),
         Composition.SpawnPoints.Num(), Composition.Targets.Num(), Composition.Blockers.Num(),
-        Composition.Covers.Num(), Composition.Routes.Num(), Composition.DebugMarkerCount);
+        Composition.Covers.Num(), Composition.Routes.Num(), Composition.Wires.Num(),
+        Composition.Mines.Num(), Composition.DebugMarkerCount);
 }
 
 bool AM2SceneService::IsSceneComplete(FString& OutDiagnostic) const
@@ -343,6 +373,13 @@ bool AM2SceneService::QueryLineOfSight(const FVector& From, const FVector& To, F
         if (IsValid(Wire) && Wire->IsWireAvailable())
         {
             QueryParams.AddIgnoredActor(Wire);
+        }
+    }
+    for (const TObjectPtr<AM2SceneMine>& Mine : Mines)
+    {
+        if (IsValid(Mine))
+        {
+            QueryParams.AddIgnoredActor(Mine);
         }
     }
 
@@ -889,6 +926,105 @@ AM2SceneRoute* AM2SceneService::FindRouteById(const FGuid& RouteId) const
         if (IsValid(Route) && Route->GetStableId() == RouteId)
         {
             return Route;
+        }
+    }
+    return nullptr;
+}
+
+AM2SceneMine* AM2SceneService::PlaceMine(const FVector& Location, const EM2MineKind Kind,
+    const EUnitTeam OwnerTeam, const float TriggerRadius, const FGuid& InStableId)
+{
+    UWorld* World = GetWorld();
+    if (!World || !FMath::IsFinite(Location.X) || !FMath::IsFinite(Location.Y) ||
+        !FMath::IsFinite(Location.Z) || !FMath::IsFinite(TriggerRadius) || TriggerRadius <= 0.f)
+    {
+        return nullptr;
+    }
+
+    const FGuid MineId = InStableId.IsValid() ? InStableId : FGuid::NewGuid();
+    if (AM2SceneMine* Existing = FindMineById(MineId))
+    {
+        Existing->SetMineKind(Kind);
+        Existing->SetOwnerTeam(OwnerTeam);
+        Existing->SetTriggerRadius(TriggerRadius);
+        Existing->SetConsumed(false);
+        RefreshScene();
+        return Existing;
+    }
+
+    const FTransform Transform(FRotator::ZeroRotator, Location);
+    AM2SceneMine* Mine = World->SpawnActorDeferred<AM2SceneMine>(
+        AM2SceneMine::StaticClass(), Transform, this, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+    if (!Mine)
+    {
+        return nullptr;
+    }
+    Mine->SetStableId(MineId);
+    Mine->SetSceneLabel(FString::Printf(TEXT("M2 %s Mine %s"),
+        Kind == EM2MineKind::AntiPersonnel ? TEXT("AP") : TEXT("AT"),
+        *MineId.ToString(EGuidFormats::Short)));
+    Mine->SetMineKind(Kind);
+    Mine->SetOwnerTeam(OwnerTeam);
+    Mine->SetTriggerRadius(TriggerRadius);
+    Mine->FinishSpawning(Transform);
+    Mine->SetConsumed(false);
+    RefreshScene();
+    return Mine;
+}
+
+bool AM2SceneService::SetMineConsumed(const FGuid& MineId, const bool bConsumed)
+{
+    AM2SceneMine* Mine = FindMineById(MineId);
+    if (!Mine)
+    {
+        return false;
+    }
+    Mine->SetConsumed(bConsumed);
+    for (FM2MineSnapshot& Snapshot : Composition.Mines)
+    {
+        if (Snapshot.Id == MineId)
+        {
+            Snapshot.bConsumed = Mine->IsConsumed();
+            break;
+        }
+    }
+    return true;
+}
+
+bool AM2SceneService::RemoveMine(const FGuid& MineId, const bool bDestroyActor)
+{
+    AM2SceneMine* Mine = FindMineById(MineId);
+    if (!Mine)
+    {
+        return false;
+    }
+    if (bDestroyActor)
+    {
+        Mine->Destroy();
+        RefreshScene();
+    }
+    else
+    {
+        Mine->SetConsumed(true);
+        for (FM2MineSnapshot& Snapshot : Composition.Mines)
+        {
+            if (Snapshot.Id == MineId)
+            {
+                Snapshot.bConsumed = true;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+AM2SceneMine* AM2SceneService::FindMineById(const FGuid& MineId) const
+{
+    for (const TObjectPtr<AM2SceneMine>& Mine : Mines)
+    {
+        if (IsValid(Mine) && Mine->GetStableId() == MineId)
+        {
+            return Mine;
         }
     }
     return nullptr;

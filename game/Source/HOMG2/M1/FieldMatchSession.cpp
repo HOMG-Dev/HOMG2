@@ -285,7 +285,16 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidSkillTarget", "技能目标超出战场范围。");
 		return Result;
 	}
-	State.SkillPreviews.Add({PendingSkill, Location});
+	const int32 PreviewOrdinal = State.SkillPreviews.Num();
+	const uint32 RoundSalt = static_cast<uint32>(State.Round * 2654435761u);
+	const uint32 LocationX = static_cast<uint32>(FMath::RoundToInt(Location.X * 10.0f));
+	const uint32 LocationY = static_cast<uint32>(FMath::RoundToInt(Location.Y * 10.0f));
+	const FGuid StableId(
+		State.SessionId.A ^ RoundSalt ^ static_cast<uint32>(PendingSkill) ^ static_cast<uint32>(PreviewOrdinal + 1),
+		State.SessionId.B ^ LocationX ^ 0xB4002001u,
+		State.SessionId.C ^ LocationY ^ 0xB4002002u,
+		State.SessionId.D ^ static_cast<uint32>(FMath::RoundToInt(Location.Z * 10.0f)) ^ 0xB4002003u);
+	State.SkillPreviews.Add({PendingSkill, Location, StableId});
 	PendingSkill = EFieldSkillType::None;
 	Changed.Broadcast();
 	return Result;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "MassEntityManager.h"
 #include "Framework/UnitSnapshot.h"
@@ -52,6 +53,10 @@ struct HOMG2_API FUnitSpawnDefinition
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit")
     FUnitEquipmentProfile Equipment;
+
+    // Gameplay classification used by authored triggers such as mines.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit")
+    FGameplayTagContainer TriggerTags;
 };
 
 USTRUCT(BlueprintType)
@@ -86,6 +91,9 @@ struct HOMG2_API FUnitSimulationSnapshot
 
     UPROPERTY(BlueprintReadOnly, Category = "Unit")
     FUnitEquipmentProfile Equipment;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Unit")
+    FGameplayTagContainer TriggerTags;
 };
 
 enum class EUnitDamageApplicationStatus : uint8
@@ -158,6 +166,7 @@ public:
         float CurrentOrganization, float MaximumOrganization);
 #if WITH_DEV_AUTOMATION_TESTS
     bool SetUnitStateForTest(FGuid Id, float CurrentHealth, float CurrentOrganization);
+    bool SetUnitTriggerTagsForTest(FGuid Id, const FGameplayTagContainer& Tags);
 #endif
 
     DECLARE_EVENT_OneParam(UUnitModel, FChanged, FGuid);
@@ -173,5 +182,6 @@ private:
     UPROPERTY() TObjectPtr<UMassEntitySubsystem> Mass;
     FMassArchetypeHandle Archetype;
     TMap<FGuid, FMassEntityHandle> Units;
+    TMap<FGuid, FGameplayTagContainer> UnitTriggerTags;
     TSet<FGuid> ProcessedDamageEventIds;
 };

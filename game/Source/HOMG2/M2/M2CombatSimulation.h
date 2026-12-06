@@ -197,6 +197,10 @@ public:
 
     void ResetRun();
 
+    // Canonical ingress for non-projectile damage sources (for example mines).
+    // The event is admitted once by DamageEventId and enters the same D2 queue/checksum.
+    bool AppendExternalDamageEvent(const FM2CombatDamageEvent& Event, FString* OutDiagnostic = nullptr);
+
     const FM2CombatSimulationConfiguration& GetConfiguration() const { return Configuration; }
     AM2SceneService* GetSceneService() const { return SceneService; }
     const TArray<FM2CombatProjectileEvent>& GetProjectileEvents() const { return ProjectileEvents; }
@@ -259,6 +263,7 @@ private:
     TArray<FM2CombatDiagnostic> Diagnostics;
     TMap<FGuid, int32> LastFireStepByShooter;
     TSet<FGuid> ResolvedProjectileIds;
+    TSet<FGuid> DamageEventIds;
     uint32 ProjectileChecksum = 2166136261u;
     uint32 DamageChecksum = 2166136261u;
     uint32 DiagnosticChecksum = 2166136261u;

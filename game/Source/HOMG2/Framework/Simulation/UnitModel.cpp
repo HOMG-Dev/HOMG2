@@ -38,6 +38,7 @@ void UUnitModel::Deinitialize()
     // World-scoped Mass manager owns any fallback teardown. GameMode still performs
     // explicit match cleanup so stale IDs cannot survive a normal restart.
     Units.Reset();
+    UnitTriggerTags.Reset();
     ProcessedDamageEventIds.Reset();
     Archetype = FMassArchetypeHandle();
     Mass = nullptr;
@@ -94,6 +95,7 @@ FGuid UUnitModel::CreateEntity(const FUnitSpawnDefinition& Definition)
     Equipment.Damage = Definition.Equipment.Damage;
     Equipment.Range = Definition.Equipment.Range;
     Equipment.Radius = Definition.Equipment.Radius;
+    UnitTriggerTags.Add(Definition.MemberId, Definition.TriggerTags);
     Units.Add(Definition.MemberId, Entity);
     Changed.Broadcast(Definition.MemberId);
     return Definition.MemberId;
@@ -280,6 +282,7 @@ bool UUnitModel::DestroyUnit(FGuid Id)
     if (!CanWrite()) return false;
     FMassEntityHandle Entity;
     if (!Units.RemoveAndCopyValue(Id, Entity)) return false;
+    UnitTriggerTags.Remove(Id);
     Mass->GetMutableEntityManager().DestroyEntity(Entity);
     Changed.Broadcast(Id);
     return true;
@@ -321,6 +324,10 @@ bool UUnitModel::ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out
     Out.Equipment.Damage = Equipment.Damage;
     Out.Equipment.Range = Equipment.Range;
     Out.Equipment.Radius = Equipment.Radius;
+    if (const FGameplayTagContainer* Tags = UnitTriggerTags.Find(MemberId))
+    {
+        Out.TriggerTags = *Tags;
+    }
     return Out.MemberId == MemberId;
 }
 
@@ -369,6 +376,16 @@ bool UUnitModel::SetUnitStateForTest(FGuid Id, float CurrentHealth, float Curren
     auto& Organization = Manager.GetFragmentDataChecked<FUnitOrganizationFragment>(*Entity);
     Health.Current = FMath::Clamp(CurrentHealth, 0.f, Health.Maximum);
     Organization.Current = FMath::Clamp(CurrentOrganization, 0.f, Organization.Maximum);
+    Changed.Broadcast(Id);
+    return true;
+}
+bool UUnitModel::SetUnitTriggerTagsForTest(FGuid Id, const FGameplayTagContainer& Tags)
+{
+    if (!CanWrite() || !Units.Contains(Id))
+    {
+        return false;
+    }
+    UnitTriggerTags.Add(Id, Tags);
     Changed.Broadcast(Id);
     return true;
 }
