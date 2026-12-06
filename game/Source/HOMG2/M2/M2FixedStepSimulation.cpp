@@ -1,6 +1,7 @@
 #include "M2/M2FixedStepSimulation.h"
 
 #include "Engine/World.h"
+#include "M2/M2CombatSimulation.h"
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
@@ -177,6 +178,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     if (TacticalDecisionSubsystem)
     {
         TacticalDecisionSubsystem->ResetRun();
+    }
+    if (CombatSimulationSubsystem)
+    {
+        CombatSimulationSubsystem->ResetRun();
     }
     bRunning = true;
     RefreshSummary();
@@ -371,6 +376,28 @@ void UM2FixedStepSimulation::SetTacticalDecisionSubsystem(UM2TacticalDecisionSub
     }
 }
 
+void UM2FixedStepSimulation::SetCombatSimulationSubsystem(UM2CombatSimulationSubsystem* InSubsystem)
+{
+    if (CombatSimulationSubsystem && CombatSimulationSubsystem != InSubsystem)
+    {
+        CombatSimulationSubsystem->ResetRun();
+    }
+    CombatSimulationSubsystem = InSubsystem;
+    if (CombatSimulationSubsystem)
+    {
+        CombatSimulationSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearCombatSimulationSubsystem()
+{
+    if (CombatSimulationSubsystem)
+    {
+        CombatSimulationSubsystem->ResetRun();
+    }
+    CombatSimulationSubsystem = nullptr;
+}
+
 void UM2FixedStepSimulation::ClearTacticalDecisionSubsystem()
 {
     if (TacticalDecisionSubsystem)
@@ -443,6 +470,11 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     if (TacticalDecisionSubsystem && LocalObservationSubsystem)
     {
         TacticalDecisionSubsystem->UpdateDecisions(
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
+    }
+    if (CombatSimulationSubsystem && LocalObservationSubsystem)
+    {
+        CombatSimulationSubsystem->ProcessFire(
             InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
     }
 

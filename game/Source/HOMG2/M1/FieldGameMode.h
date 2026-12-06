@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M2/M2CombatSimulation.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
@@ -57,6 +58,7 @@ public:
     UM2NavigationController* GetM2NavigationController() const;
     UM2LocalPerceptionSubsystem* GetM2LocalPerceptionSubsystem() const;
     UM2TacticalDecisionSubsystem* GetM2TacticalDecisionSubsystem() const;
+    UM2CombatSimulationSubsystem* GetM2CombatSimulationSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
@@ -88,6 +90,9 @@ private:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Navigation", meta = (AllowPrivateAccess = "true"))
     FM2NavigationConfiguration M2NavigationConfiguration;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Combat", meta = (AllowPrivateAccess = "true"))
+    FM2CombatSimulationConfiguration M2CombatSimulationConfiguration;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;

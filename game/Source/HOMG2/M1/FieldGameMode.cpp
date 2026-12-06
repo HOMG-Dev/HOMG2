@@ -931,6 +931,12 @@ UM2TacticalDecisionSubsystem* AFieldGameMode::GetM2TacticalDecisionSubsystem() c
 	return World ? World->GetSubsystem<UM2TacticalDecisionSubsystem>() : nullptr;
 }
 
+UM2CombatSimulationSubsystem* AFieldGameMode::GetM2CombatSimulationSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2CombatSimulationSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1054,6 +1060,7 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	Simulation->ClearNavigationController();
 	Simulation->SetLocalObservationSubsystem(nullptr);
 	Simulation->ClearTacticalDecisionSubsystem();
+	Simulation->ClearCombatSimulationSubsystem();
 	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
@@ -1077,6 +1084,16 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 			return false;
 		}
 		SceneService->RefreshScene();
+		if (UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem();
+			Combat && Combat->Configure(SceneService, M2CombatSimulationConfiguration))
+		{
+			Simulation->SetCombatSimulationSubsystem(Combat);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 combat simulation failed to configure on a scene-backed world"));
+			return false;
+		}
 		if (UM2NavigationController* NavigationController = GetM2NavigationController();
 			NavigationController && NavigationController->Configure(
 				SceneService, M2NavigationConfiguration, M2FixedStepConfiguration.FixedStepSeconds))
@@ -1144,6 +1161,7 @@ void AFieldGameMode::ClearM2Forces()
 		Simulation->ClearNavigationController();
 		Simulation->SetLocalObservationSubsystem(nullptr);
 		Simulation->ClearTacticalDecisionSubsystem();
+		Simulation->ClearCombatSimulationSubsystem();
 	}
 	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
 	{
@@ -1153,6 +1171,10 @@ void AFieldGameMode::ClearM2Forces()
 	if (UM2LocalPerceptionSubsystem* Perception = GetM2LocalPerceptionSubsystem())
 	{
 		Perception->ResetObservations();
+	}
+	if (UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem())
+	{
+		Combat->ResetRun();
 	}
 	if (UM2NavigationController* NavigationController = GetM2NavigationController())
 	{
