@@ -5,6 +5,7 @@
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
+#include "M2/M2TeamCoordination.h"
 #include "Stats/Stats.h"
 
 DECLARE_CYCLE_STAT(TEXT("M2 Fixed Step Tick"), STAT_M2FixedStepSimulation, STATGROUP_Tickables);
@@ -182,6 +183,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     if (CombatSimulationSubsystem)
     {
         CombatSimulationSubsystem->ResetRun();
+    }
+    if (CoordinationSubsystem)
+    {
+        CoordinationSubsystem->ResetRun();
     }
     bRunning = true;
     RefreshSummary();
@@ -367,12 +372,44 @@ void UM2FixedStepSimulation::SetTacticalDecisionSubsystem(UM2TacticalDecisionSub
 {
     if (TacticalDecisionSubsystem && TacticalDecisionSubsystem != InSubsystem)
     {
+        TacticalDecisionSubsystem->SetCoordinationSubsystem(nullptr);
         TacticalDecisionSubsystem->ResetRun();
     }
     TacticalDecisionSubsystem = InSubsystem;
     if (TacticalDecisionSubsystem)
     {
+        TacticalDecisionSubsystem->SetCoordinationSubsystem(CoordinationSubsystem);
         TacticalDecisionSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem)
+{
+    if (CoordinationSubsystem && CoordinationSubsystem != InSubsystem)
+    {
+        CoordinationSubsystem->ResetRun();
+    }
+    CoordinationSubsystem = InSubsystem;
+    if (CoordinationSubsystem)
+    {
+        CoordinationSubsystem->ResetRun();
+    }
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->SetCoordinationSubsystem(CoordinationSubsystem);
+    }
+}
+
+void UM2FixedStepSimulation::ClearCoordinationSubsystem()
+{
+    if (CoordinationSubsystem)
+    {
+        CoordinationSubsystem->ResetRun();
+    }
+    CoordinationSubsystem = nullptr;
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->SetCoordinationSubsystem(nullptr);
     }
 }
 
@@ -402,10 +439,12 @@ void UM2FixedStepSimulation::ClearTacticalDecisionSubsystem()
 {
     if (TacticalDecisionSubsystem)
     {
+        TacticalDecisionSubsystem->SetCoordinationSubsystem(nullptr);
         TacticalDecisionSubsystem->ResetRun();
     }
     TacticalDecisionSubsystem = nullptr;
 }
+
 UUnitModel* UM2FixedStepSimulation::GetUnitModel() const
 {
     UWorld* World = GetWorld();
@@ -467,6 +506,12 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     {
         LocalObservationSubsystem->UpdateObservations(InStepIndex, Samples);
     }
+    if (CoordinationSubsystem && LocalObservationSubsystem)
+    {
+        CoordinationSubsystem->UpdateCoordination(
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(),
+            TacticalDecisionSubsystem, CombatSimulationSubsystem);
+    }
     if (TacticalDecisionSubsystem && LocalObservationSubsystem)
     {
         TacticalDecisionSubsystem->UpdateDecisions(
@@ -474,8 +519,11 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     }
     if (CombatSimulationSubsystem && LocalObservationSubsystem)
     {
+        const TMap<FGuid, bool>* FireEligibility = CoordinationSubsystem &&
+            CoordinationSubsystem->AreSharedSignalsEnabled()
+                ? &CoordinationSubsystem->GetFireEligibility() : nullptr;
         CombatSimulationSubsystem->ProcessFire(
-            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility);
     }
 
     TArray<FM2UnitDecisionIntent> Intents;

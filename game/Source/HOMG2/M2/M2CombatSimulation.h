@@ -31,7 +31,8 @@ enum class EM2CombatDiagnosticCode : uint8
     Resolved,
     TargetInvalid,
     LosQueryFailed,
-    ShooterDead
+    ShooterDead,
+    CoordinationRestricted
 };
 
 USTRUCT(BlueprintType)
@@ -191,7 +192,8 @@ public:
     // Consumes one immutable pre-commit sample set. It never mutates Mass state or reads VisibleIntel.
     bool ProcessFire(int32 StepIndex, uint32 StepSeed,
         TConstArrayView<FUnitSimulationSnapshot> Samples,
-        const TMap<FGuid, FM2LocalUnitObservation>& Observations);
+        const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+        const TMap<FGuid, bool>* FireEligibility = nullptr);
 
     void ResetRun();
 

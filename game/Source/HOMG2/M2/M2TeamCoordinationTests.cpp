@@ -1,0 +1,340 @@
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "CoreMinimal.h"
+#include "Engine/World.h"
+#include "Framework/Simulation/UnitModel.h"
+#include "M2/M2TeamCoordination.h"
+#include "M2/M2TacticalDecision.h"
+#include "Tests/AutomationCommon.h"
+
+namespace
+{
+constexpr uint32 CoordinationTestMemberA = 0xC3000001u;
+constexpr uint32 CoordinationTestMemberB = 0xC3000002u;
+constexpr uint32 CoordinationTestBattalion = 0xC3001001u;
+constexpr uint32 CoordinationTestStepSeed = 0xC300A001u;
+
+FGuid CoordinationGuid(uint32 Value)
+{
+    return FGuid(Value, 0xC3002000u, 0xC3003000u, 0xC3004000u);
+}
+
+FUnitSimulationSnapshot MakeCoordinationSample(const FGuid& MemberId, const FGuid& BattalionId,
+    const FVector& Location, float Health = 100.f)
+{
+    FUnitSimulationSnapshot Sample;
+    Sample.MemberId = MemberId;
+    Sample.BattalionId = BattalionId;
+    Sample.Team = EUnitTeam::Vanguard;
+    Sample.Location = Location;
+    Sample.CurrentHealth = Health;
+    Sample.MaximumHealth = 100.f;
+    Sample.Equipment.Kind = EUnitEquipmentKind::DirectFire;
+    Sample.Equipment.Damage = 20.f;
+    Sample.Equipment.Range = 1600.f;
+    Sample.Equipment.Radius = 0.f;
+    return Sample;
+}
+
+FM2LocalCandidate MakeCoordinationCandidate(const EM2LocalCandidateKind Kind, const FVector& Location,
+    const float PathCost, const FGuid& CoverId = FGuid(), const FGuid& RelatedMemberId = FGuid())
+{
+    FM2LocalCandidate Candidate;
+    Candidate.Kind = Kind;
+    Candidate.Location = Location;
+    Candidate.PathCost = PathCost;
+    Candidate.CoverId = CoverId;
+    Candidate.RelatedMemberId = RelatedMemberId;
+    Candidate.bFeasible = true;
+    Candidate.bNavigationProjected = true;
+    Candidate.bCompletePath = true;
+    Candidate.Reason = FString::Printf(TEXT("coordination-test:%s"),
+        *UM2TacticalDecisionSubsystem::ActionKindText(Kind));
+    Candidate.CoverageDiagnostic = TEXT("coordination-test:complete-path");
+    return Candidate;
+}
+
+FM2LocalUnitObservation MakeCoordinationObservation(const FUnitSimulationSnapshot& Observer,
+    const FUnitSimulationSnapshot& Ally, const FUnitSimulationSnapshot& Enemy, const FGuid& CoverId)
+{
+    FM2LocalUnitObservation Observation;
+    Observation.StepIndex = 0;
+    Observation.ObserverId = Observer.MemberId;
+    Observation.BattalionId = Observer.BattalionId;
+    Observation.Team = Observer.Team;
+    Observation.ObserverLocation = Observer.Location;
+    Observation.ObservationRadius = 3500.f;
+    Observation.bSceneBacked = true;
+
+    FM2LocalObservedMember AllyObservation;
+    AllyObservation.MemberId = Ally.MemberId;
+    AllyObservation.BattalionId = Ally.BattalionId;
+    AllyObservation.Team = Ally.Team;
+    AllyObservation.Location = Ally.Location;
+    AllyObservation.Distance = FVector::Dist2D(Observer.Location, Ally.Location);
+    Observation.Allies.Add(AllyObservation);
+
+    FM2LocalObservedMember EnemyObservation;
+    EnemyObservation.MemberId = Enemy.MemberId;
+    EnemyObservation.BattalionId = Enemy.BattalionId;
+    EnemyObservation.Team = Enemy.Team;
+    EnemyObservation.Location = Enemy.Location;
+    EnemyObservation.Distance = FVector::Dist2D(Observer.Location, Enemy.Location);
+    Observation.VisibleEnemies.Add(EnemyObservation);
+
+    Observation.Candidates.Add(MakeCoordinationCandidate(
+        EM2LocalCandidateKind::Hold, Observer.Location, 0.f, FGuid(), Enemy.MemberId));
+    Observation.Candidates.Add(MakeCoordinationCandidate(
+        EM2LocalCandidateKind::Advance, Observer.Location + FVector(500.f, 0.f, 0.f), 500.f,
+        FGuid(), Enemy.MemberId));
+    Observation.Candidates.Add(MakeCoordinationCandidate(
+        EM2LocalCandidateKind::ApproachVisibleThreat, Enemy.Location, EnemyObservation.Distance,
+        FGuid(), Enemy.MemberId));
+    Observation.Candidates.Add(MakeCoordinationCandidate(
+        EM2LocalCandidateKind::SeekCover, Observer.Location + FVector(450.f, -200.f, 0.f), 450.f,
+        CoverId, Enemy.MemberId));
+    Observation.Candidates.Add(MakeCoordinationCandidate(
+        EM2LocalCandidateKind::Disengage, Observer.Location + FVector(-450.f, 200.f, 0.f), 450.f,
+        FGuid(), Enemy.MemberId));
+    Observation.CoverageDiagnostic = TEXT("coordination-test:scene-backed");
+    return Observation;
+}
+
+FM2BattalionOrder MakeCoordinationOrder(const FGuid& BattalionId, const FVector& Target,
+    EM2TacticalPreference Tactic)
+{
+    FM2BattalionOrder Order;
+    Order.BattalionId = BattalionId;
+    Order.TargetLocation = Target;
+    Order.Type = EM2BattalionOrderType::Attack;
+    Order.Tactic = Tactic;
+    return Order;
+}
+
+const FM2TacticalActionEvaluation* FindCoordinationEvaluation(const FM2TacticalActionDecision& Decision,
+    EM2LocalCandidateKind Action, const FGuid& CoverId = FGuid())
+{
+    return Decision.Evaluations.FindByPredicate([Action, &CoverId](const FM2TacticalActionEvaluation& Evaluation)
+    {
+        return Evaluation.Action == Action && (!CoverId.IsValid() || Evaluation.CoverId == CoverId);
+    });
+}
+
+const FM2TacticalScoreComponent* FindCoordinationComponent(const FM2TacticalActionEvaluation& Evaluation,
+    const TCHAR* Name)
+{
+    return Evaluation.Components.FindByPredicate([Name](const FM2TacticalScoreComponent& Component)
+    {
+        return Component.Name == Name;
+    });
+}
+} // namespace
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2CoordinationRoleAndReplayTest,
+    "HOMG2.M2.Coordination.RoleSignalsFireEligibilityAndReplay",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create coordination test world"), Wrapper.CreateTestWorld(EWorldType::Game)))
+    {
+        return false;
+    }
+
+    UM2TeamCoordinationSubsystem* Coordination =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TeamCoordinationSubsystem>();
+    UM2TacticalDecisionSubsystem* Tactical =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
+        !TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
+        !TestTrue(TEXT("Configure coordination"), Coordination->Configure(FM2TeamCoordinationConfiguration{})) ||
+        !TestTrue(TEXT("Configure tactical scorer"), Tactical->Configure(FM2TacticalConfiguration{})))
+    {
+        return false;
+    }
+
+    const FGuid BattalionId = CoordinationGuid(CoordinationTestBattalion);
+    const FGuid MemberAId = CoordinationGuid(CoordinationTestMemberA);
+    const FGuid MemberBId = CoordinationGuid(CoordinationTestMemberB);
+    const FGuid EnemyId = CoordinationGuid(0xC3000003u);
+    const FGuid CoverId = CoordinationGuid(0xC3005001u);
+    const FUnitSimulationSnapshot MemberA = MakeCoordinationSample(MemberAId, BattalionId, FVector(0.f, 0.f, 60.f));
+    const FUnitSimulationSnapshot MemberB = MakeCoordinationSample(MemberBId, BattalionId, FVector(250.f, 120.f, 60.f));
+    const FUnitSimulationSnapshot Enemy = MakeCoordinationSample(EnemyId, CoordinationGuid(0xC3001002u),
+        FVector(1200.f, 0.f, 60.f));
+    TArray<FUnitSimulationSnapshot> Samples{MemberA, MemberB, Enemy};
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberAId, MakeCoordinationObservation(MemberA, MemberB, Enemy, CoverId));
+    Observations.Add(MemberBId, MakeCoordinationObservation(MemberB, MemberA, Enemy, CoverId));
+    Tactical->SetCoordinationSubsystem(Coordination);
+    Tactical->SetTestOrderPathOverride(true, 750.f);
+    if (!TestTrue(TEXT("Set aggressive coordination order"), Tactical->SetBattalionOrders(
+        {MakeCoordinationOrder(BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)})))
+    {
+        return false;
+    }
+
+    Coordination->UpdateCoordination(0, CoordinationTestStepSeed, Samples, Observations, Tactical, nullptr);
+    Tactical->UpdateDecisions(0, CoordinationTestStepSeed, Samples, Observations);
+    const FM2TacticalActionDecision* DecisionA = Tactical->GetDecision(MemberAId);
+    const FM2TacticalActionDecision* DecisionB = Tactical->GetDecision(MemberBId);
+    if (!TestNotNull(TEXT("Mover/supporter decisions exist"), DecisionA) ||
+        !TestNotNull(TEXT("Mover/supporter decisions exist"), DecisionB))
+    {
+        return false;
+    }
+
+    const EM2CoordinationRole RoleA = Coordination->GetRole(MemberAId);
+    const EM2CoordinationRole RoleB = Coordination->GetRole(MemberBId);
+    TestTrue(TEXT("Coordination forms one mover and one fire supporter"),
+        (RoleA == EM2CoordinationRole::Mover && RoleB == EM2CoordinationRole::FireSupport) ||
+        (RoleA == EM2CoordinationRole::FireSupport && RoleB == EM2CoordinationRole::Mover));
+    TestEqual(TEXT("Exactly one participant is fire eligible"), Coordination->GetFireEligibility().Num(), 1);
+    TestTrue(TEXT("Fire eligibility names the assigned supporter"),
+        Coordination->IsFireEligible(RoleA == EM2CoordinationRole::FireSupport ? MemberAId : MemberBId));
+    TestNotNull(TEXT("Mover receives local ally signal"), Coordination->FindLocalSignal(MemberAId, MemberBId));
+    TestNotNull(TEXT("Supporter receives local ally signal"), Coordination->FindLocalSignal(MemberBId, MemberAId));
+
+    const FM2TacticalActionDecision& MoverDecision = RoleA == EM2CoordinationRole::Mover ? *DecisionA : *DecisionB;
+    const FM2TacticalActionDecision& SupportDecision = RoleA == EM2CoordinationRole::FireSupport ? *DecisionA : *DecisionB;
+    TestTrue(TEXT("Mover action is an actual tactical movement"),
+        MoverDecision.Action == EM2LocalCandidateKind::Advance ||
+        MoverDecision.Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
+        MoverDecision.Action == EM2LocalCandidateKind::SeekCover);
+    TestEqual(TEXT("Fire supporter retains position while teammate moves"), SupportDecision.Action, EM2LocalCandidateKind::Hold);
+    if (const FM2TacticalActionEvaluation* MoverEvaluation = FindCoordinationEvaluation(
+        MoverDecision, MoverDecision.Action, MoverDecision.CoverId))
+    {
+        TestNotNull(TEXT("Mover evaluation records team role signal"),
+            FindCoordinationComponent(*MoverEvaluation, TEXT("team_role")));
+    }
+    if (const FM2TacticalActionEvaluation* SupportEvaluation = FindCoordinationEvaluation(
+        SupportDecision, SupportDecision.Action, SupportDecision.CoverId))
+    {
+        TestNotNull(TEXT("Supporter evaluation records team role signal"),
+            FindCoordinationComponent(*SupportEvaluation, TEXT("team_role")));
+    }
+
+    const uint32 FirstChecksum = Coordination->GetCoordinationChecksum();
+    const FString FirstTranscript = Coordination->GetCoordinationTranscript();
+    const uint32 FirstDecisionChecksum = Tactical->GetDecisionChecksum();
+    Coordination->ResetRun();
+    Tactical->ResetRun();
+    Tactical->SetBattalionOrders({MakeCoordinationOrder(
+        BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
+    Coordination->UpdateCoordination(0, CoordinationTestStepSeed, Samples, Observations, Tactical, nullptr);
+    Tactical->UpdateDecisions(0, CoordinationTestStepSeed, Samples, Observations);
+    TestEqual(TEXT("Coordination replay checksum is deterministic"), Coordination->GetCoordinationChecksum(), FirstChecksum);
+    TestEqual(TEXT("Coordination replay transcript is deterministic"), Coordination->GetCoordinationTranscript(), FirstTranscript);
+    TestEqual(TEXT("C2 decisions with local signals replay deterministically"),
+        Tactical->GetDecisionChecksum(), FirstDecisionChecksum);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2CoordinationCoverLeaseAndLegacyDisableTest,
+    "HOMG2.M2.Coordination.CoverLeaseAndLegacyDisable",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2CoordinationCoverLeaseAndLegacyDisableTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create cover lease test world"), Wrapper.CreateTestWorld(EWorldType::Game)))
+    {
+        return false;
+    }
+
+    UM2TeamCoordinationSubsystem* Coordination =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TeamCoordinationSubsystem>();
+    UM2TacticalDecisionSubsystem* Tactical =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
+        !TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
+        !TestTrue(TEXT("Configure coordination"), Coordination->Configure(FM2TeamCoordinationConfiguration{})) ||
+        !TestTrue(TEXT("Configure tactical scorer"), Tactical->Configure(FM2TacticalConfiguration{})))
+    {
+        return false;
+    }
+
+    const FGuid BattalionId = CoordinationGuid(CoordinationTestBattalion);
+    const FGuid MemberAId = CoordinationGuid(CoordinationTestMemberA);
+    const FGuid MemberBId = CoordinationGuid(CoordinationTestMemberB);
+    const FGuid EnemyId = CoordinationGuid(0xC3000003u);
+    const FGuid CoverId = CoordinationGuid(0xC3005001u);
+    const FUnitSimulationSnapshot MemberA = MakeCoordinationSample(
+        MemberAId, BattalionId, FVector(0.f, 0.f, 60.f), 20.f);
+    const FUnitSimulationSnapshot MemberB = MakeCoordinationSample(
+        MemberBId, BattalionId, FVector(250.f, 120.f, 60.f), 20.f);
+    const FUnitSimulationSnapshot Enemy = MakeCoordinationSample(EnemyId, CoordinationGuid(0xC3001002u),
+        FVector(1200.f, 0.f, 60.f));
+    TArray<FUnitSimulationSnapshot> Samples{MemberA, MemberB, Enemy};
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberAId, MakeCoordinationObservation(MemberA, MemberB, Enemy, CoverId));
+    Observations.Add(MemberBId, MakeCoordinationObservation(MemberB, MemberA, Enemy, CoverId));
+    Tactical->SetCoordinationSubsystem(Coordination);
+    Tactical->SetTestOrderPathOverride(true, 2800.f);
+    Tactical->SetBattalionOrders({MakeCoordinationOrder(
+        BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Conservative)});
+
+    Coordination->SetTestSharedSignalsEnabled(false);
+    Coordination->UpdateCoordination(0, CoordinationTestStepSeed, Samples, Observations, Tactical, nullptr);
+    Tactical->UpdateDecisions(0, CoordinationTestStepSeed, Samples, Observations);
+    TestTrue(TEXT("Negative control has no shared roles"), Coordination->GetRole(MemberAId) == EM2CoordinationRole::None &&
+        Coordination->GetRole(MemberBId) == EM2CoordinationRole::None);
+    TestTrue(TEXT("Negative control has no fire eligibility map"), Coordination->GetFireEligibility().IsEmpty());
+
+    const FM2TacticalActionDecision* NegativeA = Tactical->GetDecision(MemberAId);
+    const FM2TacticalActionDecision* NegativeB = Tactical->GetDecision(MemberBId);
+    if (!TestNotNull(TEXT("Negative-control decisions exist"), NegativeA) ||
+        !TestNotNull(TEXT("Negative-control decisions exist"), NegativeB))
+    {
+        return false;
+    }
+
+    TestTrue(TEXT("Legacy C2 selects the shared cover before C3 leases"),
+        NegativeA->CoverId == CoverId || NegativeB->CoverId == CoverId);
+
+    Coordination->SetTestSharedSignalsEnabled(true);
+    Coordination->UpdateCoordination(1, CoordinationTestStepSeed, Samples, Observations, Tactical, nullptr);
+    // The lease owner is authoritative in the coordination map; use it rather than guessing
+    // from a previous decision pointer. A competing seeker must not overwrite this owner.
+    const FGuid LeaseOwner = Coordination->GetCoverLeaseOwnerForTest(CoverId, 1);
+    const FM2TacticalActionDecision* OwnerDecision = LeaseOwner == MemberAId
+        ? Tactical->GetDecision(MemberAId) : (LeaseOwner == MemberBId ? Tactical->GetDecision(MemberBId) : nullptr);
+    if (!TestTrue(TEXT("Coordination records the first valid cover owner"), LeaseOwner.IsValid()) ||
+        !TestNotNull(TEXT("Lease owner has a retained C2 decision"), OwnerDecision) ||
+        !TestEqual(TEXT("Lease owner decision still seeks the leased cover"),
+            OwnerDecision->CoverId, CoverId) ||
+        !TestEqual(TEXT("Lease owner decision remains SeekCover"), OwnerDecision->Action,
+            EM2LocalCandidateKind::SeekCover))
+    {
+        return false;
+    }
+    const FGuid OtherMember = LeaseOwner == MemberAId ? MemberBId : MemberAId;
+    FGuid ObservedOwner;
+    TestTrue(TEXT("Short-lived cover lease is visible to the local ally"),
+        Coordination->HasActiveCoverLeaseFromLocalAlly(OtherMember, CoverId,
+            Observations.FindChecked(OtherMember), 1, ObservedOwner));
+    TestEqual(TEXT("Cover lease owner is the previous seeking participant"), ObservedOwner, LeaseOwner);
+
+    Tactical->UpdateDecisions(1, CoordinationTestStepSeed, Samples, Observations);
+    const FM2TacticalActionDecision* OtherDecision = Tactical->GetDecision(OtherMember);
+    if (TestNotNull(TEXT("Allied decision exists under lease"), OtherDecision))
+    {
+        const FM2TacticalActionEvaluation* CoverEvaluation =
+            FindCoordinationEvaluation(*OtherDecision, EM2LocalCandidateKind::SeekCover, CoverId);
+        if (TestNotNull(TEXT("Leased cover remains in C2 evaluation diagnostics"), CoverEvaluation))
+        {
+            const FM2TacticalScoreComponent* LeaseComponent =
+                FindCoordinationComponent(*CoverEvaluation, TEXT("cover_lease"));
+            TestNotNull(TEXT("C2 score is materially reduced by local cover lease"), LeaseComponent);
+            if (LeaseComponent)
+            {
+                TestTrue(TEXT("Lease penalty is active"), LeaseComponent->Contribution < 0.f);
+            }
+        }
+    }
+    return true;
+}
+
+#endif
