@@ -130,7 +130,7 @@ $ProjectFile = (Resolve-Path "game/HOMG2.uproject").Path
 
 - Editor build：`build-editor-20261206-b4-final.log`
 - Game build：`build-game-20261206-b4-md5.log`
-- Mine targeted：`automation-b4-all-20261206-md5.log`，4/4 Success。
+- Mine targeted：`automation-b4-all-20261206-final.log`，4/4 Success。
 - 全 M2：`automation-m2-full-20261206-b4-md5.log`，31/31 Success。
 - 全 M1：`automation-m1-full-20261206-b4-final.log`，14/14 Success。
 - Framework：`automation-framework-full-20261206-b4-final.log`，2/2 Success。
