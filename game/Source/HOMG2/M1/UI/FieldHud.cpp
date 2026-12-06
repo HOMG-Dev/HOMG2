@@ -390,12 +390,7 @@ TSharedRef<SWidget> BattalionMemberCard(const FFieldMatchSnapshot& Snapshot, UFi
 
 FText ConditionLabel(const EFieldUnitCondition Condition)
 {
-	switch (Condition)
-	{
-	case EFieldUnitCondition::Critical: return LOCTEXT("Critical", "Critical");
-	case EFieldUnitCondition::Wounded: return LOCTEXT("Wounded", "Wounded");
-	default: return LOCTEXT("Healthy", "Healthy");
-	}
+	return FieldUnitConditionDisplayName(Condition);
 }
 
 TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
@@ -777,7 +772,9 @@ void AFieldHud::DrawHUD()
 				DrawRect(BattalionColor, Screen.X - 2.5f, Screen.Y - 2.5f, 5.0f, 5.0f);
 				DrawText(Battalion.Name.ToString(), BattalionColor, Screen.X + Radius + 6.0f, Screen.Y - 8.0f, nullptr, 0.9f);
 				DrawText(ConditionLabel(Battalion.Condition).ToString(),
-					Battalion.Condition == EFieldUnitCondition::Critical ? FLinearColor(1.0f, 0.45f, 0.35f) : BattalionColor,
+					Battalion.Condition == EFieldUnitCondition::Critical ||
+						Battalion.Condition == EFieldUnitCondition::Incapacitated
+						? FLinearColor(1.0f, 0.45f, 0.35f) : BattalionColor,
 					Screen.X + Radius + 6.0f, Screen.Y + 6.0f, nullptr, 0.85f);
 			}
 		}

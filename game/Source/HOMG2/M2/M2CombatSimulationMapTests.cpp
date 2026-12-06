@@ -254,6 +254,9 @@ private:
         Simulation->ClearParticipantDecisionPolicy();
         Simulation->SetLocalObservationSubsystem(Perception);
         Simulation->SetCombatSimulationSubsystem(Combat);
+        // D1 PIE isolates combat-event resolution. Mass damage is D2 and would otherwise
+        // make this legacy contract observe post-damage health.
+        Simulation->ClearUnitStateResolverSubsystem();
         SceneService->RefreshScene();
 
         VanguardIds.Reset();

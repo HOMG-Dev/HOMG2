@@ -18,7 +18,8 @@ FGuid TestGuid(uint32 A)
 }
 
 FUnitSimulationSnapshot MakeUtilitySample(const FGuid& MemberId, const FGuid& BattalionId,
-    EUnitTeam Team, const FVector& Location, float CurrentHealth = 100.f)
+    EUnitTeam Team, const FVector& Location, float CurrentHealth = 100.f,
+    float CurrentOrganization = 100.f)
 {
     FUnitSimulationSnapshot Sample;
     Sample.MemberId = MemberId;
@@ -27,6 +28,8 @@ FUnitSimulationSnapshot MakeUtilitySample(const FGuid& MemberId, const FGuid& Ba
     Sample.Location = Location;
     Sample.CurrentHealth = CurrentHealth;
     Sample.MaximumHealth = 100.f;
+    Sample.CurrentOrganization = CurrentOrganization;
+    Sample.MaximumOrganization = 100.f;
     Sample.Equipment.Kind = EUnitEquipmentKind::DirectFire;
     Sample.Equipment.Damage = 32.f;
     Sample.Equipment.Range = 1400.f;
@@ -340,6 +343,113 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     Utility->UpdateDecisions(0, 0xC2000001u, Samples, Observations);
     TestEqual(TEXT("Repeated utility replay checksum is deterministic"), Utility->GetDecisionChecksum(), FirstChecksum);
     TestEqual(TEXT("Repeated utility replay transcript is deterministic"), Utility->GetDecisionTranscript(), FirstTranscript);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalOrganizationRiskTest,
+    "HOMG2.M2.TacticalOrganizationRisk",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalOrganizationRiskTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create organization-risk world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    UM2TacticalDecisionSubsystem* Utility =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Organization-risk utility"), Utility) ||
+        !TestTrue(TEXT("Configure organization-risk utility"), Utility->Configure(FM2TacticalConfiguration{})))
+    {
+        return false;
+    }
+    Utility->SetTestOrderPathOverride(true, 250.f);
+
+    const FGuid MemberId = TestGuid(UtilityTestMemberA);
+    const FGuid BattalionId = TestGuid(UtilityTestBattalion);
+    const FGuid CoverA = TestGuid(0xC2005001u);
+    const FGuid CoverB = TestGuid(0xC2005002u);
+    const FM2BattalionOrder DefendOrder = MakeOrder(
+        BattalionId, FVector(1000.f, 0.f, 60.f), EM2TacticalPreference::Conservative,
+        EM2BattalionOrderType::Defend);
+
+    auto RunDecision = [&](float Organization) -> FM2TacticalActionDecision
+    {
+        const FUnitSimulationSnapshot Sample = MakeUtilitySample(
+            MemberId, BattalionId, EUnitTeam::Vanguard, FVector(0.f, 0.f, 60.f), 100.f, Organization);
+        TArray<FUnitSimulationSnapshot> Samples{Sample};
+        TMap<FGuid, FM2LocalUnitObservation> Observations;
+        Observations.Add(MemberId, MakeUtilityObservation(Sample, CoverA, CoverB, true, true));
+        Utility->ResetRun();
+        Utility->SetBattalionOrders({DefendOrder});
+        Utility->UpdateDecisions(0, 0xC2009001u, Samples, Observations);
+        const FM2TacticalActionDecision* Decision = Utility->GetDecision(MemberId);
+        return Decision ? *Decision : FM2TacticalActionDecision{};
+    };
+
+    const FM2TacticalActionDecision Organized = RunDecision(100.f);
+    const FM2TacticalActionDecision Degraded = RunDecision(10.f);
+    TestTrue(TEXT("Organized decision exists"), Organized.bValid);
+    TestTrue(TEXT("Degraded decision exists"), Degraded.bValid);
+
+    const FM2TacticalActionEvaluation* OrganizedDisengage =
+        FindEvaluation(Organized, EM2LocalCandidateKind::Disengage);
+    const FM2TacticalActionEvaluation* DegradedDisengage =
+        FindEvaluation(Degraded, EM2LocalCandidateKind::Disengage);
+    const FM2TacticalActionEvaluation* OrganizedCover =
+        FindEvaluation(Organized, EM2LocalCandidateKind::SeekCover, CoverA);
+    const FM2TacticalActionEvaluation* DegradedCover =
+        FindEvaluation(Degraded, EM2LocalCandidateKind::SeekCover, CoverA);
+    const FM2TacticalActionEvaluation* OrganizedAdvance =
+        FindEvaluation(Organized, EM2LocalCandidateKind::Advance);
+    const FM2TacticalActionEvaluation* DegradedAdvance =
+        FindEvaluation(Degraded, EM2LocalCandidateKind::Advance);
+    if (!TestNotNull(TEXT("Organized disengage evaluation"), OrganizedDisengage) ||
+        !TestNotNull(TEXT("Degraded disengage evaluation"), DegradedDisengage) ||
+        !TestNotNull(TEXT("Organized cover evaluation"), OrganizedCover) ||
+        !TestNotNull(TEXT("Degraded cover evaluation"), DegradedCover) ||
+        !TestNotNull(TEXT("Organized advance evaluation"), OrganizedAdvance) ||
+        !TestNotNull(TEXT("Degraded advance evaluation"), DegradedAdvance))
+    {
+       return false;
+    }
+
+    const FM2TacticalScoreComponent* OrganizedDisengageOrg =
+        FindComponent(*OrganizedDisengage, TEXT("organization"));
+    const FM2TacticalScoreComponent* DegradedDisengageOrg =
+        FindComponent(*DegradedDisengage, TEXT("organization"));
+    const FM2TacticalScoreComponent* OrganizedCoverOrg =
+        FindComponent(*OrganizedCover, TEXT("organization"));
+    const FM2TacticalScoreComponent* DegradedCoverOrg =
+        FindComponent(*DegradedCover, TEXT("organization"));
+    const FM2TacticalScoreComponent* DegradedAdvanceOrg =
+        FindComponent(*DegradedAdvance, TEXT("organization"));
+    TestNotNull(TEXT("Organized disengage has organization component"), OrganizedDisengageOrg);
+    TestNotNull(TEXT("Degraded disengage has organization component"), DegradedDisengageOrg);
+    TestNotNull(TEXT("Organized cover has organization component"), OrganizedCoverOrg);
+    TestNotNull(TEXT("Degraded cover has organization component"), DegradedCoverOrg);
+    TestNotNull(TEXT("Degraded advance has organization component"), DegradedAdvanceOrg);
+
+    if (OrganizedDisengageOrg && DegradedDisengageOrg && OrganizedCoverOrg && DegradedCoverOrg)
+    {
+        TestTrue(TEXT("Low organization increases retreat contribution"),
+            DegradedDisengageOrg->Contribution > OrganizedDisengageOrg->Contribution + 0.01f);
+        TestTrue(TEXT("Low organization increases cover contribution"),
+            DegradedCoverOrg->Contribution > OrganizedCoverOrg->Contribution + 0.01f);
+        TestTrue(TEXT("Low organization raises retreat utility score"),
+            DegradedDisengage->Score > OrganizedDisengage->Score + 0.01f);
+        TestTrue(TEXT("Low organization raises cover utility score"),
+            DegradedCover->Score > OrganizedCover->Score + 0.01f);
+    }
+    if (DegradedAdvanceOrg)
+    {
+        TestTrue(TEXT("Organization risk is exposed in C2 diagnostics"),
+            DegradedAdvanceOrg->Rationale.Contains(TEXT("organization=")));
+        TestTrue(TEXT("Organization risk deliberately does not reward advance"),
+            FMath::IsNearlyZero(DegradedAdvanceOrg->RawValue));
+    }
+    TestTrue(TEXT("Organization risk does not inflate non-defensive advance score"),
+        FMath::IsNearlyEqual(DegradedAdvance->Score, OrganizedAdvance->Score, 0.001f));
+    TestTrue(TEXT("Degraded organization changes the selected utility score"),
+        !FMath::IsNearlyEqual(Degraded.Score, Organized.Score, 0.001f));
     return true;
 }
 

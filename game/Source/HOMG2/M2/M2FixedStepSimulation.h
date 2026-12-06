@@ -10,6 +10,7 @@ class UM2NavigationController;
 class UM2TacticalDecisionSubsystem;
 class UM2CombatSimulationSubsystem;
 class UM2TeamCoordinationSubsystem;
+class UM2UnitStateResolverSubsystem;
 struct FM2LocalUnitObservation;
 struct FM2TacticalActionDecision;
 
@@ -27,7 +28,8 @@ enum class EM2IntentCommitState : uint8
 {
     NotAttempted,
     Applied,
-    Rejected
+    Rejected,
+    Skipped
 };
 
 UENUM()
@@ -65,6 +67,7 @@ struct FM2UnitDecisionIntent
     uint32 RandomSeed = 0;
     EM2DecisionKind Kind = EM2DecisionKind::Hold;
     FVector TargetLocation = FVector::ZeroVector;
+    bool bObjectiveContestEligible = false;
     FString Reason;
     EM2IntentCommitState CommitState = EM2IntentCommitState::NotAttempted;
     FString CommitDetail;
@@ -88,8 +91,10 @@ struct FM2FixedStepDiagnostic
     double StepStartTime = 0.0;
     uint32 StepSeed = 0;
     uint32 SampledStateChecksum = 0;
+    uint32 PostDamageStateChecksum = 0;
     uint32 IntentChecksum = 0;
     TArray<FGuid> ParticipantIds;
+    TArray<FGuid> ResolvedDamageEventIds;
     TArray<FM2UnitDecisionIntent> Intents;
 };
 
@@ -179,6 +184,7 @@ public:
     void SetTacticalDecisionSubsystem(UM2TacticalDecisionSubsystem* InSubsystem);
     void SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem);
     void SetCombatSimulationSubsystem(UM2CombatSimulationSubsystem* InSubsystem);
+    void SetUnitStateResolverSubsystem(UM2UnitStateResolverSubsystem* InSubsystem);
 #if WITH_DEV_AUTOMATION_TESTS
     void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
     void SetTestFixedStepObserver(FM2FixedStepTestObserver&& InObserver) { TestFixedStepObserver = MoveTemp(InObserver); }
@@ -188,11 +194,13 @@ public:
     void ClearTacticalDecisionSubsystem();
     void ClearCoordinationSubsystem();
     void ClearCombatSimulationSubsystem();
+    void ClearUnitStateResolverSubsystem();
     UM2NavigationController* GetNavigationController() const { return NavigationController; }
     UM2LocalPerceptionSubsystem* GetLocalObservationSubsystem() const { return LocalObservationSubsystem; }
     UM2TacticalDecisionSubsystem* GetTacticalDecisionSubsystem() const { return TacticalDecisionSubsystem; }
     UM2CombatSimulationSubsystem* GetCombatSimulationSubsystem() const { return CombatSimulationSubsystem; }
     UM2TeamCoordinationSubsystem* GetCoordinationSubsystem() const { return CoordinationSubsystem; }
+    UM2UnitStateResolverSubsystem* GetUnitStateResolverSubsystem() const { return UnitStateResolverSubsystem; }
 
 private:
     struct FParticipantRuntimeState
@@ -226,6 +234,8 @@ private:
     TObjectPtr<UM2CombatSimulationSubsystem> CombatSimulationSubsystem;
     UPROPERTY(Transient)
     TObjectPtr<UM2TeamCoordinationSubsystem> CoordinationSubsystem;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2UnitStateResolverSubsystem> UnitStateResolverSubsystem;
     TMap<FGuid, FParticipantRuntimeState> RuntimeStates;
     TArray<FGuid> SortedParticipantIds;
     TArray<FM2FixedStepDiagnostic> DiagnosticRing;

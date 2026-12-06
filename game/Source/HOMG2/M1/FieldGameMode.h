@@ -9,6 +9,7 @@
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
+#include "M2/M2UnitStateResolver.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
@@ -61,6 +62,7 @@ public:
     UM2TacticalDecisionSubsystem* GetM2TacticalDecisionSubsystem() const;
     UM2CombatSimulationSubsystem* GetM2CombatSimulationSubsystem() const;
     UM2TeamCoordinationSubsystem* GetM2TeamCoordinationSubsystem() const;
+    UM2UnitStateResolverSubsystem* GetM2UnitStateResolverSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
@@ -76,6 +78,8 @@ private:
     bool StartM2FixedStepSimulation();
     void ClearM2Forces();
     void HandleMatchChanged();
+    void HandleM2UnitChanged(FGuid MemberId);
+    void SyncM2MemberConditions();
     void SyncM2BattalionOrders(const FFieldMatchSnapshot& Snapshot);
 
     UPROPERTY(Transient)
@@ -99,15 +103,20 @@ private:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Coordination", meta = (AllowPrivateAccess = "true"))
     FM2TeamCoordinationConfiguration M2TeamCoordinationConfiguration;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Unit State", meta = (AllowPrivateAccess = "true"))
+    FM2UnitStateResolverConfiguration M2UnitStateResolverConfiguration;
+
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
 
     TArray<FGuid> M2MemberIds;
     TArray<FGuid> MaterializedM2WireIds;
     FDelegateHandle MatchChangedHandle;
+    FDelegateHandle M2UnitChangedHandle;
     FGuid MaterializedM2SkillSessionId;
     int32 MaterializedM2SkillRound = 0;
     int32 MaterializedM2SkillPreviewCount = 0;
     bool bMaterializedM2InDeployment = false;
     bool bSingleRoundMode = false;
+    bool bM2ConditionsReady = false;
 };

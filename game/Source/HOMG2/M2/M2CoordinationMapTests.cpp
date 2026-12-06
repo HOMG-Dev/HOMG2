@@ -337,6 +337,9 @@ private:
         Simulation->SetTacticalDecisionSubsystem(Tactical);
         Simulation->SetCoordinationSubsystem(Coordination);
         Simulation->SetCombatSimulationSubsystem(Combat);
+        // C3 PIE validates coordination over a stable health population. D2 damage
+        // application is covered by its own map PIE.
+        Simulation->ClearUnitStateResolverSubsystem();
         if (!Navigation->IsConfigured() && !Navigation->Configure(SceneService, FM2NavigationConfiguration{}, C3FixedStepSeconds))
         {
             Test.AddError(TEXT("C3 PIE navigation configuration failed"));

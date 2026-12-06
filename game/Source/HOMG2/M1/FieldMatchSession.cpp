@@ -3,6 +3,17 @@
 
 namespace
 {
+int32 ConditionSeverity(const EFieldUnitCondition Condition)
+{
+	switch (Condition)
+	{
+	case EFieldUnitCondition::Incapacitated: return 3;
+	case EFieldUnitCondition::Critical: return 2;
+	case EFieldUnitCondition::Wounded: return 1;
+	default: return 0;
+	}
+}
+
 void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 RefreshIndex)
 {
 	struct FTestShopEntry
@@ -31,6 +42,21 @@ void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 Refre
 		Snapshot.EquipmentShopOffers.Add(Offer);
 	}
 }
+}
+
+FText FieldUnitConditionDisplayName(const EFieldUnitCondition Condition)
+{
+	switch (Condition)
+	{
+	case EFieldUnitCondition::Incapacitated:
+		return NSLOCTEXT("FieldMatch", "ConditionIncapacitated", "Incapacitated");
+	case EFieldUnitCondition::Critical:
+		return NSLOCTEXT("FieldMatch", "ConditionCritical", "Critical");
+	case EFieldUnitCondition::Wounded:
+		return NSLOCTEXT("FieldMatch", "ConditionWounded", "Wounded");
+	default:
+		return NSLOCTEXT("FieldMatch", "ConditionHealthy", "Healthy");
+	}
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -133,6 +159,62 @@ bool UFieldMatchSession::SetTestWound()
 	State.Battalions[0].Condition = EFieldUnitCondition::Critical;
 	State.Battalions[0].Members[0].Condition = EFieldUnitCondition::Critical;
 	Changed.Broadcast();
+	return true;
+}
+
+bool UFieldMatchSession::ApplyAuthoritativeMemberConditions(
+	const TConstArrayView<FFieldMemberConditionUpdate> Updates)
+{
+	TSet<FGuid> SeenIds;
+	for (const FFieldMemberConditionUpdate& Update : Updates)
+	{
+		if (!Update.MemberId.IsValid() || SeenIds.Contains(Update.MemberId) ||
+			static_cast<uint8>(Update.Condition) > 3)
+		{
+			return false;
+		}
+		SeenIds.Add(Update.MemberId);
+
+		bool bFound = false;
+		for (const FFieldBattalionSnapshot& Battalion : State.Battalions)
+		{
+			bFound = bFound || Battalion.Members.ContainsByPredicate(
+				[&Update](const FFieldMemberSnapshot& Member) { return Member.Id == Update.MemberId; });
+			bFound = bFound || Battalion.EnRouteMembers.ContainsByPredicate(
+				[&Update](const FFieldMemberSnapshot& Member) { return Member.Id == Update.MemberId; });
+		}
+		if (!bFound) return false;
+	}
+
+	bool bChanged = false;
+	for (const FFieldMemberConditionUpdate& Update : Updates)
+	{
+		for (FFieldBattalionSnapshot& Battalion : State.Battalions)
+		{
+			auto Apply = [&Update, &bChanged](FFieldMemberSnapshot& Member)
+			{
+				if (Member.Id == Update.MemberId && Member.Condition != Update.Condition)
+				{
+					Member.Condition = Update.Condition;
+					bChanged = true;
+				}
+			};
+			for (FFieldMemberSnapshot& Member : Battalion.Members) Apply(Member);
+			for (FFieldMemberSnapshot& Member : Battalion.EnRouteMembers) Apply(Member);
+
+			EFieldUnitCondition Aggregate = EFieldUnitCondition::Healthy;
+			for (const FFieldMemberSnapshot& Member : Battalion.Members)
+			{
+				if (ConditionSeverity(Member.Condition) > ConditionSeverity(Aggregate)) Aggregate = Member.Condition;
+			}
+			if (Battalion.Condition != Aggregate)
+			{
+				Battalion.Condition = Aggregate;
+				bChanged = true;
+			}
+		}
+	}
+	if (bChanged) Changed.Broadcast();
 	return true;
 }
 

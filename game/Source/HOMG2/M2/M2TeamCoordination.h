@@ -124,6 +124,10 @@ public:
         const UM2TacticalDecisionSubsystem* Tactical,
         const UM2CombatSimulationSubsystem* Combat);
 
+    // D2 calls this after authoritative damage. Incapacitated members and their pairs are
+    // removed before tactical decisions so they cannot retain fire, cover, or role eligibility.
+    void ApplyAuthoritativeAvailability(TConstArrayView<FUnitSimulationSnapshot> Samples);
+
     EM2CoordinationRole GetRole(const FGuid& MemberId) const;
     const TMap<FGuid, bool>& GetFireEligibility() const { return FireEligibility; }
     bool IsFireEligible(const FGuid& MemberId) const;
