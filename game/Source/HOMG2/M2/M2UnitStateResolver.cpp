@@ -46,6 +46,7 @@ bool UM2UnitStateResolverSubsystem::Configure(const FM2UnitStateResolverConfigur
 
 void UM2UnitStateResolverSubsystem::ResetRun()
 {
+    ++RunGeneration;
     AppliedEvents.Reset();
     Diagnostics.Reset();
     HandledDamageEventIds.Reset();

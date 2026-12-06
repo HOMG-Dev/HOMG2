@@ -117,6 +117,7 @@ public:
     const TArray<FM2UnitStateDiagnostic>& GetDiagnostics() const { return Diagnostics; }
     uint32 GetStateChecksum() const { return StateChecksum; }
     int64 GetTotalAppliedDamageEvents() const { return TotalAppliedDamageEvents; }
+    int32 GetRunGeneration() const { return RunGeneration; }
     int32 GetLastProcessedStepIndex() const { return LastProcessedStepIndex; }
     int32 GetDroppedEventCount() const { return DroppedEventCount; }
     int32 GetDroppedDiagnosticCount() const { return DroppedDiagnosticCount; }
@@ -142,5 +143,6 @@ private:
     int32 LastProcessedStepIndex = INDEX_NONE;
     int32 DroppedEventCount = 0;
     int32 DroppedDiagnosticCount = 0;
+    int32 RunGeneration = 0;
     bool bConfigured = false;
 };

@@ -216,6 +216,8 @@ public:
     int32 GetDroppedDamageCount() const { return DroppedDamageCount; }
     int32 GetDroppedDiagnosticCount() const { return DroppedDiagnosticCount; }
     int64 GetTotalProjectileEventsAppended() const { return TotalProjectileEventsAppended; }
+    int64 GetTotalDamageEventsAppended() const { return TotalDamageEventsAppended; }
+    int32 GetRunGeneration() const { return RunGeneration; }
     FString GetCombatTranscript() const;
 #if WITH_DEV_AUTOMATION_TESTS
     // Test-only replay seam. Production always enters through ProcessFire.
@@ -274,5 +276,7 @@ private:
     int32 DroppedDamageCount = 0;
     int32 DroppedDiagnosticCount = 0;
     int64 TotalProjectileEventsAppended = 0;
+    int64 TotalDamageEventsAppended = 0;
+    int32 RunGeneration = 0;
     bool bConfigured = false;
 };

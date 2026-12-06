@@ -1,5 +1,6 @@
 #include "M2/M2UnitMarker.h"
 
+#include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
@@ -10,6 +11,9 @@
 
 namespace
 {
+constexpr float MarkerThickness = 0.7f;
+constexpr float MarkerHeight = 1.2f;
+
 FColor TeamColor(const EUnitTeam Team)
 {
     switch (Team)
@@ -22,6 +26,17 @@ FColor TeamColor(const EUnitTeam Team)
         return FColor(155, 155, 155);
     }
 }
+
+FLinearColor ConditionColor(const EUnitCondition Condition)
+{
+    switch (Condition)
+    {
+    case EUnitCondition::Incapacitated: return FLinearColor(0.95f, 0.08f, 0.04f, 1.f);
+    case EUnitCondition::Critical: return FLinearColor(1.f, 0.22f, 0.04f, 1.f);
+    case EUnitCondition::Wounded: return FLinearColor(1.f, 0.65f, 0.08f, 1.f);
+    default: return FLinearColor(0.25f, 0.95f, 0.35f, 1.f);
+    }
+}
 }
 
 AM2UnitMarker::AM2UnitMarker()
@@ -30,10 +45,14 @@ AM2UnitMarker::AM2UnitMarker()
     PrimaryActorTick.bStartWithTickEnabled = false;
     bReplicates = false;
 
+    SceneRoot = CreateDefaultSubobject<USceneComponent>(TEXT("SceneRoot"));
+    SetRootComponent(SceneRoot);
+
     MarkerMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MarkerMesh"));
-    SetRootComponent(MarkerMesh);
+    MarkerMesh->SetupAttachment(SceneRoot);
     MarkerMesh->SetMobility(EComponentMobility::Movable);
     MarkerMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    MarkerMesh->SetGenerateOverlapEvents(false);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
     if (Cylinder.Succeeded())
     {
@@ -45,15 +64,42 @@ AM2UnitMarker::AM2UnitMarker()
     {
         MarkerMesh->SetMaterial(0, BasicShapeMaterial.Object);
     }
-    MarkerMesh->SetRelativeScale3D(FVector(0.7f, 0.7f, 1.2f));
+    MarkerMesh->SetRelativeScale3D(FVector(MarkerThickness, MarkerThickness, MarkerHeight));
+
+    ConditionRing = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("ConditionRing"));
+    ConditionRing->SetupAttachment(SceneRoot);
+    ConditionRing->SetMobility(EComponentMobility::Movable);
+    ConditionRing->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    ConditionRing->SetGenerateOverlapEvents(false);
+    ConditionRing->SetCastShadow(false);
+    if (Cylinder.Succeeded())
+    {
+        ConditionRing->SetStaticMesh(Cylinder.Object);
+    }
+    if (BasicShapeMaterial.Succeeded())
+    {
+        ConditionRing->SetMaterial(0, BasicShapeMaterial.Object);
+    }
+    ConditionRing->SetRelativeLocation(FVector(0.f, 0.f, 12.f));
+    ConditionRing->SetRelativeScale3D(FVector(1.05f, 1.05f, 0.06f));
+    ConditionRing->SetVisibility(false);
 
     UnitLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("UnitLabel"));
-    UnitLabel->SetupAttachment(MarkerMesh);
-    UnitLabel->SetRelativeLocation(FVector(0.f, 0.f, 85.f));
+    UnitLabel->SetupAttachment(SceneRoot);
+    UnitLabel->SetRelativeLocation(FVector(0.f, 0.f, 100.f));
     UnitLabel->SetHorizontalAlignment(EHTA_Center);
     UnitLabel->SetVerticalAlignment(EVRTA_TextCenter);
     UnitLabel->SetWorldSize(24.f);
     UnitLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    StatusLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusLabel"));
+    StatusLabel->SetupAttachment(SceneRoot);
+    StatusLabel->SetRelativeLocation(FVector(0.f, 0.f, 138.f));
+    StatusLabel->SetHorizontalAlignment(EHTA_Center);
+    StatusLabel->SetVerticalAlignment(EVRTA_TextCenter);
+    StatusLabel->SetWorldSize(20.f);
+    StatusLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    StatusLabel->SetVisibility(false);
 
     SetActorHiddenInGame(true);
 }
@@ -70,6 +116,9 @@ bool AM2UnitMarker::Initialize(UUnitModel* InModel, const FGuid& InMemberId, con
     BattalionId = InBattalionId;
     Team = InTeam;
     Label = InLabel;
+    PresentationStatusText.Reset();
+    bLastMoving = false;
+    FiringPulseRemaining = 0.f;
 
     if (Model.IsValid())
     {
@@ -81,6 +130,7 @@ bool AM2UnitMarker::Initialize(UUnitModel* InModel, const FGuid& InMemberId, con
     {
         TeamMaterial->SetVectorParameterValue(TEXT("Color"), FLinearColor(TeamColor(Team)));
     }
+    ConditionMaterial = ConditionRing->CreateAndSetMaterialInstanceDynamic(0);
     UnitLabel->SetText(Label);
     UnitLabel->SetTextRenderColor(TeamColor(Team));
     Refresh();
@@ -104,11 +154,15 @@ void AM2UnitMarker::Tick(float DeltaSeconds)
         return;
     }
 
-    const bool bIsRunning = FixedStepSimulation->IsRunning();
-    if (bIsRunning || bSimulationWasRunning)
+    const bool bPulseWasActive = FiringPulseRemaining > 0.f;
+    if (bPulseWasActive)
     {
-        // Refresh continuously while running, then once more on the freeze transition so the
-        // presentation lands on the authoritative terminal state rather than a stale interpolation.
+        FiringPulseRemaining = FMath::Max(0.f, FiringPulseRemaining - DeltaSeconds);
+    }
+
+    const bool bIsRunning = FixedStepSimulation->IsRunning();
+    if (bIsRunning || bSimulationWasRunning || bPulseWasActive)
+    {
         Refresh();
     }
     bSimulationWasRunning = bIsRunning;
@@ -128,12 +182,14 @@ void AM2UnitMarker::Refresh()
     FM2InterpolatedUnitState Interpolated;
     bool bHasSnapshot = false;
     bool bUseInterpolatedLocation = false;
+    bool bIsMoving = false;
     if (FixedStepSimulation.IsValid() && FixedStepSimulation->IsRunning() &&
         FixedStepSimulation->GetInterpolatedSimulationUnit(MemberId, Interpolated))
     {
         Snapshot = Interpolated.Current;
         bUseInterpolatedLocation = true;
         bHasSnapshot = true;
+        bIsMoving = FVector::DistSquared2D(Interpolated.Previous.Location, Interpolated.Current.Location) > 1.f;
     }
     else if (Model.IsValid())
     {
@@ -157,6 +213,141 @@ void AM2UnitMarker::Refresh()
         }
         UnitLabel->SetTextRenderColor(Color);
     }
+
+    PresentationCondition = UUnitModel::DeriveCondition(
+        Snapshot.CurrentHealth, Snapshot.MaximumHealth,
+        Snapshot.CurrentOrganization, Snapshot.MaximumOrganization);
+    bPresentationIncapacitated = PresentationCondition == EUnitCondition::Incapacitated;
+    RefreshPresentation(bIsMoving);
+}
+
+void AM2UnitMarker::RefreshPresentation(const bool bIsMoving)
+{
+    bLastMoving = bIsMoving;
+    if (!bPresentationEnabled)
+    {
+        MarkerMesh->SetRelativeRotation(FRotator::ZeroRotator);
+        MarkerMesh->SetRelativeScale3D(FVector(MarkerThickness, MarkerThickness, MarkerHeight));
+        ConditionRing->SetVisibility(false);
+        PresentationStatusText.Reset();
+        StatusLabel->SetVisibility(false);
+        return;
+    }
+
+    if (bPresentationIncapacitated)
+    {
+        // A fallen cylinder plus a persistent red status label makes terminal state
+        // readable without replacing the existing team color.
+        MarkerMesh->SetRelativeRotation(FRotator(0.f, 90.f, 0.f));
+        MarkerMesh->SetRelativeScale3D(FVector(MarkerThickness, MarkerThickness, 0.45f));
+    }
+    else
+    {
+        MarkerMesh->SetRelativeRotation(FRotator::ZeroRotator);
+        MarkerMesh->SetRelativeScale3D(FVector(MarkerThickness, MarkerThickness, MarkerHeight));
+    }
+
+    FString Status;
+    FLinearColor StatusColor(TeamColor(Team));
+    FLinearColor RingColor = ConditionColor(PresentationCondition);
+    bool bShowRing = PresentationCondition != EUnitCondition::Healthy;
+    if (bPresentationIncapacitated)
+    {
+        Status = TEXT("INCAPACITATED");
+        StatusColor = ConditionColor(EUnitCondition::Incapacitated);
+        bShowRing = true;
+    }
+    else if (FiringPulseRemaining > 0.f)
+    {
+        Status = TEXT("FIRING");
+        StatusColor = FLinearColor(1.f, 0.9f, 0.18f, 1.f);
+        RingColor = StatusColor;
+        bShowRing = true;
+    }
+    else if (PresentationCondition == EUnitCondition::Critical)
+    {
+        Status = TEXT("CRITICAL");
+        StatusColor = ConditionColor(PresentationCondition);
+    }
+    else if (PresentationCondition == EUnitCondition::Wounded)
+    {
+        Status = TEXT("WOUNDED");
+        StatusColor = ConditionColor(PresentationCondition);
+    }
+    else if (bLastMoving)
+    {
+        Status = TEXT("MOVING");
+        StatusColor = FLinearColor(TeamColor(Team));
+        bShowRing = false;
+    }
+
+    PresentationStatusText = Status;
+    if (ConditionMaterial)
+    {
+        ConditionMaterial->SetVectorParameterValue(TEXT("Color"), RingColor);
+    }
+    ConditionRing->SetVisibility(bShowRing);
+    RefreshStatusLabel();
+}
+
+void AM2UnitMarker::RefreshStatusLabel()
+{
+    const bool bVisible = bPresentationEnabled && !PresentationStatusText.IsEmpty();
+    StatusLabel->SetVisibility(bVisible);
+    if (!bVisible)
+    {
+        return;
+    }
+
+    StatusLabel->SetText(FText::FromString(PresentationStatusText));
+    if (bPresentationIncapacitated)
+    {
+        StatusLabel->SetTextRenderColor(ConditionColor(EUnitCondition::Incapacitated).ToFColor(true));
+    }
+    else if (FiringPulseRemaining > 0.f)
+    {
+        StatusLabel->SetTextRenderColor(FColor(255, 235, 30));
+    }
+    else if (PresentationCondition != EUnitCondition::Healthy)
+    {
+        StatusLabel->SetTextRenderColor(ConditionColor(PresentationCondition).ToFColor(true));
+    }
+    else
+    {
+        StatusLabel->SetTextRenderColor(TeamColor(Team));
+    }
+}
+
+void AM2UnitMarker::SetPresentationEnabled(const bool bEnabled)
+{
+    bPresentationEnabled = bEnabled;
+    RefreshPresentation(bLastMoving);
+}
+
+void AM2UnitMarker::ShowFiringPulse(const float DurationSeconds)
+{
+    if (!bPresentationEnabled || !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.f)
+    {
+        return;
+    }
+    FiringPulseRemaining = FMath::Max(FiringPulseRemaining, DurationSeconds);
+    RefreshPresentation(bLastMoving);
+}
+
+bool AM2UnitMarker::IsPresentationIncapacitated() const
+{
+    return bPresentationEnabled && bPresentationIncapacitated;
+}
+
+FRotator AM2UnitMarker::GetPresentationMarkerRotation() const
+{
+    return MarkerMesh ? MarkerMesh->GetRelativeRotation() : FRotator::ZeroRotator;
+}
+
+bool AM2UnitMarker::IsPresentationIndicatorVisible() const
+{
+    return bPresentationEnabled && ((ConditionRing && ConditionRing->IsVisible()) ||
+        (StatusLabel && StatusLabel->IsVisible()));
 }
 
 void AM2UnitMarker::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -165,9 +356,10 @@ void AM2UnitMarker::EndPlay(const EEndPlayReason::Type EndPlayReason)
     {
         Model->OnChanged().RemoveAll(this);
     }
-    Model.Reset();
+    Model = nullptr;
     FixedStepSimulation.Reset();
     bSimulationWasRunning = false;
+    FiringPulseRemaining = 0.f;
     SetActorTickEnabled(false);
     Super::EndPlay(EndPlayReason);
 }

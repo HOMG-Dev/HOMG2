@@ -19,6 +19,7 @@ struct FFieldMatchSnapshot;
 class AFieldBattalionMarker;
 class AM2UnitMarker;
 class AM2SceneService;
+class AM2UnitPresentation;
 
 USTRUCT(BlueprintType)
 struct HOMG2_API FM2DefaultForceConfiguration
@@ -67,12 +68,19 @@ public:
     UM2TeamCoordinationSubsystem* GetM2TeamCoordinationSubsystem() const;
     UM2UnitStateResolverSubsystem* GetM2UnitStateResolverSubsystem() const;
     UM2SuppressionSimulationSubsystem* GetM2SuppressionSimulationSubsystem() const;
+    AM2UnitPresentation* GetM2UnitPresentation() const { return M2UnitPresentation; }
     const FM2SuppressionConfiguration& GetM2SuppressionConfiguration() const { return M2SuppressionConfiguration; }
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
     bool IsSingleRoundMode() const { return bSingleRoundMode; }
     void SetSelectedBattalionMarker(const FGuid& BattalionId);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Presentation")
+    void SetM2PresentationEnabled(bool bEnabled);
+
+    UFUNCTION(BlueprintPure, Category = "M2|Presentation")
+    bool IsM2PresentationEnabled() const;
 #if WITH_DEV_AUTOMATION_TESTS
     bool InitializeM2ForcesForTest();
     void ClearM2ForcesForTest();
@@ -120,6 +128,9 @@ private:
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
+
+    UPROPERTY(Transient)
+    TObjectPtr<AM2UnitPresentation> M2UnitPresentation;
 
     TArray<FGuid> M2MemberIds;
     TArray<FGuid> MaterializedM2WireIds;

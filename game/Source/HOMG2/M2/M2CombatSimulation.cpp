@@ -116,6 +116,7 @@ bool UM2CombatSimulationSubsystem::IsConfigured() const
 
 void UM2CombatSimulationSubsystem::ResetRun()
 {
+    ++RunGeneration;
     ProjectileEvents.Reset();
     DamageEvents.Reset();
     Diagnostics.Reset();
@@ -127,6 +128,7 @@ void UM2CombatSimulationSubsystem::ResetRun()
     DroppedProjectileCount = 0;
     TotalProjectileEventsAppended = 0;
     DroppedDamageCount = 0;
+    TotalDamageEventsAppended = 0;
     DroppedDiagnosticCount = 0;
     ProjectileChecksum = MixValue(CombatFnvOffset, 0xD1000001u);
     DamageChecksum = MixValue(CombatFnvOffset, 0xD1000002u);
@@ -643,6 +645,7 @@ bool UM2CombatSimulationSubsystem::AppendExternalDamageEvent(const FM2CombatDama
 
 void UM2CombatSimulationSubsystem::AppendDamageEvent(const FM2CombatDamageEvent& Event)
 {
+    ++TotalDamageEventsAppended;
     DamageEventIds.Add(Event.DamageEventId);
     DamageEvents.Add(Event);
     if (DamageEvents.Num() > Configuration.DamageRingCapacity)
