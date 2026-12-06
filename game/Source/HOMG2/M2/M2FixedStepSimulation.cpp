@@ -7,6 +7,7 @@
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
+#include "M2/M2SuppressionSimulation.h"
 #include "M2/M2UnitStateResolver.h"
 #include "Stats/Stats.h"
 
@@ -211,6 +212,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     if (UnitStateResolverSubsystem)
     {
         UnitStateResolverSubsystem->ResetRun();
+    }
+    if (SuppressionSimulationSubsystem)
+    {
+        SuppressionSimulationSubsystem->ResetRun();
     }
     bRunning = true;
     RefreshSummary();
@@ -504,6 +509,28 @@ void UM2FixedStepSimulation::ClearUnitStateResolverSubsystem()
     UnitStateResolverSubsystem = nullptr;
 }
 
+void UM2FixedStepSimulation::SetSuppressionSimulationSubsystem(UM2SuppressionSimulationSubsystem* InSubsystem)
+{
+    if (SuppressionSimulationSubsystem && SuppressionSimulationSubsystem != InSubsystem)
+    {
+        SuppressionSimulationSubsystem->ResetRun();
+    }
+    SuppressionSimulationSubsystem = InSubsystem;
+    if (SuppressionSimulationSubsystem)
+    {
+        SuppressionSimulationSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearSuppressionSimulationSubsystem()
+{
+    if (SuppressionSimulationSubsystem)
+    {
+        SuppressionSimulationSubsystem->ResetRun();
+    }
+    SuppressionSimulationSubsystem = nullptr;
+}
+
 void UM2FixedStepSimulation::ClearTacticalDecisionSubsystem()
 {
     if (TacticalDecisionSubsystem)
@@ -584,9 +611,33 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     }
     if (CombatSimulationSubsystem && LocalObservationSubsystem)
     {
-        const TMap<FGuid, bool>* FireEligibility = CoordinationSubsystem &&
-            CoordinationSubsystem->AreSharedSignalsEnabled()
-                ? &CoordinationSubsystem->GetFireEligibility() : nullptr;
+        TMap<FGuid, bool> EffectiveFireEligibility;
+        const TMap<FGuid, bool>* FireEligibility = nullptr;
+        const bool bHasCoordinationEligibility = CoordinationSubsystem &&
+            CoordinationSubsystem->AreSharedSignalsEnabled();
+        if (bHasCoordinationEligibility || SuppressionSimulationSubsystem)
+        {
+            for (const FUnitSimulationSnapshot& Sample : Samples)
+            {
+                bool bEligible = !bHasCoordinationEligibility;
+                if (bHasCoordinationEligibility)
+                {
+                    if (const bool* Coordinated = CoordinationSubsystem->GetFireEligibility().Find(Sample.MemberId))
+                    {
+                        bEligible = *Coordinated;
+                    }
+                }
+                if (SuppressionSimulationSubsystem)
+                {
+                    if (const bool* Suppression = SuppressionSimulationSubsystem->GetFireEligibility().Find(Sample.MemberId))
+                    {
+                        bEligible = bEligible && *Suppression;
+                    }
+                }
+                EffectiveFireEligibility.Add(Sample.MemberId, bEligible);
+            }
+            FireEligibility = &EffectiveFireEligibility;
+        }
         CombatSimulationSubsystem->ProcessFire(
             InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility);
     }
@@ -630,6 +681,15 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         }
     }
 
+    // C4 consumes post-D2 health/organization, the same C1 observations and actual D1 evidence.
+    // It never writes organization and only emits behavior directives for this step.
+    if (SuppressionSimulationSubsystem && LocalObservationSubsystem)
+    {
+        SuppressionSimulationSubsystem->UpdateState(
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(),
+            CombatSimulationSubsystem, TacticalDecisionSubsystem);
+    }
+
     // C2 evaluates post-damage health/organization. A unit incapacitated by this
     // step's D1 volley is removed before any movement intent is generated.
     if (TacticalDecisionSubsystem && LocalObservationSubsystem)
@@ -648,8 +708,11 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
             ? LocalObservationSubsystem->GetObservation(Samples[Index].MemberId) : nullptr;
         const FM2TacticalActionDecision* TacticalDecision = TacticalDecisionSubsystem
             ? TacticalDecisionSubsystem->GetDecision(Samples[Index].MemberId) : nullptr;
+        const FM2PressureDirective* PressureDirective = SuppressionSimulationSubsystem
+            ? SuppressionSimulationSubsystem->GetDirective(Samples[Index].MemberId) : nullptr;
         const FM2ParticipantDecisionInput Input{
-            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Observation, Random, TacticalDecision
+            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Observation, Random,
+            TacticalDecision, PressureDirective
         };
 
         FM2UnitDecisionIntent Intent;

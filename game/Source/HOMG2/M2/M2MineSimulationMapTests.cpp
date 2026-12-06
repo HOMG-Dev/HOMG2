@@ -71,7 +71,7 @@ const FM2UnitStateDamageEvent* FindAppliedDamageById(const UM2UnitStateResolverS
     });
 }
 
-bool HasMineDiagnostic(const UM2MineSimulationSubsystem* MineSimulation,
+bool HasMineMapDiagnostic(const UM2MineSimulationSubsystem* MineSimulation,
     const EM2MineDiagnosticCode Code)
 {
     return MineSimulation->GetDiagnostics().ContainsByPredicate(
@@ -410,9 +410,9 @@ private:
                 MineSimulation->GetConsumedMineIds().Num(), 2) ||
             !Test.TestEqual(TEXT("B4 PIE D2 applies exactly two damage events"),
                 Resolver->GetTotalAppliedDamageEvents(), static_cast<int64>(2)) ||
-            !Test.TestTrue(TEXT("B4 PIE records AP tag mismatch"), HasMineDiagnostic(
+            !Test.TestTrue(TEXT("B4 PIE records AP tag mismatch"), HasMineMapDiagnostic(
                 MineSimulation, EM2MineDiagnosticCode::TagMismatch)) ||
-            !Test.TestTrue(TEXT("B4 PIE records incapacitated trigger gate"), HasMineDiagnostic(
+            !Test.TestTrue(TEXT("B4 PIE records incapacitated trigger gate"), HasMineMapDiagnostic(
                 MineSimulation, EM2MineDiagnosticCode::DeadTrigger)) ||
             !Test.TestTrue(TEXT("B4 PIE AP tag-mismatch visual stays armed"), MismatchMine->IsArmed()) ||
             !Test.TestTrue(TEXT("B4 PIE dead-trigger visual stays armed"), DeadMine->IsArmed()))

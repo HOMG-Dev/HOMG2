@@ -85,6 +85,7 @@ struct FM2NavigationParticipantState
     bool bInWireCost = false;
     bool bHasPath = false;
     bool bArrived = false;
+    int32 LastPressureGoalRevision = INDEX_NONE;
 };
 
 struct FM2NavigationRunSummary

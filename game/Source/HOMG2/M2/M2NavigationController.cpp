@@ -1,5 +1,7 @@
 #include "M2/M2NavigationController.h"
 
+#include "M2/M2SuppressionSimulation.h"
+
 #include "CollisionQueryParams.h"
 #include "Engine/World.h"
 #include "M2/M2SceneActors.h"
@@ -462,9 +464,24 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     }
 
     const FM2TacticalActionDecision* TacticalDecision = Input.TacticalDecision;
-    if (TacticalDecision && !TacticalDecision->bValid)
+    const bool bPressureRetreat = Input.PressureDirective && Input.PressureDirective->bForceRetreat &&
+        Input.PressureDirective->bCanMove && Input.PressureDirective->bCanAct;
+    FString PressurePrefix;
+    if (Input.PressureDirective)
     {
-        OutIntent.Reason = TEXT("m2_tactical_no_decision");
+        PressurePrefix = FString::Printf(TEXT("pressure=%s|"),
+            *UM2SuppressionSimulationSubsystem::StateText(Input.PressureDirective->State));
+        if (!Input.PressureDirective->bCanAct || Input.PressureDirective->bForceHold)
+        {
+            OutIntent.Kind = EM2DecisionKind::Hold;
+            OutIntent.TargetLocation = Input.Current.Location;
+            OutIntent.Reason = PressurePrefix + TEXT("m2_pressure_forced_hold");
+            return;
+        }
+    }
+    if (TacticalDecision && !TacticalDecision->bValid && !bPressureRetreat)
+    {
+        OutIntent.Reason = PressurePrefix + TEXT("m2_tactical_no_decision");
         ++Summary.WaitingDecisionCount;
         return;
     }
@@ -474,17 +491,21 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     {
         TacticalPrefix = FString::Printf(TEXT("tac=%s:score=%.4f|"),
             *UM2TacticalDecisionSubsystem::ActionKindText(TacticalDecision->Action), TacticalDecision->Score);
-        if (TacticalDecision->Action == EM2LocalCandidateKind::Hold)
+        if (TacticalDecision->Action == EM2LocalCandidateKind::Hold && !bPressureRetreat)
         {
             OutIntent.Kind = EM2DecisionKind::Hold;
             OutIntent.TargetLocation = Input.Current.Location;
-            OutIntent.Reason = TacticalPrefix + TEXT("m2_tactical_hold");
+            OutIntent.Reason = PressurePrefix + TacticalPrefix + TEXT("m2_tactical_hold");
             return;
         }
     }
 
     FVector Goal = FVector::ZeroVector;
-    if (TacticalDecision)
+    if (bPressureRetreat)
+    {
+        Goal = Input.PressureDirective->RetreatGoal;
+    }
+    else if (TacticalDecision)
     {
         Goal = TacticalDecision->GoalLocation;
     }
@@ -493,18 +514,31 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         FVector TeamGoal;
         if (!ResolveGoalForTeam(Input.Current.Team, TeamGoal))
         {
-            OutIntent.Reason = TEXT("m2_nav_goal_missing");
+            OutIntent.Reason = PressurePrefix + TEXT("m2_nav_goal_missing");
             ++Summary.WaitingDecisionCount;
             return;
         }
         Goal = ResolveParticipantGoal(Input, TeamGoal);
     }
-    auto SetReason = [&OutIntent, &TacticalPrefix](const FString& NavReason)
+    auto SetReason = [&OutIntent, &PressurePrefix, &TacticalPrefix](const FString& NavReason)
     {
-        OutIntent.Reason = TacticalPrefix + NavReason;
+        OutIntent.Reason = PressurePrefix + TacticalPrefix + NavReason;
     };
 
     FM2NavigationParticipantState& State = ParticipantStates.FindOrAdd(Input.Current.MemberId);
+    bool bPressureRevisionReplan = false;
+    if (bPressureRetreat)
+    {
+        if (State.LastPressureGoalRevision != Input.PressureDirective->GoalRevision)
+        {
+            State.LastPressureGoalRevision = Input.PressureDirective->GoalRevision;
+            bPressureRevisionReplan = true;
+        }
+    }
+    else
+    {
+        State.LastPressureGoalRevision = INDEX_NONE;
+    }
 
     if (FVector::DistSquared2D(Input.Current.Location, Goal) <= FMath::Square(Configuration.ArrivalTolerance))
     {
@@ -547,7 +581,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
 
     const bool bStallReplan = State.NoProgressSteps >= Configuration.StallReplanSteps;
     const bool bBlockedReplan = State.BlockedSteps >= Configuration.BlockedReplanSteps;
-    const bool bForceReplan = bStallReplan || bBlockedReplan;
+    const bool bForceReplan = bStallReplan || bBlockedReplan || bPressureRevisionReplan;
     if (bForceReplan)
     {
         if (bStallReplan)
