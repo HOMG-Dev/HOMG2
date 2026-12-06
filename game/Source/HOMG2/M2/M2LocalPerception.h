@@ -41,6 +41,7 @@ struct HOMG2_API FM2LocalCandidate
     FVector Location = FVector::ZeroVector;
     FGuid RelatedMemberId;
     FGuid CoverId;
+    float PathCost = 0.f;
     bool bFeasible = false;
     bool bNavigationProjected = false;
     bool bCompletePath = false;
@@ -117,11 +118,11 @@ private:
     void BuildCandidates(FM2LocalUnitObservation& Observation,
         TConstArrayView<FUnitSimulationSnapshot> Samples) const;
     bool QueryNavigationCoverage(const FVector& Start, const FVector& End, FVector& OutProjectedEnd,
-        bool& bOutProjected, bool& bOutCompletePath, FString& OutDiagnostic) const;
+        bool& bOutProjected, bool& bOutCompletePath, float& OutPathCost, FString& OutDiagnostic) const;
     void AddCandidate(FM2LocalUnitObservation& Observation, EM2LocalCandidateKind Kind,
         const FVector& Location, bool bFeasible, const FString& Reason, const FGuid& RelatedMemberId = FGuid(),
         const FGuid& CoverId = FGuid(), bool bNavigationProjected = false, bool bCompletePath = false,
-        const FString& CoverageDiagnostic = FString()) const;
+        const FString& CoverageDiagnostic = FString(), float PathCost = 0.f) const;
     void DrawDebugObservations() const;
 
     TWeakObjectPtr<AM2SceneService> SceneService;

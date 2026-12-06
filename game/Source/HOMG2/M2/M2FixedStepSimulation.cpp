@@ -3,6 +3,7 @@
 #include "Engine/World.h"
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
+#include "M2/M2TacticalDecision.h"
 #include "Stats/Stats.h"
 
 DECLARE_CYCLE_STAT(TEXT("M2 Fixed Step Tick"), STAT_M2FixedStepSimulation, STATGROUP_Tickables);
@@ -173,6 +174,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     {
         NavigationController->ResetRun();
     }
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->ResetRun();
+    }
     bRunning = true;
     RefreshSummary();
 
@@ -329,6 +334,10 @@ void UM2FixedStepSimulation::SetNavigationController(UM2NavigationController* In
     {
         NavigationController->ResetRun();
     }
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->ResetRun();
+    }
 }
 
 void UM2FixedStepSimulation::ClearNavigationController()
@@ -347,6 +356,28 @@ void UM2FixedStepSimulation::SetLocalObservationSubsystem(UM2LocalPerceptionSubs
     {
         LocalObservationSubsystem->ResetObservations();
     }
+}
+
+void UM2FixedStepSimulation::SetTacticalDecisionSubsystem(UM2TacticalDecisionSubsystem* InSubsystem)
+{
+    if (TacticalDecisionSubsystem && TacticalDecisionSubsystem != InSubsystem)
+    {
+        TacticalDecisionSubsystem->ResetRun();
+    }
+    TacticalDecisionSubsystem = InSubsystem;
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearTacticalDecisionSubsystem()
+{
+    if (TacticalDecisionSubsystem)
+    {
+        TacticalDecisionSubsystem->ResetRun();
+    }
+    TacticalDecisionSubsystem = nullptr;
 }
 UUnitModel* UM2FixedStepSimulation::GetUnitModel() const
 {
@@ -409,6 +440,11 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     {
         LocalObservationSubsystem->UpdateObservations(InStepIndex, Samples);
     }
+    if (TacticalDecisionSubsystem && LocalObservationSubsystem)
+    {
+        TacticalDecisionSubsystem->UpdateDecisions(
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations());
+    }
 
     TArray<FM2UnitDecisionIntent> Intents;
     Intents.Reserve(Samples.Num());
@@ -418,8 +454,10 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
         FRandomStream Random(static_cast<int32>(ParticipantSeed));
         const FM2LocalUnitObservation* Observation = LocalObservationSubsystem
             ? LocalObservationSubsystem->GetObservation(Samples[Index].MemberId) : nullptr;
+        const FM2TacticalActionDecision* TacticalDecision = TacticalDecisionSubsystem
+            ? TacticalDecisionSubsystem->GetDecision(Samples[Index].MemberId) : nullptr;
         const FM2ParticipantDecisionInput Input{
-            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Observation, Random
+            InStepIndex, StepStartTime, StepSeed, Samples, Samples[Index], Observation, Random, TacticalDecision
         };
 
         FM2UnitDecisionIntent Intent;

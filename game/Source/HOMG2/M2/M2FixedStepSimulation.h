@@ -7,7 +7,9 @@
 
 class UUnitModel;
 class UM2NavigationController;
+class UM2TacticalDecisionSubsystem;
 struct FM2LocalUnitObservation;
+struct FM2TacticalActionDecision;
 
 UENUM()
 enum class EM2DecisionKind : uint8
@@ -75,6 +77,7 @@ struct FM2ParticipantDecisionInput
     FUnitSimulationSnapshot Current;
     const FM2LocalUnitObservation* Observation = nullptr;
     FRandomStream& Random;
+    const FM2TacticalActionDecision* TacticalDecision = nullptr;
 };
 
 struct FM2FixedStepDiagnostic
@@ -171,14 +174,17 @@ public:
     void ClearParticipantDecisionPolicy();
     void SetNavigationController(UM2NavigationController* InController);
     void SetLocalObservationSubsystem(class UM2LocalPerceptionSubsystem* InSubsystem);
+    void SetTacticalDecisionSubsystem(UM2TacticalDecisionSubsystem* InSubsystem);
 #if WITH_DEV_AUTOMATION_TESTS
     void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
     void SetTestFixedStepObserver(FM2FixedStepTestObserver&& InObserver) { TestFixedStepObserver = MoveTemp(InObserver); }
     void ClearTestFixedStepObserver() { TestFixedStepObserver = nullptr; }
 #endif
     void ClearNavigationController();
+    void ClearTacticalDecisionSubsystem();
     UM2NavigationController* GetNavigationController() const { return NavigationController; }
     UM2LocalPerceptionSubsystem* GetLocalObservationSubsystem() const { return LocalObservationSubsystem; }
+    UM2TacticalDecisionSubsystem* GetTacticalDecisionSubsystem() const { return TacticalDecisionSubsystem; }
 
 private:
     struct FParticipantRuntimeState
@@ -206,6 +212,8 @@ private:
     TObjectPtr<UM2NavigationController> NavigationController;
     UPROPERTY(Transient)
     TObjectPtr<UM2LocalPerceptionSubsystem> LocalObservationSubsystem;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2TacticalDecisionSubsystem> TacticalDecisionSubsystem;
     TMap<FGuid, FParticipantRuntimeState> RuntimeStates;
     TArray<FGuid> SortedParticipantIds;
     TArray<FM2FixedStepDiagnostic> DiagnosticRing;

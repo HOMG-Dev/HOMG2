@@ -512,7 +512,20 @@ bool UFieldMatchSession::SetTestCommittedBattalionOrder(const FGuid& BattalionId
 	Order.BattalionId = BattalionId;
 	Order.TargetLocation = Location;
 	Order.Type = ClassifyBattalionOrderTarget(Location);
-	State.CommittedBattalionOrders.Add(Order);
+	const int32 ExistingIndex = State.CommittedBattalionOrders.IndexOfByPredicate(
+		[&BattalionId](const FFieldBattalionOrderSnapshot& Existing)
+		{
+			return Existing.BattalionId == BattalionId;
+		});
+	if (ExistingIndex != INDEX_NONE)
+	{
+		Order.Tactic = State.CommittedBattalionOrders[ExistingIndex].Tactic;
+		State.CommittedBattalionOrders[ExistingIndex] = Order;
+	}
+	else
+	{
+		State.CommittedBattalionOrders.Add(Order);
+	}
 	Changed.Broadcast();
 	return true;
 }

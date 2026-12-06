@@ -6,9 +6,11 @@
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
+#include "M2/M2TacticalDecision.h"
 #include "FieldGameMode.generated.h"
 
 class UFieldMatchSession;
+struct FFieldMatchSnapshot;
 class AFieldBattalionMarker;
 class AM2UnitMarker;
 class AM2SceneService;
@@ -54,6 +56,7 @@ public:
     AM2SceneService* GetM2SceneService() const;
     UM2NavigationController* GetM2NavigationController() const;
     UM2LocalPerceptionSubsystem* GetM2LocalPerceptionSubsystem() const;
+    UM2TacticalDecisionSubsystem* GetM2TacticalDecisionSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
@@ -69,6 +72,7 @@ private:
     bool StartM2FixedStepSimulation();
     void ClearM2Forces();
     void HandleMatchChanged();
+    void SyncM2BattalionOrders(const FFieldMatchSnapshot& Snapshot);
 
     UPROPERTY(Transient)
     TObjectPtr<UFieldMatchSession> MatchSession;

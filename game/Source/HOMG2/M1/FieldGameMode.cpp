@@ -10,6 +10,7 @@
 #include "M1/UI/FieldHud.h"
 #include "M2/M2SceneService.h"
 #include "M2/M2NavigationController.h"
+#include "M2/M2TacticalDecision.h"
 #include "M2/M2UnitMarker.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "Engine/World.h"
@@ -924,6 +925,12 @@ UM2LocalPerceptionSubsystem* AFieldGameMode::GetM2LocalPerceptionSubsystem() con
 	return World ? World->GetSubsystem<UM2LocalPerceptionSubsystem>() : nullptr;
 }
 
+UM2TacticalDecisionSubsystem* AFieldGameMode::GetM2TacticalDecisionSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2TacticalDecisionSubsystem>() : nullptr;
+}
+
 bool AFieldGameMode::InitializeM2Forces()
 {
 	if (!bSingleRoundMode || !MatchSession)
@@ -1043,9 +1050,20 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 		return false;
 	}
 
-	// Local perception and navigation only bind for the real M2 field.
+	// Local perception, utility decisions, and navigation only bind for the real M2 field.
 	Simulation->ClearNavigationController();
 	Simulation->SetLocalObservationSubsystem(nullptr);
+	Simulation->ClearTacticalDecisionSubsystem();
+	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
+	FM2TacticalConfiguration TacticalConfiguration;
+	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
+	if (!TacticalDecision || !TacticalDecision->Configure(TacticalConfiguration))
+	{
+		UE_LOG(LogTemp, Error, TEXT("M2 tactical decision subsystem failed to configure"));
+		return false;
+	}
+	Simulation->SetTacticalDecisionSubsystem(TacticalDecision);
+	SyncM2BattalionOrders(MatchSession ? MatchSession->GetSnapshot() : FFieldMatchSnapshot{});
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
 		if (UM2LocalPerceptionSubsystem* Perception = GetM2LocalPerceptionSubsystem();
@@ -1097,6 +1115,7 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 	{
 		return true;
 	}
+	SyncM2BattalionOrders(MatchSession->GetSnapshot());
 	if (!Simulation->StartSimulation(M2MemberIds, static_cast<uint32>(M2FixedStepConfiguration.Seed)))
 	{
 		return false;
@@ -1124,6 +1143,12 @@ void AFieldGameMode::ClearM2Forces()
 	{
 		Simulation->ClearNavigationController();
 		Simulation->SetLocalObservationSubsystem(nullptr);
+		Simulation->ClearTacticalDecisionSubsystem();
+	}
+	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
+	{
+		TacticalDecision->ResetRun();
+		TacticalDecision->ClearBattalionOrders();
 	}
 	if (UM2LocalPerceptionSubsystem* Perception = GetM2LocalPerceptionSubsystem())
 	{
@@ -1196,6 +1221,31 @@ bool AFieldGameMode::InitializeM2ForcesForTest()
 }
 #endif
 
+void AFieldGameMode::SyncM2BattalionOrders(const FFieldMatchSnapshot& Snapshot)
+{
+	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
+	{
+		// This is the M1 -> M2 anti-corruption boundary. M2 never sees EFieldBattalionOrderSnapshot.
+		TArray<FM2BattalionOrder> MappedOrders;
+		MappedOrders.Reserve(Snapshot.CommittedBattalionOrders.Num());
+		for (const FFieldBattalionOrderSnapshot& Source : Snapshot.CommittedBattalionOrders)
+		{
+			FM2BattalionOrder& Order = MappedOrders.AddDefaulted_GetRef();
+			Order.BattalionId = Source.BattalionId;
+			Order.TargetLocation = Source.TargetLocation;
+			Order.Type = Source.Type == EFieldBattalionOrderType::Attack
+				? EM2BattalionOrderType::Attack : EM2BattalionOrderType::Defend;
+			Order.Tactic = Source.Tactic == EFieldBattalionTactic::Aggressive
+				? EM2TacticalPreference::Aggressive : EM2TacticalPreference::Conservative;
+		}
+		FString Diagnostic;
+		if (!TacticalDecision->SetBattalionOrders(MappedOrders, &Diagnostic))
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 battalion order mapping rejected: %s"), *Diagnostic);
+		}
+	}
+}
+
 void AFieldGameMode::HandleMatchChanged()
 {
 	if (!MatchSession)
@@ -1205,6 +1255,7 @@ void AFieldGameMode::HandleMatchChanged()
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
 	if (bSingleRoundMode)
 	{
+		SyncM2BattalionOrders(Snapshot);
 		AM2SceneService* SceneService = GetM2SceneService();
 		const bool bDeploymentRestart = Snapshot.Phase == EFieldMatchPhase::Deployment && !bMaterializedM2InDeployment;
 		if (SceneService && (MaterializedM2SkillSessionId != Snapshot.SessionId ||

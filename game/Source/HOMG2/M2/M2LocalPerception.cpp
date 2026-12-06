@@ -274,24 +274,26 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
     bool bAdvanceProjected = false;
     bool bAdvancePath = false;
     FString AdvanceCoverage;
+    float AdvancePathCost = 0.f;
     QueryNavigationCoverage(Observation.ObserverLocation, AdvanceTarget, ProjectedAdvance,
-        bAdvanceProjected, bAdvancePath, AdvanceCoverage);
+        bAdvanceProjected, bAdvancePath, AdvancePathCost, AdvanceCoverage);
     AddCandidate(Observation, EM2LocalCandidateKind::Advance,
         bAdvanceProjected ? ProjectedAdvance : AdvanceTarget, bAdvanceProjected && bAdvancePath,
         FString::Printf(TEXT("advance:toward-nearest-visible:%s"), *NearestThreat.MemberId.ToString(EGuidFormats::Short)),
-        NearestThreat.MemberId, FGuid(), bAdvanceProjected, bAdvancePath, AdvanceCoverage);
+        NearestThreat.MemberId, FGuid(), bAdvanceProjected, bAdvancePath, AdvanceCoverage, AdvancePathCost);
 
     FVector ProjectedThreat = NearestThreat.Location;
     bool bThreatProjected = false;
     bool bThreatPath = false;
     FString ApproachCoverage;
+    float ApproachPathCost = 0.f;
     QueryNavigationCoverage(Observation.ObserverLocation, NearestThreat.Location, ProjectedThreat,
-        bThreatProjected, bThreatPath, ApproachCoverage);
+        bThreatProjected, bThreatPath, ApproachPathCost, ApproachCoverage);
     AddCandidate(Observation, EM2LocalCandidateKind::ApproachVisibleThreat,
         bThreatProjected ? ProjectedThreat : NearestThreat.Location, bThreatProjected && bThreatPath,
         FString::Printf(TEXT("approach:visible-threat-distance=%.1f:%s"), NearestThreat.Distance,
             *NearestThreat.MemberId.ToString(EGuidFormats::Short)),
-        NearestThreat.MemberId, FGuid(), bThreatProjected, bThreatPath, ApproachCoverage);
+        NearestThreat.MemberId, FGuid(), bThreatProjected, bThreatPath, ApproachCoverage, ApproachPathCost);
 
     const FVector AwayFromThreat = (Observation.ObserverLocation - NearestThreat.Location).GetSafeNormal2D();
     const FVector DisengageTarget = Observation.ObserverLocation +
@@ -300,12 +302,14 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
     bool bDisengageProjected = false;
     bool bDisengagePath = false;
     FString DisengageCoverage;
+    float DisengagePathCost = 0.f;
     QueryNavigationCoverage(Observation.ObserverLocation, DisengageTarget, ProjectedDisengage,
-        bDisengageProjected, bDisengagePath, DisengageCoverage);
+        bDisengageProjected, bDisengagePath, DisengagePathCost, DisengageCoverage);
     AddCandidate(Observation, EM2LocalCandidateKind::Disengage,
         bDisengageProjected ? ProjectedDisengage : DisengageTarget, bDisengageProjected && bDisengagePath,
         FString::Printf(TEXT("disengage:away-from-visible:%s"), *NearestThreat.MemberId.ToString(EGuidFormats::Short)),
-        NearestThreat.MemberId, FGuid(), bDisengageProjected, bDisengagePath, DisengageCoverage);
+        NearestThreat.MemberId, FGuid(), bDisengageProjected, bDisengagePath, DisengageCoverage,
+        DisengagePathCost);
 
     TArray<FVector> OccupiedLocations;
     OccupiedLocations.Reserve(Samples.Num() - 1);
@@ -341,7 +345,8 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
                 *Candidate.CoverId.ToString(EGuidFormats::Short),
                 *NearestThreat.MemberId.ToString(EGuidFormats::Short)),
             NearestThreat.MemberId, Candidate.CoverId, true, true,
-            FString::Printf(TEXT("cover-path+los-valid distance=%.1f"), Candidate.DistanceFromObserver));
+            FString::Printf(TEXT("cover-path+los-valid distance=%.1f"), Candidate.DistanceFromObserver),
+            Candidate.DistanceFromObserver);
     }
     if (CoverCandidates.IsEmpty())
     {
@@ -352,11 +357,13 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
 }
 
 bool UM2LocalPerceptionSubsystem::QueryNavigationCoverage(const FVector& Start, const FVector& End,
-    FVector& OutProjectedEnd, bool& bOutProjected, bool& bOutCompletePath, FString& OutDiagnostic) const
+    FVector& OutProjectedEnd, bool& bOutProjected, bool& bOutCompletePath, float& OutPathCost,
+    FString& OutDiagnostic) const
 {
     OutProjectedEnd = End;
     bOutProjected = false;
     bOutCompletePath = false;
+    OutPathCost = FVector::Dist2D(Start, End);
 
     UWorld* World = GetWorld();
     UNavigationSystemV1* NavigationSystem = World
@@ -386,6 +393,7 @@ bool UM2LocalPerceptionSubsystem::QueryNavigationCoverage(const FVector& Start, 
     if (FVector::DistSquared2D(ProjectedStart.Location, ProjectedEnd.Location) <= 1.f)
     {
         bOutCompletePath = true;
+        OutPathCost = 0.f;
         OutDiagnostic = TEXT("coverage:projected-zero-length");
         return true;
     }
@@ -400,20 +408,22 @@ bool UM2LocalPerceptionSubsystem::QueryNavigationCoverage(const FVector& Start, 
     }
 
     bOutCompletePath = true;
-    OutDiagnostic = FString::Printf(TEXT("coverage:projected+complete-path length=%.1f"), Path->GetPathLength());
+    OutPathCost = Path->GetPathLength();
+    OutDiagnostic = FString::Printf(TEXT("coverage:projected+complete-path length=%.1f"), OutPathCost);
     return true;
 }
 
 void UM2LocalPerceptionSubsystem::AddCandidate(FM2LocalUnitObservation& Observation,
     const EM2LocalCandidateKind Kind, const FVector& Location, const bool bFeasible, const FString& Reason,
     const FGuid& RelatedMemberId, const FGuid& CoverId, const bool bNavigationProjected,
-    const bool bCompletePath, const FString& CoverageDiagnostic) const
+    const bool bCompletePath, const FString& CoverageDiagnostic, const float PathCost) const
 {
     FM2LocalCandidate Candidate;
     Candidate.Kind = Kind;
     Candidate.Location = Location;
     Candidate.RelatedMemberId = RelatedMemberId;
     Candidate.CoverId = CoverId;
+    Candidate.PathCost = PathCost;
     Candidate.bFeasible = bFeasible;
     Candidate.bNavigationProjected = bNavigationProjected;
     Candidate.bCompletePath = bCompletePath;

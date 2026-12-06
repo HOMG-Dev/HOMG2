@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2SceneTypes.h"
+#include "M2/M2TacticalDecision.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "M2NavigationController.generated.h"
 
