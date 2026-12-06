@@ -461,14 +461,48 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         return;
     }
 
-    FVector TeamGoal;
-    if (!ResolveGoalForTeam(Input.Current.Team, TeamGoal))
+    const FM2TacticalActionDecision* TacticalDecision = Input.TacticalDecision;
+    if (TacticalDecision && !TacticalDecision->bValid)
     {
-        OutIntent.Reason = TEXT("m2_nav_goal_missing");
+        OutIntent.Reason = TEXT("m2_tactical_no_decision");
         ++Summary.WaitingDecisionCount;
         return;
     }
-    const FVector Goal = ResolveParticipantGoal(Input, TeamGoal);
+
+    FString TacticalPrefix;
+    if (TacticalDecision)
+    {
+        TacticalPrefix = FString::Printf(TEXT("tac=%s:score=%.4f|"),
+            *UM2TacticalDecisionSubsystem::ActionKindText(TacticalDecision->Action), TacticalDecision->Score);
+        if (TacticalDecision->Action == EM2LocalCandidateKind::Hold)
+        {
+            OutIntent.Kind = EM2DecisionKind::Hold;
+            OutIntent.TargetLocation = Input.Current.Location;
+            OutIntent.Reason = TacticalPrefix + TEXT("m2_tactical_hold");
+            return;
+        }
+    }
+
+    FVector Goal = FVector::ZeroVector;
+    if (TacticalDecision)
+    {
+        Goal = TacticalDecision->GoalLocation;
+    }
+    else
+    {
+        FVector TeamGoal;
+        if (!ResolveGoalForTeam(Input.Current.Team, TeamGoal))
+        {
+            OutIntent.Reason = TEXT("m2_nav_goal_missing");
+            ++Summary.WaitingDecisionCount;
+            return;
+        }
+        Goal = ResolveParticipantGoal(Input, TeamGoal);
+    }
+    auto SetReason = [&OutIntent, &TacticalPrefix](const FString& NavReason)
+    {
+        OutIntent.Reason = TacticalPrefix + NavReason;
+    };
 
     FM2NavigationParticipantState& State = ParticipantStates.FindOrAdd(Input.Current.MemberId);
 
@@ -481,7 +515,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
             RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::Arrived,
                 State.PathFingerprint, State.PathFingerprint, State, TEXT("goal-reached"));
         }
-        OutIntent.Reason = TEXT("m2_nav_arrived");
+        SetReason(TEXT("m2_nav_arrived"));
         return;
     }
 
@@ -491,7 +525,21 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         PreparePath(State, Input, Goal, false, Detail);
         if (!State.bHasPath)
         {
-            OutIntent.Reason = FString::Printf(TEXT("m2_nav_wait_path:%s"), *Detail);
+            SetReason(FString::Printf(TEXT("m2_nav_wait_path:%s"), *Detail));
+            ++Summary.WaitingDecisionCount;
+            return;
+        }
+    }
+    else if (FVector::DistSquared2D(State.GoalLocation, Goal) > FMath::Square(50.f))
+    {
+        // Utility actions can change without the participant moving. Replan immediately
+        // when the authoritative action/command goal changes; RepathCooldown only applies
+        // after a fresh path with an unchanged goal or a rejected query.
+        FString Detail;
+        PreparePath(State, Input, Goal, false, Detail);
+        if (!State.bHasPath)
+        {
+            SetReason(FString::Printf(TEXT("m2_nav_wait_target_replan:%s"), *Detail));
             ++Summary.WaitingDecisionCount;
             return;
         }
@@ -510,7 +558,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         PreparePath(State, Input, Goal, true, Detail);
         if (!State.bHasPath)
         {
-            OutIntent.Reason = FString::Printf(TEXT("m2_nav_wait_replan:%s"), *Detail);
+            SetReason(FString::Printf(TEXT("m2_nav_wait_replan:%s"), *Detail));
             ++Summary.WaitingDecisionCount;
             return;
         }
@@ -523,7 +571,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         ++Summary.ArrivalCount;
         RecordEvent(Input.StepIndex, Input.Current.MemberId, EM2NavigationEventKind::Arrived,
             State.PathFingerprint, State.PathFingerprint, State, TEXT("path-exhausted"));
-        OutIntent.Reason = TEXT("m2_nav_arrived");
+        SetReason(TEXT("m2_nav_arrived"));
         return;
     }
 
@@ -572,7 +620,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     if (NearestLowerPriorityId.IsValid())
     {
         ++Summary.WaitingDecisionCount;
-        OutIntent.Reason = TEXT("m2_nav_stable_guid_yield");
+        SetReason(TEXT("m2_nav_stable_guid_yield"));
         return;
     }
 
@@ -665,7 +713,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
                 FString::Printf(TEXT("sweep=%d neighbor=%d blocked=%d"), bAnySweepBlocked ? 1 : 0,
                     bAnyNeighborBlocked ? 1 : 0, State.BlockedSteps));
         }
-        OutIntent.Reason = bAnySweepBlocked ? TEXT("m2_nav_blocked_sweep") : TEXT("m2_nav_blocked_neighbors");
+        SetReason(bAnySweepBlocked ? TEXT("m2_nav_blocked_sweep") : TEXT("m2_nav_blocked_neighbors"));
         return;
     }
 
@@ -691,20 +739,20 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     if (FMath::IsNearlyZero(BestAngle, 0.1f))
     {
         OutIntent.Kind = EM2DecisionKind::Advance;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_advance:p=%08X:%d%s"), State.PathFingerprint,
-            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
+        SetReason(FString::Printf(TEXT("m2_nav_advance:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT("")));
     }
     else if (BestAngle > 0.f)
     {
         OutIntent.Kind = EM2DecisionKind::ShiftRight;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_right:p=%08X:%d%s"), State.PathFingerprint,
-            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
+        SetReason(FString::Printf(TEXT("m2_nav_avoid_right:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT("")));
     }
     else
     {
         OutIntent.Kind = EM2DecisionKind::ShiftLeft;
-        OutIntent.Reason = FString::Printf(TEXT("m2_nav_avoid_left:p=%08X:%d%s"), State.PathFingerprint,
-            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT(""));
+        SetReason(FString::Printf(TEXT("m2_nav_avoid_left:p=%08X:%d%s"), State.PathFingerprint,
+            State.NextPathPointIndex, BestWireSpeedMultiplier < 1.f ? TEXT(":wire") : TEXT("")));
     }
 }
 
