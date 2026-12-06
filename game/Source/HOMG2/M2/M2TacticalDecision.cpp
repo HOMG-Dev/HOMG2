@@ -1,5 +1,7 @@
 #include "M2/M2TacticalDecision.h"
 
+#include "M2/M2SuppressionSimulation.h"
+
 #include "Engine/World.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2TeamCoordination.h"
@@ -808,6 +810,37 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
                     FString::Printf(TEXT("reserved-by-local-ally=%s"), *LeaseOwner.ToString(EGuidFormats::Short)));
             }
         }
+    }
+    if (Input.PressureDirective)
+    {
+        float PressureBehaviorFit = 0.f;
+        FString PressureRationale;
+        switch (Input.PressureDirective->State)
+        {
+        case EM2PressureState::Disengaging:
+            PressureBehaviorFit = Action == EM2LocalCandidateKind::SeekCover || Action == EM2LocalCandidateKind::Disengage
+                ? 1.f : (Action == EM2LocalCandidateKind::Hold ? 0.35f : -1.f);
+            PressureRationale = TEXT("pressure-disengaging-cover-retreat-priority");
+            break;
+        case EM2PressureState::Suppressed:
+            PressureBehaviorFit = Action == EM2LocalCandidateKind::Hold || Action == EM2LocalCandidateKind::SeekCover
+                ? 1.f : (Action == EM2LocalCandidateKind::Disengage ? 0.2f : -1.f);
+            PressureRationale = TEXT("suppressed-hold-return-fire-no-push");
+            break;
+        case EM2PressureState::ConservativeHold:
+            PressureBehaviorFit = Action == EM2LocalCandidateKind::Hold
+                ? 1.f : (Action == EM2LocalCandidateKind::SeekCover ? 0.15f : -0.8f);
+            PressureRationale = TEXT("conservative-hold-after-reorganization");
+            break;
+        case EM2PressureState::Reorganizing:
+            PressureBehaviorFit = Action == EM2LocalCandidateKind::Hold ? 0.15f : 0.f;
+            PressureRationale = TEXT("reorganizing-allows-normal-post-damage-utility");
+            break;
+        default:
+            PressureRationale = TEXT("steady-normal-utility");
+            break;
+        }
+        AddComponent(TEXT("pressure_behavior"), PressureBehaviorFit, 0.34f, PressureRationale);
     }
     AddComponent(TEXT("noise"), NoiseRaw, 0.025f, TEXT("deterministic seeded tie-break"));
 
