@@ -9,7 +9,7 @@
 
 namespace
 {
-FLinearColor TeamColor(const EUnitTeam Team)
+FLinearColor PresentationTeamColor(const EUnitTeam Team)
 {
     switch (Team)
     {
@@ -298,7 +298,7 @@ void AM2UnitPresentation::ConsumeAppliedDamageEvents()
 
 void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& Event)
 {
-    const FLinearColor ShooterColor = TeamColor(Event.ShooterTeam);
+    const FLinearColor ShooterColor = PresentationTeamColor(Event.ShooterTeam);
     const FString ShooterName = TeamName(Event.ShooterTeam);
     const FString Weapon = WeaponName(Event.WeaponKind);
     const FVector Start = Event.ShooterLocation;
@@ -344,7 +344,7 @@ void AM2UnitPresentation::HandleDamageEvent(const FM2CombatDamageEvent& Event)
 {
     AM2UnitMarker* Marker = FindMarker(Event.TargetId);
     const FVector TargetLocation = Marker ? Marker->GetActorLocation() : Event.ImpactLocation;
-    const FLinearColor Color = TeamColor(Event.TargetTeam);
+    const FLinearColor Color = PresentationTeamColor(Event.TargetTeam);
     const FString TargetName = TeamName(Event.TargetTeam);
     SpawnCue(EM2PresentationCueKind::DamageHit, Event.DamageEventId, TargetLocation, TargetLocation,
         Color, FString::Printf(TEXT("%s HIT %.0f"), *TargetName, Event.Damage), 0.42f, 1.f);
