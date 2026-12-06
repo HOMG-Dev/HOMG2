@@ -14,6 +14,7 @@
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
 #include "M2/M2UnitMarker.h"
+#include "M2/M2UnitPresentation.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
@@ -1057,9 +1058,9 @@ bool AFieldGameMode::InitializeM2Forces()
 			ClearM2Forces();
 			return false;
 		}
-		const FString SideName = Definition.Team == EUnitTeam::Vanguard ? TEXT("Vanguard") : TEXT("Opposition");
-		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *SideName,
-			*Definition.MemberId.ToString(EGuidFormats::Short)));
+		const FString TeamTag = Definition.Team == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
+		const FString ShortId = Definition.MemberId.ToString(EGuidFormats::Short).Right(4);
+		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *TeamTag, *ShortId));
 		if (!Marker->Initialize(UnitModel, Definition.MemberId, Definition.BattalionId, Definition.Team, Label))
 		{
 			Marker->Destroy();
@@ -1087,6 +1088,24 @@ bool AFieldGameMode::InitializeM2Forces()
 		UE_LOG(LogTemp, Error, TEXT("M2 fixed-step simulation failed to configure"));
 		ClearM2Forces();
 		return false;
+	}
+
+	if (GetM2SceneService())
+	{
+		AM2UnitPresentation* Presentation = GetWorld()->SpawnActor<AM2UnitPresentation>();
+		if (!Presentation || !Presentation->Initialize(
+			UnitModel, GetM2FixedStepSimulation(), GetM2CombatSimulationSubsystem(),
+			GetM2UnitStateResolverSubsystem(), M2UnitMarkers))
+		{
+			if (Presentation)
+			{
+				Presentation->Destroy();
+			}
+			UE_LOG(LogTemp, Error, TEXT("M2 unit presentation failed to initialize on the scene-backed M2 world"));
+			ClearM2Forces();
+			return false;
+		}
+		M2UnitPresentation = Presentation;
 	}
 
 	UE_LOG(LogTemp, Display, TEXT("M2 default forces initialized: entities=%d unitMarkers=%d vanguard=%d opposition=%d"),
@@ -1223,6 +1242,10 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 	{
 		return false;
 	}
+	if (M2UnitPresentation)
+	{
+		M2UnitPresentation->ActivateRound();
+	}
 	UE_LOG(LogTemp, Display, TEXT("M2 fixed-step started for Spectating: seed=%d step=%.3f units=%d"),
 		M2FixedStepConfiguration.Seed, M2FixedStepConfiguration.FixedStepSeconds, M2MemberIds.Num());
 	return true;
@@ -1231,6 +1254,12 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 void AFieldGameMode::ClearM2Forces()
 {
 	bM2ConditionsReady = false;
+	if (IsValid(M2UnitPresentation))
+	{
+		M2UnitPresentation->Shutdown();
+		M2UnitPresentation->Destroy();
+	}
+	M2UnitPresentation = nullptr;
 	if (AM2SceneService* SceneService = GetM2SceneService())
 	{
 		for (const FGuid& WireId : MaterializedM2WireIds)
@@ -1514,6 +1543,10 @@ void AFieldGameMode::HandleMatchChanged()
 			case EFieldMatchPhase::Settlement:
 				if (Simulation->IsRunning())
 				{
+					if (M2UnitPresentation)
+					{
+						M2UnitPresentation->DeactivateRound();
+					}
 					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchSettlementPhase);
 					Simulation->ClearNavigationController();
 					UE_LOG(LogTemp, Display,
@@ -1525,6 +1558,10 @@ void AFieldGameMode::HandleMatchChanged()
 			default:
 				if (Simulation->IsRunning())
 				{
+					if (M2UnitPresentation)
+					{
+						M2UnitPresentation->DeactivateRound();
+					}
 					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchDeploymentPhase);
 				}
 				break;
@@ -1555,4 +1592,17 @@ void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	BattalionMarker = nullptr;
 	Super::EndPlay(EndPlayReason);
+}
+
+void AFieldGameMode::SetM2PresentationEnabled(const bool bEnabled)
+{
+	if (M2UnitPresentation)
+	{
+		M2UnitPresentation->SetPresentationEnabled(bEnabled);
+	}
+}
+
+bool AFieldGameMode::IsM2PresentationEnabled() const
+{
+	return M2UnitPresentation && M2UnitPresentation->IsPresentationEnabled();
 }

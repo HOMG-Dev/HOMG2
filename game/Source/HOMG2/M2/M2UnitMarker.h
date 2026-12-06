@@ -2,10 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "Framework/UnitSnapshot.h"
 #include "Framework/Simulation/UnitFragments.h"
 #include "M2UnitMarker.generated.h"
 
 class UMaterialInstanceDynamic;
+class USceneComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class UUnitModel;
@@ -27,6 +29,17 @@ public:
     FGuid GetBattalionId() const { return BattalionId; }
     EUnitTeam GetTeam() const { return Team; }
 
+    // Presentation-only controls. They never write simulation or Mass state.
+    void SetPresentationEnabled(bool bEnabled);
+    bool IsPresentationEnabled() const { return bPresentationEnabled; }
+    void ShowFiringPulse(float DurationSeconds);
+    bool IsFiringPulseActive() const { return FiringPulseRemaining > 0.f; }
+    bool IsPresentationIncapacitated() const;
+    EUnitCondition GetPresentationCondition() const { return PresentationCondition; }
+    FString GetPresentationStatusText() const { return PresentationStatusText; }
+    FRotator GetPresentationMarkerRotation() const;
+    bool IsPresentationIndicatorVisible() const;
+
 protected:
     virtual void Tick(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -34,21 +47,42 @@ protected:
 private:
     void HandleModelChanged(FGuid ChangedMemberId);
     void Refresh();
+    void RefreshPresentation(bool bIsMoving);
+    void RefreshStatusLabel();
+    void UpdateLabelsFacingCamera();
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
+    TObjectPtr<USceneComponent> SceneRoot;
 
     UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
     TObjectPtr<UStaticMeshComponent> MarkerMesh;
 
     UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
+    TObjectPtr<UStaticMeshComponent> ConditionRing;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
     TObjectPtr<UTextRenderComponent> UnitLabel;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
+    TObjectPtr<UTextRenderComponent> StatusLabel;
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> TeamMaterial;
 
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> ConditionMaterial;
+
     TWeakObjectPtr<UUnitModel> Model;
     TWeakObjectPtr<UM2FixedStepSimulation> FixedStepSimulation;
     bool bSimulationWasRunning = false;
+    bool bPresentationEnabled = true;
+    bool bPresentationIncapacitated = false;
+    bool bLastMoving = false;
+    float FiringPulseRemaining = 0.f;
     FGuid MemberId;
     FGuid BattalionId;
     EUnitTeam Team = EUnitTeam::Neutral;
+    EUnitCondition PresentationCondition = EUnitCondition::Healthy;
     FText Label;
+    FString PresentationStatusText;
 };
