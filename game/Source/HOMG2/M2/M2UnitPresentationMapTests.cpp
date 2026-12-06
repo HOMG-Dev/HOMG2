@@ -1,11 +1,14 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "CoreMinimal.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "GameFramework/HUD.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
 #include "M2/M2CombatSimulation.h"
@@ -18,12 +21,17 @@
 #include "M2/M2UnitPresentation.h"
 #include "M2/M2UnitStateResolver.h"
 #include "NavigationSystem.h"
+#include "UnrealClient.h"
 #include "PlayInEditorDataTypes.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "Tests/AutomationCommon.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
+#include "HAL/FileManager.h"
+#include "Misc/App.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 namespace
 {
@@ -153,8 +161,10 @@ private:
 class FD3PresentationPIEScenarioCommand final : public IAutomationLatentCommand
 {
 public:
-    explicit FD3PresentationPIEScenarioCommand(FAutomationTestBase& InTest)
+    explicit FD3PresentationPIEScenarioCommand(FAutomationTestBase& InTest,
+        const bool bInVisualCapture = false)
         : Test(InTest)
+        , bVisualCapture(bInVisualCapture)
         , StartTime(FPlatformTime::Seconds())
     {
     }
@@ -209,10 +219,20 @@ public:
             if (!UNavigationSystemV1::IsNavigationBeingBuilt(World) &&
                 FPlatformTime::Seconds() - CoverBuildStart >= 1.0)
             {
+                if (bVisualCapture)
+                {
+                    if (!BeginVisualCapture()) return true;
+                    Stage = 20;
+                    return false;
+                }
                 if (!RunReplay(true, EnabledRun)) return true;
                 Stage = 3;
             }
             return false;
+        }
+        if (Stage == 20)
+        {
+            return UpdateVisualCapture();
         }
         if (Stage == 3)
         {
@@ -306,7 +326,7 @@ private:
         {
             for (int32 Index = 0; Index < Ids.Num(); ++Index)
             {
-                const FVector Location = Center + FVector((Index % 2) * 70.f, (Index / 2 - 1) * 130.f, 0.f);
+                const FVector Location = Center + FVector((Index % 2) * 160.f, (Index / 2 - 1) * 220.f, 0.f);
                 if (!Test.TestTrue(TEXT("D3 restores pre-run health and organization"),
                         UnitModel->SetUnitStateForTest(Ids[Index], 100.f, 100.f)) ||
                     !Test.TestTrue(TEXT("D3 assigns scenario equipment"),
@@ -607,6 +627,236 @@ private:
         return true;
     }
 
+    bool BeginVisualCapture()
+    {
+        if (!FApp::CanEverRender())
+        {
+            Test.AddError(TEXT("D3 visual capture requires a rendering RHI (do not pass -nullrhi)"));
+            return false;
+        }
+        if (Simulation->IsRunning())
+        {
+            Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+        }
+        Presentation->DeactivateRound();
+        GameMode->SetM2PresentationEnabled(true);
+        if (!Test.TestTrue(TEXT("D3 visual capture enters production Spectating"), Session->Ready()))
+        {
+            return false;
+        }
+        if (!Test.TestTrue(TEXT("D3 visual capture starts production fixed-step"), Simulation->IsRunning()) ||
+            !Test.TestTrue(TEXT("D3 visual capture activates presentation"), Presentation->IsRoundActive()))
+        {
+            return false;
+        }
+
+        UWorld* World = FindD3PIEWorld();
+        APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+        if (!Test.TestNotNull(TEXT("D3 visual capture player controller"), PlayerController))
+        {
+            return false;
+        }
+        CaptureCamera = World->SpawnActor<ACameraActor>();
+        if (!Test.TestNotNull(TEXT("D3 visual capture camera"), CaptureCamera)) return false;
+        CaptureCamera->SetActorLocation(FVector(-3800.f, -1200.f, 1000.f));
+        CaptureCamera->SetActorRotation(FRotator(-30.f, 0.f, 0.f));
+        CaptureCamera->GetCameraComponent()->SetFieldOfView(55.f);
+        PlayerController->SetViewTarget(CaptureCamera);
+        if (AHUD* HUD = PlayerController->GetHUD())
+        {
+            HUD->SetActorHiddenInGame(true);
+        }
+
+        const FString RunStamp = FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
+        CaptureDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("M2D3"),
+            FString::Printf(TEXT("d3_frames_%s"), *RunStamp));
+        IFileManager::Get().MakeDirectory(*CaptureDirectory, true);
+        CaptureTimelinePath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("M2D3"),
+            FString::Printf(TEXT("d3_frame_timeline_%s.csv"), *RunStamp));
+        CaptureEventTimelinePath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("M2D3"),
+            FString::Printf(TEXT("d3_event_timeline_%s.csv"), *RunStamp));
+        FrameTimeline = TEXT("frame,requested_time_s,simulation_time_s,step,projectile_events,damage_events,applied_events,incapacitated\n");
+        OriginalMaxFPS = GEngine ? GEngine->GetMaxFPS() : 0.f;
+        if (GEngine)
+        {
+            GEngine->SetMaxFPS(30.f);
+        }
+        CaptureFrameIndex = 0;
+        DrainFrameCount = 0;
+        bVisualCaptureStarted = true;
+        Test.AddInfo(FString::Printf(TEXT("D3 visual capture directory: %s"),
+            *FPaths::ConvertRelativePathToFull(CaptureDirectory)));
+        return true;
+    }
+
+    bool UpdateVisualCapture()
+    {
+        if (!bVisualCaptureStarted || !Simulation || !Presentation) return true;
+        constexpr float CaptureDeltaSeconds = 1.f / 30.f;
+        constexpr int32 CaptureRequestCount = 300;
+        constexpr int32 CaptureDrainFrames = 30;
+
+        if (Simulation->IsRunning())
+        {
+            Simulation->AdvanceRenderTime(CaptureDeltaSeconds);
+            Presentation->AdvancePresentation(CaptureDeltaSeconds);
+            if (Simulation->GetStepIndex() >= D3ReplayStepCount)
+            {
+                // Enter the real single-round settlement phase. A bare manual freeze while
+                // Spectating can be immediately undone by GameMode on the next condition
+                // update; settlement is the production terminal boundary.
+                if (!Test.TestTrue(TEXT("D3 visual capture enters Settlement"),
+                    Session->SetTestMatchPhase(EFieldMatchPhase::Settlement)))
+                {
+                    return true;
+                }
+                Session->StopClock();
+                if (Simulation->IsRunning())
+                {
+                    Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+                }
+            }
+        }
+
+        int32 Incapacitated = 0;
+        for (const FGuid& MemberId : MemberIds)
+        {
+            FUnitSnapshot Safe;
+            if (UnitModel->ReadUnit(MemberId, Safe) && Safe.Condition == EUnitCondition::Incapacitated)
+            {
+                ++Incapacitated;
+            }
+        }
+        FrameTimeline += FString::Printf(TEXT("%d,%.3f,%.3f,%d,%lld,%lld,%lld,%d\n"),
+            CaptureFrameIndex, CaptureFrameIndex * CaptureDeltaSeconds, Simulation->GetSimulationTime(),
+            Simulation->GetStepIndex(), Presentation->GetConsumedProjectileCount(),
+            Presentation->GetConsumedDamageCount(), Presentation->GetConsumedAppliedDamageCount(),
+            Incapacitated);
+
+        if (CaptureFrameIndex < CaptureRequestCount)
+        {
+            const FString ScreenshotPath = FPaths::Combine(CaptureDirectory,
+                FString::Printf(TEXT("d3_frame_%04d.png"), CaptureFrameIndex));
+            FScreenshotRequest::RequestScreenshot(ScreenshotPath, false, false);
+        }
+        else if (DrainFrameCount < CaptureDrainFrames)
+        {
+            ++DrainFrameCount;
+            return false;
+        }
+        else
+        {
+            return FinishVisualCapture();
+        }
+        ++CaptureFrameIndex;
+        return false;
+    }
+
+    bool FinishVisualCapture()
+    {
+        if (Simulation->IsRunning())
+        {
+            Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+        }
+
+        int32 MovedUnits = 0;
+        int32 IncapacitatedUnits = 0;
+        int32 OrderedIds = 0;
+        TArray<FGuid> OrderedMembers = MemberIds;
+        OrderedMembers.Sort([](const FGuid& A, const FGuid& B) { return A.ToString() < B.ToString(); });
+        FString EventTimeline =
+            TEXT("event,step,time_s,id,shooter_or_target,weapon_or_condition,outcome_or_damage\n");
+        for (const FM2CombatProjectileEvent& Event : Combat->GetProjectileEvents())
+        {
+            EventTimeline += FString::Printf(TEXT("projectile,%d,%.3f,%s,%s,%d,%d\n"),
+                Event.StepIndex, Event.StepIndex * D3FixedStepSeconds,
+                *Event.ProjectileId.ToString(EGuidFormats::Short),
+                *Event.ShooterId.ToString(EGuidFormats::Short),
+                static_cast<int32>(Event.WeaponKind), static_cast<int32>(Event.Outcome));
+        }
+        for (const FM2CombatDamageEvent& Event : Combat->GetDamageEvents())
+        {
+            EventTimeline += FString::Printf(TEXT("damage,%d,%.3f,%s,%s,%d,%.1f\n"),
+                Event.StepIndex, Event.StepIndex * D3FixedStepSeconds,
+                *Event.DamageEventId.ToString(EGuidFormats::Short),
+                *Event.TargetId.ToString(EGuidFormats::Short),
+                static_cast<int32>(Event.WeaponKind), Event.Damage);
+        }
+        for (const FM2UnitStateDamageEvent& Event : Resolver->GetAppliedEvents())
+        {
+            EventTimeline += FString::Printf(TEXT("condition,%d,%.3f,%s,%s,%d,%.1f\n"),
+                Event.StepIndex, Event.StepIndex * D3FixedStepSeconds,
+                *Event.DamageEventId.ToString(EGuidFormats::Short),
+                *Event.TargetId.ToString(EGuidFormats::Short),
+                static_cast<int32>(Event.ConditionAfter), Event.HealthDamage);
+        }
+        FFileHelper::SaveStringToFile(EventTimeline, *CaptureEventTimelinePath,
+            FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+        FFileHelper::SaveStringToFile(FrameTimeline, *CaptureTimelinePath,
+            FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+
+        for (const FGuid& MemberId : OrderedMembers)
+        {
+            ++OrderedIds;
+            FUnitSimulationSnapshot Unit;
+            FUnitSnapshot Safe;
+            if (!UnitModel->ReadSimulationUnit(MemberId, Unit) || !UnitModel->ReadUnit(MemberId, Safe))
+            {
+                continue;
+            }
+            if (const FVector* InitialLocation = InitialLocations.Find(MemberId))
+            {
+                if (FVector::DistSquared2D(*InitialLocation, Unit.Location) > 1.f) ++MovedUnits;
+            }
+            if (Safe.Condition == EUnitCondition::Incapacitated) ++IncapacitatedUnits;
+        }
+
+        TArray<FString> ScreenshotFiles;
+        IFileManager::Get().FindFiles(ScreenshotFiles, *CaptureDirectory, TEXT("*.png"));
+        int32 NonEmptyScreenshots = 0;
+        for (const FString& Filename : ScreenshotFiles)
+        {
+            const FString FullPath = FPaths::Combine(CaptureDirectory, Filename);
+            if (IFileManager::Get().FileSize(*FullPath) > 0) ++NonEmptyScreenshots;
+        }
+
+        const bool bCaptureStats = Test.TestTrue(TEXT("D3 capture recorded movement"), MovedUnits > 0) &&
+            Test.TestTrue(TEXT("D3 capture recorded incapacitation"), IncapacitatedUnits > 0) &&
+            Test.TestTrue(TEXT("D3 capture recorded projectile cues"), Presentation->GetSpawnedProjectileCueCount() > 0) &&
+            Test.TestTrue(TEXT("D3 capture recorded damage cues"), Presentation->GetSpawnedDamageCueCount() > 0) &&
+            Test.TestTrue(TEXT("D3 capture recorded condition cues"), Presentation->GetSpawnedAppliedCueCount() > 0) &&
+            Test.TestTrue(TEXT("D3 capture cues remained collision free"), Presentation->HasOnlyCollisionFreeCues()) &&
+            Test.TestEqual(TEXT("D3 capture requested all frames"), CaptureFrameIndex, 300) &&
+            Test.TestTrue(TEXT("D3 capture wrote non-empty rendered PNG frames"), NonEmptyScreenshots >= 250);
+
+        Test.AddInfo(FString::Printf(
+            TEXT("D3 visual evidence: frames=%d nonEmpty=%d moved=%d incap=%d ordered=%d cues=%lld/%lld/%lld framesDir=%s eventTimeline=%s frameTimeline=%s"),
+            CaptureFrameIndex, NonEmptyScreenshots, MovedUnits, IncapacitatedUnits, OrderedIds,
+            Presentation->GetSpawnedProjectileCueCount(), Presentation->GetSpawnedDamageCueCount(),
+            Presentation->GetSpawnedAppliedCueCount(),
+            *FPaths::ConvertRelativePathToFull(CaptureDirectory),
+            *FPaths::ConvertRelativePathToFull(CaptureEventTimelinePath),
+            *FPaths::ConvertRelativePathToFull(CaptureTimelinePath)));
+
+        if (GEngine) GEngine->SetMaxFPS(OriginalMaxFPS);
+        if (APlayerController* PlayerController = FindD3PIEWorld()
+            ? FindD3PIEWorld()->GetFirstPlayerController() : nullptr)
+        {
+            if (AHUD* HUD = PlayerController->GetHUD())
+            {
+                HUD->SetActorHiddenInGame(false);
+            }
+        }
+        if (IsValid(CaptureCamera))
+        {
+            CaptureCamera->Destroy();
+        }
+        CaptureCamera = nullptr;
+        bVisualCaptureStarted = false;
+        const bool bCleanup = VerifyCleanup();
+        return bCaptureStats && bCleanup;
+    }
+
     bool CompareReplays()
     {
         const bool bChecksumsEqual =
@@ -677,10 +927,15 @@ private:
     }
 
     FAutomationTestBase& Test;
+    bool bVisualCapture = false;
     double StartTime = 0.0;
     double BuildStart = 0.0;
     double CoverBuildStart = 0.0;
+    float OriginalMaxFPS = 0.f;
     int32 Stage = 0;
+    int32 CaptureFrameIndex = 0;
+    int32 DrainFrameCount = 0;
+    bool bVisualCaptureStarted = false;
     AM2SceneService* SceneService = nullptr;
     AFieldGameMode* GameMode = nullptr;
     UFieldMatchSession* Session = nullptr;
@@ -695,6 +950,11 @@ private:
     TArray<FGuid> OppositionIds;
     TMap<FGuid, FVector> InitialLocations;
     TArray<AM2SceneCover*> TestCovers;
+    ACameraActor* CaptureCamera = nullptr;
+    FString CaptureDirectory;
+    FString CaptureTimelinePath;
+    FString CaptureEventTimelinePath;
+    FString FrameTimeline;
     FD3RunResult EnabledRun;
     FD3RunResult DisabledRun;
 };
@@ -713,6 +973,31 @@ bool FM2UnitPresentationMapTest::RunTest(const FString&)
     ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(D3MapPackage));
     ADD_LATENT_AUTOMATION_COMMAND(FD3StartPIECommand(*this));
     ADD_LATENT_AUTOMATION_COMMAND(FD3PresentationPIEScenarioCommand(*this));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2UnitPresentationVisualCaptureTest,
+    "HOMG2.M2.Presentation.VisualCaptureMapPIE",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2UnitPresentationVisualCaptureTest::RunTest(const FString&)
+{
+    if (!GEditor || GEditor->PlayWorld)
+    {
+        AddError(TEXT("Start D3 visual capture outside PIE"));
+        return false;
+    }
+    if (!FApp::CanEverRender())
+    {
+        // NullRHI suites must remain green; the rendered capture is a separately
+        // executed RHI acceptance run rather than a simulation contract.
+        AddInfo(TEXT("D3 visual capture skipped because no rendering RHI is available"));
+        return true;
+    }
+    ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(D3MapPackage));
+    ADD_LATENT_AUTOMATION_COMMAND(FD3StartPIECommand(*this));
+    ADD_LATENT_AUTOMATION_COMMAND(FD3PresentationPIEScenarioCommand(*this, true));
     ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
     return true;
 }

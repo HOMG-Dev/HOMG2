@@ -49,6 +49,7 @@ private:
     void Refresh();
     void RefreshPresentation(bool bIsMoving);
     void RefreshStatusLabel();
+    void UpdateLabelsFacingCamera();
 
     UPROPERTY(VisibleAnywhere, Category = "M2|Unit")
     TObjectPtr<USceneComponent> SceneRoot;

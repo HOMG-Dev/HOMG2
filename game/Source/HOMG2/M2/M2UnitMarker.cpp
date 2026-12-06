@@ -5,6 +5,8 @@
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
@@ -86,18 +88,18 @@ AM2UnitMarker::AM2UnitMarker()
 
     UnitLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("UnitLabel"));
     UnitLabel->SetupAttachment(SceneRoot);
-    UnitLabel->SetRelativeLocation(FVector(0.f, 0.f, 100.f));
+    UnitLabel->SetRelativeLocation(FVector(0.f, 0.f, 112.f));
     UnitLabel->SetHorizontalAlignment(EHTA_Center);
     UnitLabel->SetVerticalAlignment(EVRTA_TextCenter);
-    UnitLabel->SetWorldSize(24.f);
+    UnitLabel->SetWorldSize(22.f);
     UnitLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
     StatusLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("StatusLabel"));
     StatusLabel->SetupAttachment(SceneRoot);
-    StatusLabel->SetRelativeLocation(FVector(0.f, 0.f, 138.f));
+    StatusLabel->SetRelativeLocation(FVector(0.f, 0.f, 150.f));
     StatusLabel->SetHorizontalAlignment(EHTA_Center);
     StatusLabel->SetVerticalAlignment(EVRTA_TextCenter);
-    StatusLabel->SetWorldSize(20.f);
+    StatusLabel->SetWorldSize(24.f);
     StatusLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     StatusLabel->SetVisibility(false);
 
@@ -155,6 +157,7 @@ void AM2UnitMarker::Tick(float DeltaSeconds)
     }
 
     const bool bPulseWasActive = FiringPulseRemaining > 0.f;
+    UpdateLabelsFacingCamera();
     if (bPulseWasActive)
     {
         FiringPulseRemaining = FMath::Max(0.f, FiringPulseRemaining - DeltaSeconds);
@@ -166,6 +169,21 @@ void AM2UnitMarker::Tick(float DeltaSeconds)
         Refresh();
     }
     bSimulationWasRunning = bIsRunning;
+}
+
+void AM2UnitMarker::UpdateLabelsFacingCamera()
+{
+    UWorld* World = GetWorld();
+    const APlayerController* PlayerController = World ? World->GetFirstPlayerController() : nullptr;
+    const APlayerCameraManager* CameraManager = PlayerController ? PlayerController->PlayerCameraManager : nullptr;
+    if (!CameraManager)
+    {
+        return;
+    }
+    const FVector ToCamera = CameraManager->GetCameraLocation() - UnitLabel->GetComponentLocation();
+    const FRotator FacingRotation(0.f, ToCamera.Rotation().Yaw, 0.f);
+    UnitLabel->SetWorldRotation(FacingRotation);
+    StatusLabel->SetWorldRotation(FacingRotation);
 }
 
 void AM2UnitMarker::HandleModelChanged(const FGuid ChangedMemberId)

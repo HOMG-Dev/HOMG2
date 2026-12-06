@@ -19,16 +19,6 @@ FLinearColor PresentationTeamColor(const EUnitTeam Team)
     }
 }
 
-FString TeamName(const EUnitTeam Team)
-{
-    switch (Team)
-    {
-    case EUnitTeam::Vanguard: return TEXT("VANGUARD");
-    case EUnitTeam::Opposition: return TEXT("OPPOSITION");
-    default: return TEXT("NEUTRAL");
-    }
-}
-
 FString WeaponName(const EUnitEquipmentKind Kind)
 {
     return Kind == EUnitEquipmentKind::AreaEffect ? TEXT("AREA") : TEXT("DIRECT");
@@ -299,28 +289,28 @@ void AM2UnitPresentation::ConsumeAppliedDamageEvents()
 void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& Event)
 {
     const FLinearColor ShooterColor = PresentationTeamColor(Event.ShooterTeam);
-    const FString ShooterName = TeamName(Event.ShooterTeam);
+    const FString ShooterTag = Event.ShooterTeam == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
     const FString Weapon = WeaponName(Event.WeaponKind);
     const FVector Start = Event.ShooterLocation;
     const FVector End = Event.ImpactLocation;
 
     SpawnCue(EM2PresentationCueKind::MuzzleFlash, Event.ProjectileId, Start, Start,
         FLinearColor(1.f, 0.88f, 0.18f, 1.f),
-        FString::Printf(TEXT("%s FIRE %s"), *ShooterName, *Weapon), 0.28f, 1.1f);
+        FString::Printf(TEXT("%s FIRE %s"), *ShooterTag, *Weapon), 0.55f, 1.2f);
     if (AM2UnitMarker* Marker = FindMarker(Event.ShooterId))
     {
-        Marker->ShowFiringPulse(0.32f);
+        Marker->ShowFiringPulse(0.65f);
     }
 
     if (Event.WeaponKind == EUnitEquipmentKind::DirectFire)
     {
         SpawnCue(EM2PresentationCueKind::DirectTrace, Event.ProjectileId, Start, End,
-            FLinearColor(1.f, 0.94f, 0.42f, 1.f), TEXT("DIRECT TRACE"), 0.38f);
+            FLinearColor(1.f, 0.94f, 0.42f, 1.f), TEXT("DIRECT TRACE"), 0.65f);
     }
     else
     {
         SpawnCue(EM2PresentationCueKind::AreaProjectile, Event.ProjectileId, Start, End,
-            ShooterColor, FString::Printf(TEXT("%s AREA PROJECTILE"), *ShooterName), 0.68f, 1.35f);
+            ShooterColor, FString::Printf(TEXT("%s AREA"), *ShooterTag), 0.9f, 1.35f);
     }
 
     FString ImpactText = TEXT("NO DAMAGE");
@@ -336,7 +326,7 @@ void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& 
         ImpactColor = FLinearColor(0.65f, 0.65f, 0.65f, 1.f);
     }
     SpawnCue(EM2PresentationCueKind::Impact, Event.ProjectileId, Start, End,
-        ImpactColor, ImpactText, 0.48f, 1.2f);
+        ImpactColor, ImpactText, 0.75f, 1.2f);
     ++SpawnedProjectileCues;
 }
 
@@ -345,9 +335,9 @@ void AM2UnitPresentation::HandleDamageEvent(const FM2CombatDamageEvent& Event)
     AM2UnitMarker* Marker = FindMarker(Event.TargetId);
     const FVector TargetLocation = Marker ? Marker->GetActorLocation() : Event.ImpactLocation;
     const FLinearColor Color = PresentationTeamColor(Event.TargetTeam);
-    const FString TargetName = TeamName(Event.TargetTeam);
+    const FString TargetTag = Event.TargetTeam == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
     SpawnCue(EM2PresentationCueKind::DamageHit, Event.DamageEventId, TargetLocation, TargetLocation,
-        Color, FString::Printf(TEXT("%s HIT %.0f"), *TargetName, Event.Damage), 0.42f, 1.f);
+        Color, FString::Printf(TEXT("%s HIT %.0f"), *TargetTag, Event.Damage), 0.6f, 1.f);
     ++SpawnedDamageCues;
 }
 
@@ -370,7 +360,7 @@ void AM2UnitPresentation::HandleAppliedDamageEvent(const FM2UnitStateDamageEvent
     if (Condition == EUnitCondition::Critical) Color = FLinearColor(1.f, 0.2f, 0.04f, 1.f);
     SpawnCue(EM2PresentationCueKind::Condition, Event.DamageEventId,
         Marker->GetActorLocation(), Marker->GetActorLocation(),
-        Color, GetConditionText(Condition), 0.9f, 1.f);
+        Color, GetConditionText(Condition), 1.25f, 1.f);
     ++SpawnedAppliedCues;
 }
 

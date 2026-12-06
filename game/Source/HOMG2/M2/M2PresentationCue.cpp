@@ -46,10 +46,10 @@ AM2PresentationCue::AM2PresentationCue()
 
     CueLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("CueLabel"));
     CueLabel->SetupAttachment(SceneRoot);
-    CueLabel->SetRelativeLocation(FVector(0.f, 0.f, 75.f));
+    CueLabel->SetRelativeLocation(FVector(0.f, 0.f, 82.f));
     CueLabel->SetHorizontalAlignment(EHTA_Center);
     CueLabel->SetVerticalAlignment(EVRTA_TextCenter);
-    CueLabel->SetWorldSize(22.f);
+    CueLabel->SetWorldSize(25.f);
     CueLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     CueLabel->SetGenerateOverlapEvents(false);
 }
@@ -187,7 +187,7 @@ void AM2PresentationCue::UpdateLabelFacing()
     }
     const FVector LabelLocation = CueLabel->GetComponentLocation();
     const FVector ToCamera = CameraManager->GetCameraLocation() - LabelLocation;
-    CueLabel->SetWorldRotation(FRotator(0.f, ToCamera.Rotation().Yaw + 180.f, 0.f));
+    CueLabel->SetWorldRotation(FRotator(0.f, ToCamera.Rotation().Yaw, 0.f));
 }
 
 bool AM2PresentationCue::HasInteractionVolumesDisabled() const

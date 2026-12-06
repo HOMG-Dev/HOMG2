@@ -1058,9 +1058,9 @@ bool AFieldGameMode::InitializeM2Forces()
 			ClearM2Forces();
 			return false;
 		}
-		const FString SideName = Definition.Team == EUnitTeam::Vanguard ? TEXT("Vanguard") : TEXT("Opposition");
-		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *SideName,
-			*Definition.MemberId.ToString(EGuidFormats::Short)));
+		const FString TeamTag = Definition.Team == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
+		const FString ShortId = Definition.MemberId.ToString(EGuidFormats::Short).Right(4);
+		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *TeamTag, *ShortId));
 		if (!Marker->Initialize(UnitModel, Definition.MemberId, Definition.BattalionId, Definition.Team, Label))
 		{
 			Marker->Destroy();
