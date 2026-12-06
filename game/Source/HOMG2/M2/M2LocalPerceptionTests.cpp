@@ -17,6 +17,7 @@
 #include "M2/M2LocalPerception.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
+#include "M2/M2UnitPresentation.h"
 #include "NavigationSystem.h"
 #include "PlayInEditorDataTypes.h"
 #include "Settings/LevelEditorPlaySettings.h"
@@ -609,11 +610,20 @@ public:
                 SeekCover->CoverId == CoverCId));
             Test.TestTrue(TEXT("Observer retains cover diagnostics"), Observer->CoverDiagnostics.Num() >= 3);
 
-            Test.TestEqual(TEXT("VisibleIntel count is unchanged by local perception"),
-                Session->GetSnapshot().VisibleIntel.Num(), 1);
-            VisibleIntelAfter = MakeVisibleIntelTranscript(Session->GetSnapshot());
-            Test.TestEqual(TEXT("VisibleIntel payload is unchanged by local perception"),
-                VisibleIntelAfter, VisibleIntelBefore);
+            const FFieldMatchSnapshot ProjectedIntelSnapshot = Session->GetSnapshot();
+            VisibleIntelAfter = MakeVisibleIntelTranscript(ProjectedIntelSnapshot);
+            Test.TestTrue(TEXT("D4 replaces the M2 fixture contact with observed contacts"),
+                ProjectedIntelSnapshot.VisibleIntel.Num() > 0 && VisibleIntelAfter != VisibleIntelBefore);
+            for (const FFieldIntelSnapshot& Contact : ProjectedIntelSnapshot.VisibleIntel)
+            {
+                const bool bKnownOppositionMember = ProjectedIntelSnapshot.Battalions.Num() > 1 &&
+                    ProjectedIntelSnapshot.Battalions[1].Members.ContainsByPredicate(
+                        [&Contact](const FFieldMemberSnapshot& Member) { return Member.Id == Contact.SubjectId; });
+                Test.TestTrue(TEXT("D4 intel only names an Opposition member in the M2 roster"),
+                    bKnownOppositionMember);
+                Test.TestTrue(TEXT("D4 intel no longer uses the fixed sample contact location"),
+                    !Contact.Location.Equals(FVector(900.f, 450.f, 30.f), 0.1f));
+            }
 
             WireId = FGuid::NewGuid();
             WireActor = SceneService->PlaceWire(FVector(-1800.f, -1150.f, 200.f),
@@ -841,6 +851,12 @@ public:
                     }));                bReplayPolicyConfigured = true;
             }
 
+            AM2UnitPresentation* Presentation = GameMode->GetM2UnitPresentation();
+            if (!Test.TestNotNull(TEXT("C1 replay has a D4 observer projection"), Presentation))
+            {
+                return true;
+            }
+
             if (!bDebugOffReplayDone)
             {
                 Test.TestTrue(TEXT("Restore fixture positions before debug-off replay"),
@@ -852,11 +868,13 @@ public:
                     return true;
                 }
                 Simulation->AdvanceRenderTime(LocalObservationFixedStep * 4.f);
+                Presentation->AdvancePresentation(0.f);
                 DebugOffKeyChecksum = Simulation->GetKeyEventChecksum();
                 DebugOffTerminalChecksum = Simulation->GetTerminalStateChecksum();
                 DebugOffTranscript = Simulation->GetKeyEventTranscript();
                 DebugOffObservationTranscript = ObservationTranscriptCurrent;
                 DebugOffState = MakeUnitStateTranscript(MemberIds, UnitModel);
+                VisibleIntelReplayOff = MakeVisibleIntelTranscript(Session->GetSnapshot());
                 Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
                 bDebugOffReplayDone = true;
 
@@ -880,6 +898,7 @@ public:
                 return true;
             }
             Simulation->AdvanceRenderTime(LocalObservationFixedStep * 4.f);
+            Presentation->AdvancePresentation(0.f);
             DebugOnKeyChecksum = Simulation->GetKeyEventChecksum();
             DebugOnTerminalChecksum = Simulation->GetTerminalStateChecksum();
             DebugOnTranscript = Simulation->GetKeyEventTranscript();
@@ -911,8 +930,8 @@ public:
                 DebugOffTranscript.Contains(FString::Printf(TEXT("observer=%s|visible="),
                     *ObserverId.ToString(EGuidFormats::Short))) &&
                 DebugOffTranscript.Contains(TEXT("|kind=3|related=")));
-            Test.TestEqual(TEXT("Local perception still leaves VisibleIntel unchanged"),
-                MakeVisibleIntelTranscript(Session->GetSnapshot()), VisibleIntelBefore);
+            Test.TestEqual(TEXT("C1 debug drawing does not change D4 observer-projected intel"),
+                MakeVisibleIntelTranscript(Session->GetSnapshot()), VisibleIntelReplayOff);
             Test.AddInfo(FString::Printf(
                 TEXT("C1 PIE evidence: observer=%s threat=%s covers=%s,%s,%s wire=%s debugTicks=%d checksums=%08X/%016llX"),
                 *ObserverId.ToString(EGuidFormats::Short), *ThreatId.ToString(EGuidFormats::Short),
@@ -985,6 +1004,7 @@ bool RestoreFixturePositions()
     FVector CoverAApproach = FVector::ZeroVector;
     FString VisibleIntelBefore;
     FString VisibleIntelAfter;
+    FString VisibleIntelReplayOff;
     FString DebugOffTranscript;
     FString DebugOnTranscript;
     FString DebugOffState;

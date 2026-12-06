@@ -2,8 +2,10 @@
 
 #include "Engine/World.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M1/FieldMatchSession.h"
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2FixedStepSimulation.h"
+#include "M2/M2LocalPerception.h"
 #include "M2/M2UnitMarker.h"
 #include "M2/M2UnitStateResolver.h"
 
@@ -35,9 +37,11 @@ AM2UnitPresentation::AM2UnitPresentation()
 
 bool AM2UnitPresentation::Initialize(UUnitModel* InModel, UM2FixedStepSimulation* InSimulation,
     UM2CombatSimulationSubsystem* InCombat, UM2UnitStateResolverSubsystem* InResolver,
+    UM2LocalPerceptionSubsystem* InPerception, UFieldMatchSession* InSession,
     const TArray<TObjectPtr<AM2UnitMarker>>& InMarkers)
 {
-    if (!IsValid(InModel) || !IsValid(InSimulation) || !IsValid(InCombat) || !IsValid(InResolver))
+    if (!IsValid(InModel) || !IsValid(InSimulation) || !IsValid(InCombat) ||
+        !IsValid(InResolver) || !IsValid(InPerception) || !IsValid(InSession))
     {
         return false;
     }
@@ -46,6 +50,12 @@ bool AM2UnitPresentation::Initialize(UUnitModel* InModel, UM2FixedStepSimulation
     Simulation = InSimulation;
     Combat = InCombat;
     Resolver = InResolver;
+    Perception = InPerception;
+    Session = InSession;
+    bFullMapDebugEnabled = false;
+    AuthorizedMemberIds.Reset();
+    LastKnownEnemyLocations.Reset();
+    LastKnownEnemyConditions.Reset();
     MarkersByMember.Reset();
     for (const TObjectPtr<AM2UnitMarker>& Marker : InMarkers)
     {
@@ -67,6 +77,7 @@ bool AM2UnitPresentation::Initialize(UUnitModel* InModel, UM2FixedStepSimulation
     NextDamageTotal = InCombat->GetTotalDamageEventsAppended();
     NextAppliedTotal = InResolver->GetTotalAppliedDamageEvents();
     SpawnedProjectileCues = 0;
+    FilteredProjectileEvents = 0;
     SpawnedDamageCues = 0;
     SpawnedAppliedCues = 0;
     SkippedProjectileEvents = 0;
@@ -74,6 +85,7 @@ bool AM2UnitPresentation::Initialize(UUnitModel* InModel, UM2FixedStepSimulation
     SkippedAppliedEvents = 0;
     bInitialized = true;
     bRoundActive = false;
+    RefreshObserverProjection();
     RefreshMarkerPresentationMode();
     SetActorTickEnabled(true);
     return true;
@@ -94,14 +106,15 @@ void AM2UnitPresentation::AdvancePresentation(const float DeltaSeconds)
 
     PruneCues();
     DetectRunGenerationChange();
+    RefreshObserverProjection();
     if (!bPresentationEnabled)
     {
-        // The disabled comparison must observe the same canonical totals without creating
-        // any actor or marker feedback. Existing transient cues are removed immediately.
+        // D4 authorization and last-known state still consume canonical events while
+        // D3 world cues are disabled. The consumer never writes back to simulation.
         ClearActiveCues();
-        NextProjectileTotal = Combat->GetTotalProjectileEventsAppended();
-        NextDamageTotal = Combat->GetTotalDamageEventsAppended();
-        NextAppliedTotal = Resolver->GetTotalAppliedDamageEvents();
+        ConsumeProjectileEvents();
+        ConsumeDamageEvents();
+        ConsumeAppliedDamageEvents();
         return;
     }
 
@@ -186,6 +199,10 @@ void AM2UnitPresentation::ResetForNewRun()
     SkippedProjectileEvents = 0;
     SkippedDamageEvents = 0;
     SkippedAppliedEvents = 0;
+    FilteredProjectileEvents = 0;
+    AuthorizedMemberIds.Reset();
+    LastKnownEnemyLocations.Reset();
+    LastKnownEnemyConditions.Reset();
 }
 
 bool AM2UnitPresentation::DetectRunGenerationChange()
@@ -286,8 +303,38 @@ void AM2UnitPresentation::ConsumeAppliedDamageEvents()
     NextAppliedTotal = Total;
 }
 
+bool AM2UnitPresentation::IsProjectileAuthorizedForObserver(const FM2CombatProjectileEvent& Event) const
+{
+    return bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Event.ShooterId);
+}
+
+bool AM2UnitPresentation::IsDamageTargetAuthorized(const FGuid& MemberId) const
+{
+    return bFullMapDebugEnabled || AuthorizedMemberIds.Contains(MemberId);
+}
+
+void AM2UnitPresentation::SetFullMapDebugEnabled(const bool bEnabled)
+{
+    if (bFullMapDebugEnabled == bEnabled)
+    {
+        return;
+    }
+    bFullMapDebugEnabled = bEnabled;
+    RefreshObserverProjection();
+    RefreshMarkerPresentationMode();
+}
+
 void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& Event)
 {
+    if (!IsProjectileAuthorizedForObserver(Event))
+    {
+        ++FilteredProjectileEvents;
+        return;
+    }
+    if (!bPresentationEnabled)
+    {
+        return;
+    }
     const FLinearColor ShooterColor = PresentationTeamColor(Event.ShooterTeam);
     const FString ShooterTag = Event.ShooterTeam == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
     const FString Weapon = WeaponName(Event.WeaponKind);
@@ -332,6 +379,10 @@ void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& 
 
 void AM2UnitPresentation::HandleDamageEvent(const FM2CombatDamageEvent& Event)
 {
+    if (!IsDamageTargetAuthorized(Event.TargetId) || !bPresentationEnabled)
+    {
+        return;
+    }
     AM2UnitMarker* Marker = FindMarker(Event.TargetId);
     const FVector TargetLocation = Marker ? Marker->GetActorLocation() : Event.ImpactLocation;
     const FLinearColor Color = PresentationTeamColor(Event.TargetTeam);
@@ -350,7 +401,16 @@ void AM2UnitPresentation::HandleAppliedDamageEvent(const FM2UnitStateDamageEvent
     }
 
     AM2UnitMarker* Marker = FindMarker(Event.TargetId);
-    if (!Marker)
+    if (!Marker || !IsDamageTargetAuthorized(Event.TargetId))
+    {
+        return;
+    }
+    if (Marker->GetTeam() == EUnitTeam::Opposition && AuthorizedMemberIds.Contains(Event.TargetId))
+    {
+        LastKnownEnemyConditions.Add(Event.TargetId, Event.ConditionAfter);
+        RefreshObserverProjection();
+    }
+    if (!bPresentationEnabled)
     {
         return;
     }
@@ -412,6 +472,104 @@ void AM2UnitPresentation::ClearActiveCues()
     ActiveCues.Reset();
 }
 
+void AM2UnitPresentation::RefreshObserverProjection()
+{
+    if (!Session.IsValid())
+    {
+        AuthorizedMemberIds.Reset();
+        return;
+    }
+
+    TSet<FGuid> CurrentlyVisibleEnemyIds;
+    if (Perception.IsValid())
+    {
+        for (const TPair<FGuid, FM2LocalUnitObservation>& Pair : Perception->GetObservations())
+        {
+            const FM2LocalUnitObservation& Observation = Pair.Value;
+            if (Observation.Team != EUnitTeam::Vanguard)
+            {
+                continue;
+            }
+            for (const FM2LocalObservedMember& Enemy : Observation.VisibleEnemies)
+            {
+                const TWeakObjectPtr<AM2UnitMarker>* MarkerRef = MarkersByMember.Find(Enemy.MemberId);
+                AM2UnitMarker* Marker = MarkerRef ? MarkerRef->Get() : nullptr;
+                if (!Marker || Marker->GetTeam() != EUnitTeam::Opposition ||
+                    !FMath::IsFinite(Enemy.Location.X) || !FMath::IsFinite(Enemy.Location.Y) ||
+                    !FMath::IsFinite(Enemy.Location.Z))
+                {
+                    continue;
+                }
+                CurrentlyVisibleEnemyIds.Add(Enemy.MemberId);
+                LastKnownEnemyLocations.Add(Enemy.MemberId, Enemy.Location);
+            }
+        }
+    }
+
+    const FFieldMatchSnapshot MatchSnapshot = Session->GetSnapshot();
+    AuthorizedMemberIds.Reset();
+    if (MatchSnapshot.bDetailsAuthorized)
+    {
+        for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
+        {
+            const AM2UnitMarker* Marker = Pair.Value.Get();
+            if (Marker && Marker->GetTeam() == EUnitTeam::Vanguard)
+            {
+                AuthorizedMemberIds.Add(Pair.Key);
+            }
+        }
+    }
+    for (const FGuid& EnemyId : CurrentlyVisibleEnemyIds)
+    {
+        AuthorizedMemberIds.Add(EnemyId);
+    }
+
+    TArray<FGuid> KnownEnemyIds;
+    LastKnownEnemyLocations.GetKeys(KnownEnemyIds);
+    KnownEnemyIds.Sort([](const FGuid& Left, const FGuid& Right)
+    {
+        return Left.ToString(EGuidFormats::DigitsWithHyphens) < Right.ToString(EGuidFormats::DigitsWithHyphens);
+    });
+    TArray<FFieldIntelSnapshot> Intel;
+    Intel.Reserve(KnownEnemyIds.Num());
+    for (const FGuid& EnemyId : KnownEnemyIds)
+    {
+        const FVector* Location = LastKnownEnemyLocations.Find(EnemyId);
+        if (!Location)
+        {
+            continue;
+        }
+        FFieldIntelSnapshot& Contact = Intel.AddDefaulted_GetRef();
+        Contact.SubjectId = EnemyId;
+        Contact.Location = *Location;
+        Contact.bLastKnown = !CurrentlyVisibleEnemyIds.Contains(EnemyId);
+        const FString SubjectTag = FString::Printf(TEXT("O %s"),
+            *EnemyId.ToString(EGuidFormats::DigitsWithHyphens).Left(8));
+        FString ConditionTag;
+        if (const EUnitCondition* Condition = LastKnownEnemyConditions.Find(EnemyId))
+        {
+            switch (*Condition)
+            {
+            case EUnitCondition::Incapacitated: ConditionTag = TEXT(" INCAPACITATED"); break;
+            case EUnitCondition::Critical: ConditionTag = TEXT(" CRITICAL"); break;
+            case EUnitCondition::Wounded: ConditionTag = TEXT(" WOUNDED"); break;
+            default: break;
+            }
+        }
+        Contact.Label = FText::FromString(FString::Printf(TEXT("%s%s%s"),
+            Contact.bLastKnown ? TEXT("LAST KNOWN ") : TEXT("CONTACT "), *SubjectTag, *ConditionTag));
+    }
+    Session->SetM2VisibleIntel(Intel);
+
+    for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
+    {
+        if (AM2UnitMarker* Marker = Pair.Value.Get())
+        {
+            Marker->SetObserverAuthorizedVisible(bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Pair.Key));
+        }
+    }
+}
+
 void AM2UnitPresentation::RefreshMarkerPresentationMode()
 {
     for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
@@ -419,6 +577,7 @@ void AM2UnitPresentation::RefreshMarkerPresentationMode()
         if (AM2UnitMarker* Marker = Pair.Value.Get())
         {
             Marker->SetPresentationEnabled(bPresentationEnabled);
+            Marker->SetObserverAuthorizedVisible(bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Pair.Key));
         }
     }
 }
@@ -465,11 +624,23 @@ void AM2UnitPresentation::Shutdown()
             Marker->SetPresentationEnabled(false);
         }
     }
+    for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
+    {
+        if (AM2UnitMarker* Marker = Pair.Value.Get())
+        {
+            Marker->SetObserverAuthorizedVisible(true);
+        }
+    }
     MarkersByMember.Reset();
+    AuthorizedMemberIds.Reset();
+    LastKnownEnemyLocations.Reset();
+    LastKnownEnemyConditions.Reset();
     Model.Reset();
     Simulation.Reset();
     Combat.Reset();
     Resolver.Reset();
+    Perception.Reset();
+    Session.Reset();
     NextProjectileTotal = 0;
     NextDamageTotal = 0;
     NextAppliedTotal = 0;

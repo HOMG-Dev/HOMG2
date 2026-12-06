@@ -1059,7 +1059,7 @@ bool AFieldGameMode::InitializeM2Forces()
 			return false;
 		}
 		const FString TeamTag = Definition.Team == EUnitTeam::Vanguard ? TEXT("V") : TEXT("O");
-		const FString ShortId = Definition.MemberId.ToString(EGuidFormats::Short).Right(4);
+		const FString ShortId = Definition.MemberId.ToString(EGuidFormats::DigitsWithHyphens).Left(8);
 		FText Label = FText::FromString(FString::Printf(TEXT("%s %s"), *TeamTag, *ShortId));
 		if (!Marker->Initialize(UnitModel, Definition.MemberId, Definition.BattalionId, Definition.Team, Label))
 		{
@@ -1095,7 +1095,7 @@ bool AFieldGameMode::InitializeM2Forces()
 		AM2UnitPresentation* Presentation = GetWorld()->SpawnActor<AM2UnitPresentation>();
 		if (!Presentation || !Presentation->Initialize(
 			UnitModel, GetM2FixedStepSimulation(), GetM2CombatSimulationSubsystem(),
-			GetM2UnitStateResolverSubsystem(), M2UnitMarkers))
+			GetM2UnitStateResolverSubsystem(), GetM2LocalPerceptionSubsystem(), MatchSession, M2UnitMarkers))
 		{
 			if (Presentation)
 			{
@@ -1254,6 +1254,7 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 void AFieldGameMode::ClearM2Forces()
 {
 	bM2ConditionsReady = false;
+	bM2FullMapDebugEnabled = false;
 	if (IsValid(M2UnitPresentation))
 	{
 		M2UnitPresentation->Shutdown();
@@ -1592,6 +1593,48 @@ void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	BattalionMarker = nullptr;
 	Super::EndPlay(EndPlayReason);
+}
+
+void AFieldGameMode::SetM2FullMapDebugEnabled(const bool bEnabled)
+{
+    if (!bSingleRoundMode || !M2UnitPresentation || bM2FullMapDebugEnabled == bEnabled)
+    {
+        return;
+    }
+    bM2FullMapDebugEnabled = bEnabled;
+    M2UnitPresentation->SetFullMapDebugEnabled(bEnabled);
+    UE_LOG(LogTemp, Display, TEXT("M2 full-map debug: %s"),
+        bM2FullMapDebugEnabled ? TEXT("FULL MAP DEBUG - UNFILTERED") : TEXT("off"));
+    if (UWorld* World = GetWorld())
+    {
+        if (APlayerController* PlayerController = World->GetFirstPlayerController())
+        {
+            if (AFieldHud* Hud = Cast<AFieldHud>(PlayerController->GetHUD()))
+            {
+                Hud->RefreshM2ObserverView();
+            }
+        }
+    }
+}
+
+bool AFieldGameMode::IsBattalionVisibleToObserver(const FGuid& BattalionId) const
+{
+    if (!MatchSession)
+    {
+        return false;
+    }
+    const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+    if (!Snapshot.Battalions.ContainsByPredicate(
+        [&BattalionId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == BattalionId; }))
+    {
+        return false;
+    }
+    if (bSingleRoundMode && !bM2FullMapDebugEnabled)
+    {
+        return Snapshot.bDetailsAuthorized && !Snapshot.Battalions.IsEmpty() &&
+            Snapshot.Battalions[0].Id == BattalionId;
+    }
+    return Snapshot.bDetailsAuthorized || bM2FullMapDebugEnabled;
 }
 
 void AFieldGameMode::SetM2PresentationEnabled(const bool bEnabled)

@@ -81,6 +81,10 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "M2|Presentation")
     bool IsM2PresentationEnabled() const;
+
+    void SetM2FullMapDebugEnabled(bool bEnabled);
+    bool IsM2FullMapDebugEnabled() const { return bSingleRoundMode && bM2FullMapDebugEnabled; }
+    bool IsBattalionVisibleToObserver(const FGuid& BattalionId) const;
 #if WITH_DEV_AUTOMATION_TESTS
     bool InitializeM2ForcesForTest();
     void ClearM2ForcesForTest();
@@ -143,4 +147,5 @@ private:
     bool bMaterializedM2InDeployment = false;
     bool bSingleRoundMode = false;
     bool bM2ConditionsReady = false;
+    bool bM2FullMapDebugEnabled = false;
 };

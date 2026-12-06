@@ -143,6 +143,8 @@ struct FFieldIntelSnapshot
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
 	UPROPERTY(BlueprintReadOnly) FText Label;
+	UPROPERTY(BlueprintReadOnly) FGuid SubjectId;
+	UPROPERTY(BlueprintReadOnly) bool bLastKnown = false;
 };
 
 USTRUCT(BlueprintType)
@@ -207,6 +209,8 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="M1|Match")
 	FFieldMatchSnapshot GetSnapshot() const { return State; }
+	// Replaces M2's current observer-projected contacts with validated known enemy information.
+	bool SetM2VisibleIntel(const TArray<FFieldIntelSnapshot>& InIntel);
 
 	FFieldMatchChanged& OnChanged() { return Changed; }
 	// Phase durations must be positive and total at most 120 seconds.

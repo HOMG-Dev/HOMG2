@@ -142,7 +142,12 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 	Equipment.Specialization = TEXT("General");
 	State.Inventory.Add(Equipment);
 	SetTestEquipmentShopOffers(State, EquipmentShopRefreshIndex);
-	State.VisibleIntel.Add({FVector(900.0f, 450.0f, 30.0f), NSLOCTEXT("FieldMatch", "Contact", "Contact")});
+	if (!bIncludeOpposingBattalion)
+	{
+		// Preserve the legacy M1 fixture contact. M2 single-round intel starts empty and
+		// must be populated from observer-authorized simulation data.
+		State.VisibleIntel.Add({FVector(900.0f, 450.0f, 30.0f), NSLOCTEXT("FieldMatch", "Contact", "Contact")});
+	}
 	State.HistoricalIntel.Reset();
 	State.Frontline = {
 		FVector(-4200.0f, -850.0f, 35.0f), FVector(-1800.0f, -250.0f, 35.0f),
@@ -215,6 +220,63 @@ bool UFieldMatchSession::ApplyAuthoritativeMemberConditions(
 		}
 	}
 	if (bChanged) Changed.Broadcast();
+	return true;
+}
+
+bool UFieldMatchSession::SetM2VisibleIntel(const TArray<FFieldIntelSnapshot>& InIntel)
+{
+	if (!bSingleRoundMode || State.Phase != EFieldMatchPhase::Spectating || State.Battalions.Num() < 2)
+	{
+		return false;
+	}
+
+	TArray<FFieldIntelSnapshot> SortedIntel = InIntel;
+	SortedIntel.Sort([](const FFieldIntelSnapshot& Left, const FFieldIntelSnapshot& Right)
+	{
+		return Left.SubjectId.ToString(EGuidFormats::DigitsWithHyphens) < Right.SubjectId.ToString(EGuidFormats::DigitsWithHyphens);
+	});
+
+	TSet<FGuid> SeenIds;
+	const FFieldBattalionSnapshot& Opposition = State.Battalions[1];
+	for (const FFieldIntelSnapshot& Intel : SortedIntel)
+	{
+		const bool bFiniteLocation = FMath::IsFinite(Intel.Location.X) &&
+			FMath::IsFinite(Intel.Location.Y) && FMath::IsFinite(Intel.Location.Z);
+		const bool bKnownOppositionMember = Opposition.Members.ContainsByPredicate(
+			[&Intel](const FFieldMemberSnapshot& Member) { return Member.Id == Intel.SubjectId; });
+		if (!Intel.SubjectId.IsValid() || SeenIds.Contains(Intel.SubjectId) || !bFiniteLocation ||
+			!bKnownOppositionMember || Intel.Label.IsEmpty())
+		{
+			return false;
+		}
+		SeenIds.Add(Intel.SubjectId);
+	}
+
+	bool bDataChanged = State.VisibleIntel.Num() != SortedIntel.Num();
+
+	for (int32 Index = 0; !bDataChanged && Index < SortedIntel.Num(); ++Index)
+	{
+		const FFieldIntelSnapshot& Before = State.VisibleIntel[Index];
+		const FFieldIntelSnapshot& After = SortedIntel[Index];
+		if (Before.SubjectId != After.SubjectId || Before.Label.ToString() != After.Label.ToString() ||
+			Before.bLastKnown != After.bLastKnown)
+		{
+			bDataChanged = true;
+			break;
+		}
+		if (FVector::DistSquared(Before.Location, After.Location) > 1.f)
+		{
+			bDataChanged = true;
+		}
+	}
+	if (!bDataChanged)
+	{
+		return false;
+	}
+
+	// The HUD reads intel during DrawHUD. Do not raise the match-state delegate
+	// from a render projection, since gameplay also reacts to that delegate.
+	State.VisibleIntel = MoveTemp(SortedIntel);
 	return true;
 }
 
@@ -624,6 +686,16 @@ bool UFieldMatchSession::SetTestCommittedBattalionOrder(const FGuid& BattalionId
 bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
 {
 	if (!ClockWorld.IsValid()) return false;
+	const EFieldMatchPhase PreviousPhase = State.Phase;
+	if (bSingleRoundMode && PreviousPhase == EFieldMatchPhase::Spectating && Phase == EFieldMatchPhase::Settlement)
+	{
+		State.HistoricalIntel = State.VisibleIntel;
+	}
+	else if (bSingleRoundMode && Phase == EFieldMatchPhase::Deployment && PreviousPhase != EFieldMatchPhase::Deployment)
+	{
+		State.VisibleIntel.Reset();
+		State.HistoricalIntel.Reset();
+	}
 	State.Phase = Phase;
 	Changed.Broadcast();
 	return true;
@@ -742,7 +814,15 @@ void UFieldMatchSession::AdvancePhase()
 		State.HistoricalIntel = State.VisibleIntel;
 		State.Phase = EFieldMatchPhase::Settlement;
 		break;
-	case EFieldMatchPhase::Settlement: State.Phase = EFieldMatchPhase::Deployment; ++State.Round; break;
+	case EFieldMatchPhase::Settlement:
+		State.Phase = EFieldMatchPhase::Deployment;
+		++State.Round;
+		if (bSingleRoundMode)
+		{
+			State.VisibleIntel.Reset();
+			State.HistoricalIntel.Reset();
+		}
+		break;
 	}
 	PhaseDeadline = World->GetTimeSeconds() + DurationForPhase();
 	State.SecondsRemaining = FMath::CeilToInt(DurationForPhase());

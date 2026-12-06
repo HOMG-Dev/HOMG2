@@ -50,6 +50,8 @@ public:
 	void ToggleM2SceneDebug();
 	UFUNCTION(Exec)
 	void ToggleM2ObservationDebug();
+	UFUNCTION(Exec)
+	void ToggleM2IntelFullMapDebug();
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
