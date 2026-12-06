@@ -121,6 +121,7 @@ void UM2CombatSimulationSubsystem::ResetRun()
     Diagnostics.Reset();
     LastFireStepByShooter.Reset();
     ResolvedProjectileIds.Reset();
+    DamageEventIds.Reset();
     NextDiagnosticOrdinal = 0;
     LastProcessedStepIndex = INDEX_NONE;
     DroppedProjectileCount = 0;
@@ -617,8 +618,32 @@ void UM2CombatSimulationSubsystem::AppendProjectileEvent(const FM2CombatProjecti
     HashProjectileEvent(Event);
 }
 
+bool UM2CombatSimulationSubsystem::AppendExternalDamageEvent(const FM2CombatDamageEvent& Event,
+    FString* OutDiagnostic)
+{
+    if (!Event.DamageEventId.IsValid() || !Event.ProjectileId.IsValid() || !Event.TargetId.IsValid() ||
+        Event.StepIndex < 0 || !FMath::IsFinite(Event.Damage) || Event.Damage <= 0.f)
+    {
+        if (OutDiagnostic) *OutDiagnostic = TEXT("invalid-external-damage-event");
+        return false;
+    }
+    if (DamageEventIds.Contains(Event.DamageEventId))
+    {
+        if (OutDiagnostic)
+        {
+            *OutDiagnostic = FString::Printf(TEXT("duplicate-external-damage-event:%s"),
+                *Event.DamageEventId.ToString(EGuidFormats::Short));
+        }
+        return false;
+    }
+    AppendDamageEvent(Event);
+    if (OutDiagnostic) OutDiagnostic->Reset();
+    return true;
+}
+
 void UM2CombatSimulationSubsystem::AppendDamageEvent(const FM2CombatDamageEvent& Event)
 {
+    DamageEventIds.Add(Event.DamageEventId);
     DamageEvents.Add(Event);
     if (DamageEvents.Num() > Configuration.DamageRingCapacity)
     {

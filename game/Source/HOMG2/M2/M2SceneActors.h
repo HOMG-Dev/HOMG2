@@ -9,6 +9,7 @@ class UBoxComponent;
 class UMaterialInstanceDynamic;
 class UNavModifierComponent;
 class USplineComponent;
+class USphereComponent;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 
@@ -166,6 +167,78 @@ protected:
 
 private:
     void RefreshVisualTransforms();
+};
+
+UCLASS()
+class HOMG2_API AM2SceneMine : public AM2SceneIdentityActor
+{
+    GENERATED_BODY()
+
+public:
+    AM2SceneMine();
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    EM2MineKind GetMineKind() const { return MineKind; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    EUnitTeam GetOwnerTeam() const { return OwnerTeam; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    float GetTriggerRadius() const { return TriggerRadius; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsConsumed() const { return bConsumed; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    bool IsArmed() const { return !bConsumed; }
+
+    UFUNCTION(BlueprintPure, Category = "M2|Scene")
+    USphereComponent* GetTriggerVolume() const { return TriggerVolume; }
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetMineKind(EM2MineKind InKind);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetOwnerTeam(EUnitTeam InTeam);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetTriggerRadius(float InRadius);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    void SetConsumed(bool bInConsumed);
+
+    bool ContainsUnitLocation2D(const FVector& UnitLocation) const;
+
+protected:
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<USphereComponent> TriggerVolume;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> MineMesh;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UStaticMeshComponent> TriggerRingMesh;
+
+    UPROPERTY(VisibleAnywhere, Category = "M2|Scene")
+    TObjectPtr<UTextRenderComponent> MineLabel;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    EM2MineKind MineKind = EM2MineKind::AntiPersonnel;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    EUnitTeam OwnerTeam = EUnitTeam::Neutral;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    float TriggerRadius = 100.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "M2|Scene")
+    bool bConsumed = false;
+
+private:
+    void RefreshVisual();
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInstanceDynamic> MineMaterial;
 };
 
 UCLASS()

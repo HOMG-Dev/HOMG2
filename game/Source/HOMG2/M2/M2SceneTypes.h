@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Framework/Simulation/UnitFragments.h"
 #include "M2SceneTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -131,6 +132,40 @@ struct FM2WireSnapshot
     FString Label;
 };
 
+UENUM(BlueprintType)
+enum class EM2MineKind : uint8
+{
+	AntiPersonnel,
+	AntiTank
+};
+
+USTRUCT(BlueprintType)
+struct FM2MineSnapshot
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	FGuid Id;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	EM2MineKind Kind = EM2MineKind::AntiPersonnel;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	FVector Location = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	float TriggerRadius = 0.f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	EUnitTeam OwnerTeam = EUnitTeam::Neutral;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	bool bConsumed = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+	FString Label;
+};
+
 USTRUCT(BlueprintType)
 struct FM2SceneCompositionSnapshot
 {
@@ -153,6 +188,9 @@ struct FM2SceneCompositionSnapshot
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
     TArray<FM2WireSnapshot> Wires;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
+    TArray<FM2MineSnapshot> Mines;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Scene")
     int32 DebugMarkerCount = 0;

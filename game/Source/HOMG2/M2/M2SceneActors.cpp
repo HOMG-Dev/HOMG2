@@ -1,6 +1,7 @@
 #include "M2/M2SceneActors.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/SphereComponent.h"
 #include "Components/SplineComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
@@ -312,6 +313,119 @@ void AM2SceneWire::RefreshVisualTransforms()
     {
         WireBandHigh->SetRelativeLocation(FVector(0.f, 0.f, BandOffsetZ));
         WireBandHigh->SetRelativeScale3D(FVector(BandScaleX, BandScaleY, BandScaleZ));
+    }
+}
+
+AM2SceneMine::AM2SceneMine()
+{
+    PrimaryActorTick.bCanEverTick = false;
+
+    TriggerVolume = CreateDefaultSubobject<USphereComponent>(TEXT("MineTriggerVolume"));
+    SetRootComponent(TriggerVolume);
+    TriggerVolume->SetMobility(EComponentMobility::Static);
+    TriggerVolume->SetSphereRadius(TriggerRadius, false);
+    TriggerVolume->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    TriggerVolume->SetCollisionObjectType(ECC_WorldDynamic);
+    TriggerVolume->SetCollisionResponseToAllChannels(ECR_Ignore);
+    TriggerVolume->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+    TriggerVolume->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+    TriggerVolume->SetGenerateOverlapEvents(true);
+    TriggerVolume->SetCanEverAffectNavigation(false);
+
+    MineMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MineMesh"));
+    ConfigureWireVisual(MineMesh.Get(), TriggerVolume.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    MineMesh->SetRelativeScale3D(FVector(0.42f, 0.42f, 0.08f));
+    MineMesh->SetCastShadow(false);
+
+    TriggerRingMesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("MineTriggerRing"));
+    ConfigureWireVisual(TriggerRingMesh.Get(), TriggerVolume.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    TriggerRingMesh->SetRelativeScale3D(FVector(1.1f, 1.1f, 0.025f));
+    TriggerRingMesh->SetVisibility(false);
+    TriggerRingMesh->SetCastShadow(false);
+
+    MineLabel = CreateDefaultSubobject<UTextRenderComponent>(TEXT("MineLabel"));
+    MineLabel->SetupAttachment(TriggerVolume);
+    MineLabel->SetRelativeLocation(FVector(0.f, 0.f, 28.f));
+    MineLabel->SetHorizontalAlignment(EHTA_Center);
+    MineLabel->SetVerticalAlignment(EVRTA_TextCenter);
+    MineLabel->SetWorldSize(22.f);
+    MineLabel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+    RefreshVisual();
+}
+
+void AM2SceneMine::SetMineKind(const EM2MineKind InKind)
+{
+    MineKind = InKind;
+    RefreshVisual();
+}
+
+void AM2SceneMine::SetOwnerTeam(const EUnitTeam InTeam)
+{
+    OwnerTeam = InTeam;
+    RefreshVisual();
+}
+
+void AM2SceneMine::SetTriggerRadius(const float InRadius)
+{
+    TriggerRadius = FMath::Max(1.f, FMath::IsFinite(InRadius) ? InRadius : 100.f);
+    if (TriggerVolume)
+    {
+        TriggerVolume->SetSphereRadius(TriggerRadius, false);
+    }
+    RefreshVisual();
+}
+
+void AM2SceneMine::SetConsumed(const bool bInConsumed)
+{
+    bConsumed = bInConsumed;
+    if (TriggerVolume)
+    {
+        TriggerVolume->SetCollisionEnabled(bConsumed ? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+        TriggerVolume->SetGenerateOverlapEvents(!bConsumed);
+        TriggerVolume->MarkRenderStateDirty();
+    }
+    if (TriggerRingMesh)
+    {
+        TriggerRingMesh->SetVisibility(bConsumed);
+    }
+    RefreshVisual();
+}
+
+bool AM2SceneMine::ContainsUnitLocation2D(const FVector& UnitLocation) const
+{
+    return !bConsumed && FMath::IsFinite(UnitLocation.X) && FMath::IsFinite(UnitLocation.Y) &&
+        FVector::DistSquared2D(UnitLocation, GetActorLocation()) <= FMath::Square(TriggerRadius);
+}
+
+void AM2SceneMine::RefreshVisual()
+{
+    const FLinearColor ArmedColor = MineKind == EM2MineKind::AntiPersonnel
+        ? FLinearColor(1.f, 0.78f, 0.10f, 1.f) : FLinearColor(1.f, 0.22f, 0.08f, 1.f);
+    const FLinearColor DisplayColor = bConsumed
+        ? FLinearColor(0.34f, 0.25f, 0.18f, 1.f) : ArmedColor;
+
+    if (MineMesh)
+    {
+        MineMaterial = MineMesh->CreateAndSetMaterialInstanceDynamic(0);
+        if (MineMaterial)
+        {
+            MineMaterial->SetVectorParameterValue(TEXT("Color"), DisplayColor);
+        }
+    }
+    if (TriggerRingMesh)
+    {
+        if (UMaterialInstanceDynamic* RingMaterial = TriggerRingMesh->CreateAndSetMaterialInstanceDynamic(0))
+        {
+            RingMaterial->SetVectorParameterValue(TEXT("Color"), FLinearColor(1.f, 0.35f, 0.05f, 0.75f));
+        }
+    }
+    if (MineLabel)
+    {
+        const FString KindText = MineKind == EM2MineKind::AntiPersonnel ? TEXT("AP") : TEXT("AT");
+        MineLabel->SetText(FText::FromString(FString::Printf(TEXT("%s MINE %s"),
+            *KindText, bConsumed ? TEXT("TRIGGERED") : TEXT("ARMED"))));
+        MineLabel->SetTextRenderColor(DisplayColor.ToFColor(true));
     }
 }
 

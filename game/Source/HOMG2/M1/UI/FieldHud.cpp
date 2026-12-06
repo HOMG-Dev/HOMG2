@@ -100,7 +100,32 @@ bool HasMaterializedWireAt(UWorld* World, const FVector& PreviewLocation)
 	return false;
 }
 
-FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire)
+enum class EMinePreviewPresentation : uint8
+{
+	Missing,
+	Armed,
+	Consumed
+};
+
+EMinePreviewPresentation FindMinePresentationById(UWorld* World, const FGuid& StableId)
+{
+	if (!World || !StableId.IsValid())
+	{
+		return EMinePreviewPresentation::Missing;
+	}
+	for (TActorIterator<AM2SceneMine> It(World); It; ++It)
+	{
+		if (IsValid(*It) && It->GetStableId() == StableId)
+		{
+			return It->IsConsumed()
+				? EMinePreviewPresentation::Consumed : EMinePreviewPresentation::Armed;
+		}
+	}
+	return EMinePreviewPresentation::Missing;
+}
+
+FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire,
+	const EMinePreviewPresentation MinePresentation)
 {
 	switch (Type)
 	{
@@ -108,8 +133,16 @@ FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire
 	case EFieldSkillType::Wire: return bMaterializedWire
 		? LOCTEXT("MaterializedWire", "WIRE OBSTACLE: ACTIVE SLOW ZONE")
 		: LOCTEXT("WirePlacementPreview", "WIRE PLACEMENT PREVIEW: SLOW ZONE");
-	case EFieldSkillType::AntiPersonnelMine: return LOCTEXT("PreviewAntiPersonnelMine", "TEST PREVIEW: AP MINE");
-	case EFieldSkillType::AntiTankMine: return LOCTEXT("PreviewAntiTankMine", "TEST PREVIEW: AT MINE");
+	case EFieldSkillType::AntiPersonnelMine:
+		return MinePresentation == EMinePreviewPresentation::Consumed
+			? LOCTEXT("ApMineTriggered", "AP MINE TRIGGERED / CONSUMED")
+			: MinePresentation == EMinePreviewPresentation::Armed
+				? LOCTEXT("ApMineArmed", "AP MINE ARMED") : LOCTEXT("ApMinePreview", "AP MINE PLACEMENT PREVIEW");
+	case EFieldSkillType::AntiTankMine:
+		return MinePresentation == EMinePreviewPresentation::Consumed
+			? LOCTEXT("AtMineTriggered", "AT MINE TRIGGERED / CONSUMED")
+			: MinePresentation == EMinePreviewPresentation::Armed
+				? LOCTEXT("AtMineArmed", "AT MINE ARMED") : LOCTEXT("AtMinePreview", "AT MINE PLACEMENT PREVIEW");
 	case EFieldSkillType::AirSupport: return LOCTEXT("PreviewAirSupport", "TEST PREVIEW: AIR SUPPORT");
 	default: return LOCTEXT("PreviewUnknown", "TEST PREVIEW");
 	}
@@ -862,7 +895,12 @@ void AFieldHud::DrawHUD()
 			DrawLine(Screen.X, Screen.Y - 7.0f, Screen.X, Screen.Y + 7.0f, PreviewColor, 1.0f);
 			const bool bMaterializedWire = Preview.Type == EFieldSkillType::Wire &&
 				HasMaterializedWireAt(GetWorld(), Preview.Location);
-			DrawText(SkillPreviewLabel(Preview.Type, bMaterializedWire).ToString(), PreviewColor,
+			const EMinePreviewPresentation MinePresentation =
+				Preview.Type == EFieldSkillType::AntiPersonnelMine || Preview.Type == EFieldSkillType::AntiTankMine
+					? FindMinePresentationById(GetWorld(), Preview.StableId) : EMinePreviewPresentation::Missing;
+			const FLinearColor LabelColor = MinePresentation == EMinePreviewPresentation::Consumed
+				? FLinearColor(0.60f, 0.42f, 0.26f, 0.95f) : PreviewColor;
+			DrawText(SkillPreviewLabel(Preview.Type, bMaterializedWire, MinePresentation).ToString(), LabelColor,
 				Left, Bottom + 5.0f, nullptr, 0.85f);
 		}
 	}

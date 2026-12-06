@@ -8,6 +8,7 @@
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
+#include "HOMG2GameplayTags.h"
 #include "M2/M2SceneService.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
@@ -954,6 +955,12 @@ UM2CombatSimulationSubsystem* AFieldGameMode::GetM2CombatSimulationSubsystem() c
 	return World ? World->GetSubsystem<UM2CombatSimulationSubsystem>() : nullptr;
 }
 
+UM2MineSimulationSubsystem* AFieldGameMode::GetM2MineSimulationSubsystem() const
+{
+	UWorld* World = GetWorld();
+	return World ? World->GetSubsystem<UM2MineSimulationSubsystem>() : nullptr;
+}
+
 UM2TeamCoordinationSubsystem* AFieldGameMode::GetM2TeamCoordinationSubsystem() const
 {
 	UWorld* World = GetWorld();
@@ -1021,6 +1028,7 @@ bool AFieldGameMode::InitializeM2Forces()
 			Definition.Location = Battalion.Location + FormationOffset;
 			Definition.MaximumHealth = M2DefaultForces.MaximumHealth;
 			Definition.Equipment = Equipment;
+			Definition.TriggerTags.AddTag(HOMG2GameplayTags::Unit_Infantry);
 			Definitions.Add(Definition);
 		}
 	}
@@ -1096,6 +1104,7 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	Simulation->ClearTacticalDecisionSubsystem();
 	Simulation->ClearCoordinationSubsystem();
 	Simulation->ClearCombatSimulationSubsystem();
+	Simulation->ClearMineSimulationSubsystem();
 	Simulation->ClearUnitStateResolverSubsystem();
 	UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem();
 	FM2TacticalConfiguration TacticalConfiguration;
@@ -1136,16 +1145,25 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 			return false;
 		}
 		SceneService->RefreshScene();
-		if (UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem();
-			Combat && Combat->Configure(SceneService, M2CombatSimulationConfiguration))
+		UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem();
+		FString CombatDiagnostic;
+		if (!Combat || !Combat->Configure(SceneService, M2CombatSimulationConfiguration, &CombatDiagnostic))
 		{
-			Simulation->SetCombatSimulationSubsystem(Combat);
-		}
-		else
-		{
-			UE_LOG(LogTemp, Error, TEXT("M2 combat simulation failed to configure on a scene-backed world"));
+			UE_LOG(LogTemp, Error, TEXT("M2 combat simulation failed to configure on a scene-backed world: %s"),
+				*CombatDiagnostic);
 			return false;
 		}
+		Simulation->SetCombatSimulationSubsystem(Combat);
+		UM2MineSimulationSubsystem* MineSimulation = GetM2MineSimulationSubsystem();
+		FString MineDiagnostic;
+		if (!MineSimulation || !MineSimulation->Configure(
+			SceneService, Combat, M2MineSimulationConfiguration, &MineDiagnostic))
+		{
+			UE_LOG(LogTemp, Error, TEXT("M2 mine simulation failed to configure on a scene-backed world: %s"),
+				*MineDiagnostic);
+			return false;
+		}
+		Simulation->SetMineSimulationSubsystem(MineSimulation);
 		if (UM2NavigationController* NavigationController = GetM2NavigationController();
 			NavigationController && NavigationController->Configure(
 				SceneService, M2NavigationConfiguration, M2FixedStepConfiguration.FixedStepSeconds))
@@ -1203,8 +1221,13 @@ void AFieldGameMode::ClearM2Forces()
 		{
 			SceneService->RemoveWire(WireId, true);
 		}
+		for (const FGuid& MineId : MaterializedM2MineIds)
+		{
+			SceneService->RemoveMine(MineId, true);
+		}
 	}
 	MaterializedM2WireIds.Reset();
+	MaterializedM2MineIds.Reset();
 	MaterializedM2SkillSessionId.Invalidate();
 	MaterializedM2SkillRound = 0;
 	MaterializedM2SkillPreviewCount = 0;
@@ -1215,6 +1238,7 @@ void AFieldGameMode::ClearM2Forces()
 		Simulation->SetLocalObservationSubsystem(nullptr);
 		Simulation->ClearTacticalDecisionSubsystem();
 		Simulation->ClearCombatSimulationSubsystem();
+		Simulation->ClearMineSimulationSubsystem();
 		Simulation->ClearUnitStateResolverSubsystem();
 	}
 	if (UM2TacticalDecisionSubsystem* TacticalDecision = GetM2TacticalDecisionSubsystem())
@@ -1229,6 +1253,10 @@ void AFieldGameMode::ClearM2Forces()
 	if (UM2CombatSimulationSubsystem* Combat = GetM2CombatSimulationSubsystem())
 	{
 		Combat->ResetRun();
+	}
+	if (UM2MineSimulationSubsystem* MineSimulation = GetM2MineSimulationSubsystem())
+	{
+		MineSimulation->ResetRun();
 	}
 	if (UM2UnitStateResolverSubsystem* UnitStateResolver = GetM2UnitStateResolverSubsystem())
 	{
@@ -1378,7 +1406,12 @@ void AFieldGameMode::HandleMatchChanged()
 			{
 				SceneService->RemoveWire(WireId, true);
 			}
+			for (const FGuid& MineId : MaterializedM2MineIds)
+			{
+				SceneService->RemoveMine(MineId, true);
+			}
 			MaterializedM2WireIds.Reset();
+			MaterializedM2MineIds.Reset();
 			MaterializedM2SkillSessionId = Snapshot.SessionId;
 			MaterializedM2SkillRound = Snapshot.Round;
 			// Previews carried by the same snapshot are stale for the newly started
@@ -1393,14 +1426,39 @@ void AFieldGameMode::HandleMatchChanged()
 				PreviewIndex < Snapshot.SkillPreviews.Num(); ++PreviewIndex)
 			{
 				const FFieldSkillPreview& Preview = Snapshot.SkillPreviews[PreviewIndex];
-				if (Preview.Type != EFieldSkillType::Wire)
+				if (Preview.Type != EFieldSkillType::Wire &&
+					Preview.Type != EFieldSkillType::AntiPersonnelMine &&
+					Preview.Type != EFieldSkillType::AntiTankMine)
 				{
 					++MaterializedM2SkillPreviewCount;
 					continue;
 				}
 
+				if (Preview.Type == EFieldSkillType::AntiPersonnelMine ||
+					Preview.Type == EFieldSkillType::AntiTankMine)
+				{
+					const EM2MineKind Kind = Preview.Type == EFieldSkillType::AntiPersonnelMine
+						? EM2MineKind::AntiPersonnel : EM2MineKind::AntiTank;
+					const float TriggerRadius = Kind == EM2MineKind::AntiPersonnel
+						? M2MineSimulationConfiguration.AntiPersonnelTriggerRadius
+						: M2MineSimulationConfiguration.AntiTankTriggerRadius;
+					if (!Preview.StableId.IsValid() || !SceneService->PlaceMine(
+						Preview.Location + FVector(0.f, 0.f, 12.f), Kind, EUnitTeam::Vanguard,
+						TriggerRadius, Preview.StableId))
+					{
+						UE_LOG(LogTemp, Error, TEXT("M2 mine materialization failed at preview %d; will retry"), PreviewIndex);
+						break;
+					}
+					MaterializedM2MineIds.Add(Preview.StableId);
+					++MaterializedM2SkillPreviewCount;
+					UE_LOG(LogTemp, Display, TEXT("M2 %s mine materialized: id=%s location=(%.1f,%.1f,%.1f)"),
+						*UM2MineSimulationSubsystem::MineKindText(Kind), *Preview.StableId.ToString(EGuidFormats::Short),
+						Preview.Location.X, Preview.Location.Y, Preview.Location.Z);
+					continue;
+				}
+
 				const uint32 Salt = static_cast<uint32>((Snapshot.Round * 101) + PreviewIndex + 1);
-				const FGuid WireId(
+				const FGuid WireId = Preview.StableId.IsValid() ? Preview.StableId : FGuid(
 					Snapshot.SessionId.A + Salt,
 					Snapshot.SessionId.B + static_cast<uint32>(PreviewIndex + 1),
 					Snapshot.SessionId.C ^ static_cast<uint32>(FMath::RoundToInt(Preview.Location.X * 10.0)),

@@ -8,6 +8,7 @@
 class AM2SceneBlocker;
 class AM2SceneCover;
 class AM2SceneDebugMarker;
+class AM2SceneMine;
 class AM2SceneRoute;
 class AM2SceneSpawnPoint;
 class AM2SceneTarget;
@@ -71,6 +72,18 @@ public:
     bool RemoveWire(const FGuid& WireId, bool bDestroyActor = true);
 
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    AM2SceneMine* PlaceMine(const FVector& Location, EM2MineKind Kind, EUnitTeam OwnerTeam,
+        float TriggerRadius, const FGuid& InStableId);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    bool SetMineConsumed(const FGuid& MineId, bool bConsumed);
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
+    bool RemoveMine(const FGuid& MineId, bool bDestroyActor = true);
+
+    AM2SceneMine* FindMineById(const FGuid& MineId) const;
+
+    UFUNCTION(BlueprintCallable, Category = "M2|Scene")
     bool ValidateScene(FM2SceneValidationResult& OutResult);
 
     UFUNCTION(BlueprintCallable, Category = "M2|Scene")
@@ -91,6 +104,7 @@ public:
     const TArray<TObjectPtr<AM2SceneCover>>& GetCovers() const { return Covers; }
     const TArray<TObjectPtr<AM2SceneRoute>>& GetRoutes() const { return Routes; }
     const TArray<TObjectPtr<AM2SceneWire>>& GetWires() const { return Wires; }
+    const TArray<TObjectPtr<AM2SceneMine>>& GetMines() const { return Mines; }
 
 private:
     FGuid ResolveSceneId(const AActor* Actor) const;
@@ -132,6 +146,9 @@ private:
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2SceneWire>> Wires;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AM2SceneMine>> Mines;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2SceneDebugMarker>> DebugMarkers;

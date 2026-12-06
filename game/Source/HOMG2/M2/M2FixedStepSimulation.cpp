@@ -3,6 +3,7 @@
 #include "Engine/World.h"
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2LocalPerception.h"
+#include "M2/M2MineSimulation.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
@@ -58,6 +59,16 @@ uint64 MixSnapshot64(uint64 Hash, const FUnitSimulationSnapshot& Snapshot)
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Damage * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Range * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Radius * 1000.0)));
+    TArray<FGameplayTag> SortedTags = Snapshot.TriggerTags.GetGameplayTagArray();
+    SortedTags.Sort([](const FGameplayTag& Left, const FGameplayTag& Right)
+    {
+        return Left.ToString() < Right.ToString();
+    });
+    Hash = Mix64(Hash, static_cast<uint64>(SortedTags.Num()));
+    for (const FGameplayTag& Tag : SortedTags)
+    {
+        Hash = Mix64(Hash, static_cast<uint64>(GetTypeHash(Tag)));
+    }
     return Hash;
 }
 
@@ -184,6 +195,10 @@ bool UM2FixedStepSimulation::StartSimulation(const TArray<FGuid>& ParticipantIds
     if (TacticalDecisionSubsystem)
     {
         TacticalDecisionSubsystem->ResetRun();
+    }
+    if (MineSimulationSubsystem)
+    {
+        MineSimulationSubsystem->ResetRun();
     }
     if (CombatSimulationSubsystem)
     {
@@ -445,6 +460,27 @@ void UM2FixedStepSimulation::ClearCombatSimulationSubsystem()
     }
     CombatSimulationSubsystem = nullptr;
 }
+void UM2FixedStepSimulation::SetMineSimulationSubsystem(UM2MineSimulationSubsystem* InSubsystem)
+{
+    if (MineSimulationSubsystem && MineSimulationSubsystem != InSubsystem)
+    {
+        MineSimulationSubsystem->ResetRun();
+    }
+    MineSimulationSubsystem = InSubsystem;
+    if (MineSimulationSubsystem)
+    {
+        MineSimulationSubsystem->ResetRun();
+    }
+}
+
+void UM2FixedStepSimulation::ClearMineSimulationSubsystem()
+{
+    if (MineSimulationSubsystem)
+    {
+        MineSimulationSubsystem->ResetRun();
+    }
+    MineSimulationSubsystem = nullptr;
+}
 
 void UM2FixedStepSimulation::SetUnitStateResolverSubsystem(UM2UnitStateResolverSubsystem* InSubsystem)
 {
@@ -553,6 +589,14 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
                 ? &CoordinationSubsystem->GetFireEligibility() : nullptr;
         CombatSimulationSubsystem->ProcessFire(
             InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility);
+    }
+
+    // Mines run in the same fixed step after the D1 volley and before the sole D2
+    // application boundary. Mine damage is admitted through Combat's canonical queue.
+    if (MineSimulationSubsystem)
+    {
+        FString MineDiagnostic;
+        MineSimulationSubsystem->ProcessMines(InStepIndex, StepSeed, Samples, &MineDiagnostic);
     }
 
     const int64 AppliedDamageBefore = UnitStateResolverSubsystem

@@ -14,6 +14,7 @@ public class HOMG2 : ModuleRules
 			"Engine",
 			"MassEntity",
 			"MassCore",
+			"GameplayTags",
 			"InputCore",
 			"EnhancedInput",
 			"AIModule",

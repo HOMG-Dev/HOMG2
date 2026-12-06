@@ -151,6 +151,8 @@ struct FFieldSkillPreview
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) EFieldSkillType Type = EFieldSkillType::None;
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
+	// Stable identity shared by materialized scene actors and HUD consumed state.
+	UPROPERTY(BlueprintReadOnly) FGuid StableId;
 };
 
 USTRUCT(BlueprintType)

@@ -6,6 +6,7 @@
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
+#include "M2/M2MineSimulation.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
 #include "M2/M2TeamCoordination.h"
@@ -61,6 +62,7 @@ public:
     UM2LocalPerceptionSubsystem* GetM2LocalPerceptionSubsystem() const;
     UM2TacticalDecisionSubsystem* GetM2TacticalDecisionSubsystem() const;
     UM2CombatSimulationSubsystem* GetM2CombatSimulationSubsystem() const;
+    UM2MineSimulationSubsystem* GetM2MineSimulationSubsystem() const;
     UM2TeamCoordinationSubsystem* GetM2TeamCoordinationSubsystem() const;
     UM2UnitStateResolverSubsystem* GetM2UnitStateResolverSubsystem() const;
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
@@ -100,6 +102,9 @@ private:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Combat", meta = (AllowPrivateAccess = "true"))
     FM2CombatSimulationConfiguration M2CombatSimulationConfiguration;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Mine", meta = (AllowPrivateAccess = "true"))
+    FM2MineSimulationConfiguration M2MineSimulationConfiguration;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Coordination", meta = (AllowPrivateAccess = "true"))
     FM2TeamCoordinationConfiguration M2TeamCoordinationConfiguration;
 
@@ -111,6 +116,7 @@ private:
 
     TArray<FGuid> M2MemberIds;
     TArray<FGuid> MaterializedM2WireIds;
+    TArray<FGuid> MaterializedM2MineIds;
     FDelegateHandle MatchChangedHandle;
     FDelegateHandle M2UnitChangedHandle;
     FGuid MaterializedM2SkillSessionId;

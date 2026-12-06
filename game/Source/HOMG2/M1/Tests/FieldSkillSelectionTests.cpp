@@ -21,6 +21,12 @@ bool FFieldSkillSelectionTest::RunTest(const FString&)
 	TestEqual(TEXT("Rejected target leaves no preview"), Session->GetSnapshot().SkillPreviews.Num(), 0);
 	TestTrue(TEXT("Valid target accepted"), Session->CommitSkillSelection(FVector(100.0f, 100.0f, 0.0f)).Succeeded());
 	TestEqual(TEXT("One preview recorded"), Session->GetSnapshot().SkillPreviews.Num(), 1);
+	const FGuid FirstPreviewId = Session->GetSnapshot().SkillPreviews[0].StableId;
+	TestTrue(TEXT("Preview has a stable materialization identity"), FirstPreviewId.IsValid());
+	TestTrue(TEXT("Select AP mine for identity check"), Session->BeginSkillSelection(EFieldSkillType::AntiPersonnelMine).Succeeded());
+	TestTrue(TEXT("Second preview accepted"), Session->CommitSkillSelection(FVector(200.0f, 100.0f, 0.0f)).Succeeded());
+	TestEqual(TEXT("Two previews recorded"), Session->GetSnapshot().SkillPreviews.Num(), 2);
+	TestNotEqual(TEXT("Preview identities are distinct"), Session->GetSnapshot().SkillPreviews[1].StableId, FirstPreviewId);
 	TestFalse(TEXT("No damage is generated"), Session->GetSnapshot().Battalions[0].Condition == EFieldUnitCondition::Critical);
 	return true;
 }

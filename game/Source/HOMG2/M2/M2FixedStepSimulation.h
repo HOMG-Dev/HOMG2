@@ -9,6 +9,7 @@ class UUnitModel;
 class UM2NavigationController;
 class UM2TacticalDecisionSubsystem;
 class UM2CombatSimulationSubsystem;
+class UM2MineSimulationSubsystem;
 class UM2TeamCoordinationSubsystem;
 class UM2UnitStateResolverSubsystem;
 struct FM2LocalUnitObservation;
@@ -184,6 +185,7 @@ public:
     void SetTacticalDecisionSubsystem(UM2TacticalDecisionSubsystem* InSubsystem);
     void SetCoordinationSubsystem(UM2TeamCoordinationSubsystem* InSubsystem);
     void SetCombatSimulationSubsystem(UM2CombatSimulationSubsystem* InSubsystem);
+    void SetMineSimulationSubsystem(UM2MineSimulationSubsystem* InSubsystem);
     void SetUnitStateResolverSubsystem(UM2UnitStateResolverSubsystem* InSubsystem);
 #if WITH_DEV_AUTOMATION_TESTS
     void SetTestAutomaticTickEnabled(bool bEnabled) { bTestAutomaticTickEnabled = bEnabled; }
@@ -194,11 +196,13 @@ public:
     void ClearTacticalDecisionSubsystem();
     void ClearCoordinationSubsystem();
     void ClearCombatSimulationSubsystem();
+    void ClearMineSimulationSubsystem();
     void ClearUnitStateResolverSubsystem();
     UM2NavigationController* GetNavigationController() const { return NavigationController; }
     UM2LocalPerceptionSubsystem* GetLocalObservationSubsystem() const { return LocalObservationSubsystem; }
     UM2TacticalDecisionSubsystem* GetTacticalDecisionSubsystem() const { return TacticalDecisionSubsystem; }
     UM2CombatSimulationSubsystem* GetCombatSimulationSubsystem() const { return CombatSimulationSubsystem; }
+    UM2MineSimulationSubsystem* GetMineSimulationSubsystem() const { return MineSimulationSubsystem; }
     UM2TeamCoordinationSubsystem* GetCoordinationSubsystem() const { return CoordinationSubsystem; }
     UM2UnitStateResolverSubsystem* GetUnitStateResolverSubsystem() const { return UnitStateResolverSubsystem; }
 
@@ -232,6 +236,8 @@ private:
     TObjectPtr<UM2TacticalDecisionSubsystem> TacticalDecisionSubsystem;
     UPROPERTY(Transient)
     TObjectPtr<UM2CombatSimulationSubsystem> CombatSimulationSubsystem;
+    UPROPERTY(Transient)
+    TObjectPtr<UM2MineSimulationSubsystem> MineSimulationSubsystem;
     UPROPERTY(Transient)
     TObjectPtr<UM2TeamCoordinationSubsystem> CoordinationSubsystem;
     UPROPERTY(Transient)
