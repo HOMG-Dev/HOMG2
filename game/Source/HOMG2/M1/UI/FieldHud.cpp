@@ -818,7 +818,9 @@ void AFieldHud::DrawHUD()
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Accent : FLinearColor(0.55f, 0.62f, 0.68f, 0.75f);
-	if (Snapshot.Phase == EFieldMatchPhase::Deployment)
+	const bool bShowFrontlineSample = Snapshot.Phase == EFieldMatchPhase::Deployment &&
+		!(GameMode && GameMode->IsSingleRoundMode());
+	if (bShowFrontlineSample)
 	{
 		for (int32 Index = 1; Index < Snapshot.Frontline.Num(); ++Index)
 		{
