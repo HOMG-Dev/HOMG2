@@ -10,6 +10,7 @@
 #include "Framework/Simulation/UnitModel.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2BehaviorEvidence.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2SceneActors.h"
@@ -586,6 +587,7 @@ public:
             bool bPathQueriesRestored = false;
             int32 ClosureStep = INDEX_NONE;
             int32 LongestOverlap = 0;
+            int32 SeparationViolationSteps = 0;
             TMap<int32, int32> OverlapStreaks;
             TSet<FGuid> ReachedMembers;
             bool bSweepFailure = false;
@@ -622,10 +624,17 @@ public:
 
                         }
 
+                        bool bSeparationViolationThisStep = false;
                         for (int32 Left = 0; Left < Current.Num(); ++Left)
                         {
                             for (int32 Right = Left + 1; Right < Current.Num(); ++Right)
                             {
+                                if (Teams.FindChecked(MemberIds[Left]) == Teams.FindChecked(MemberIds[Right]) &&
+                                    FVector::Dist2D(Current[Left], Current[Right]) + KINDA_SMALL_NUMBER <
+                                        2.f * TestAgentRadius + Navigation->GetConfiguration().SeparationPadding)
+                                {
+                                    bSeparationViolationThisStep = true;
+                                }
                                 const int32 PairKey = Left * 64 + Right;
                                 if (FVector::Dist2D(Current[Left], Current[Right]) < 2.f * TestAgentRadius)
                                 {
@@ -639,6 +648,7 @@ public:
                                 }
                             }
                         }
+                        SeparationViolationSteps += bSeparationViolationThisStep ? 1 : 0;
 
                         for (int32 Index = 0; Index < Current.Num(); ++Index)
                         {
@@ -739,7 +749,10 @@ public:
                 }
                 Test.TestTrue(TEXT("No pair remains below the 70uu cylinder diameter for more than two steps"),
                     LongestOverlap <= 2);
-                Test.AddInfo(FString::Printf(TEXT("M2 navigation 60FPS longest overlap streak=%d"), LongestOverlap));
+                Test.TestEqual(TEXT("Same-team separation padding is respected at every fixed step"),
+                    SeparationViolationSteps, 0);
+                Test.AddInfo(FString::Printf(TEXT("M2 navigation 60FPS longest overlap streak=%d padding-violation-steps=%d"),
+                    LongestOverlap, SeparationViolationSteps));
             }
 
             if (bCloseSouthRoute)
@@ -809,6 +822,15 @@ public:
         {
             return true;
         }
+
+        FString ClosureEvidence = FString::Printf(
+            TEXT("scenario=fortified_bypass\nseed=1337\nsteps=%d\nstall_replans=%d\nblocked=%d\npath_rejected=%d\npath_replaced=%d\narrivals=%d\nnorth_gate_vanguard=%d\n"),
+            Closure.Steps, Closure.StallReplanCount, Closure.BlockedDecisionCount,
+            Closure.PathRejectionCount, Closure.PathReplacementCount,
+            Navigation->GetRunSummary().ArrivalCount, Closure.NorthAfterClosureMembers.Num()) +
+            Closure.SimulationTranscript + TEXT("\n--NAVIGATION EVENTS--\n") + Closure.NavigationTranscript;
+        Test.TestTrue(TEXT("Fortified bypass scenario writes its fixed-seed transcript"),
+            M2BehaviorEvidence::SaveRun(TEXT("E1_fortified_bypass_seed_00000539"), ClosureEvidence));
 
         Test.TestEqual(TEXT("30/60/120 FPS runs execute the same fixed-step count"), At30.Steps, ReplayStepCount);
         Test.TestEqual(TEXT("60 FPS replay step count"), At60.Steps, ReplayStepCount);

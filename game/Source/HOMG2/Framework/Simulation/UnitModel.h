@@ -26,6 +26,16 @@ struct HOMG2_API FUnitEquipmentProfile
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit|Equipment", meta = (ClampMin = "0.0"))
     float Radius = 0.f;
+
+    // Calibrated base probability for a stationary, fully organized shooter at point blank.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit|Equipment|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float HitProbability = 0.10f;
+
+    // Maximum horizontal impact offset for indirect/area weapons, in Unreal units.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Unit|Equipment|Ballistics",
+        meta = (ClampMin = "0.0"))
+    float DispersionRadius = 0.f;
 };
 
 USTRUCT(BlueprintType)

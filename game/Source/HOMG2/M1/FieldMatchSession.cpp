@@ -1,8 +1,10 @@
-#include "M1/FieldMatchSession.h"
+﻿#include "M1/FieldMatchSession.h"
 #include "Engine/World.h"
 
 namespace
 {
+uint32 DeterministicReplayFixtureGeneration = 0;
+
 int32 ConditionSeverity(const EFieldUnitCondition Condition)
 {
 	switch (Condition)
@@ -12,6 +14,30 @@ int32 ConditionSeverity(const EFieldUnitCondition Condition)
 	case EFieldUnitCondition::Wounded: return 1;
 	default: return 0;
 	}
+}
+
+
+void AssignStableReplayIds(FFieldMatchSnapshot& Snapshot)
+{
+    const uint32 GenerationSalt = ++DeterministicReplayFixtureGeneration;
+    uint32 NextStableId = 0xB2001000u + GenerationSalt * 0x100u;
+    for (FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
+    {
+        Battalion.Id = FGuid(NextStableId++, 0xB2002000u, 0xB2002001u, 0xB2002002u);
+        for (FFieldMemberSnapshot& Member : Battalion.Members)
+        {
+            Member.Id = FGuid(NextStableId++, 0xB2003000u, 0xB2003001u, 0xB2003002u);
+        }
+        for (FFieldMemberSnapshot& Member : Battalion.EnRouteMembers)
+        {
+            Member.Id = FGuid(NextStableId++, 0xB2004000u, 0xB2004001u, 0xB2004002u);
+        }
+    }
+    for (FFieldMemberSnapshot& Member : Snapshot.AvailableMembers)
+    {
+        Member.Id = FGuid(NextStableId++, 0xB2005000u, 0xB2005001u, 0xB2005002u);
+    }
+
 }
 
 void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 RefreshIndex)
@@ -68,25 +94,8 @@ void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalio
 	bSingleRoundMode = false;
 	InitializeFixture(bIncludeOpposingBattalion);
 
-	// B2 PIE needs a reproducible stable-GUID order for navigation right-of-way.
-	uint32 NextStableId = 0xB2001000u;
-	State.SessionId = FGuid(0xB2000001u, 0xB2000002u, 0xB2000003u, 0xB2000004u);
-	for (FFieldBattalionSnapshot& Battalion : State.Battalions)
-	{
-		Battalion.Id = FGuid(NextStableId++, 0xB2002000u, 0xB2002001u, 0xB2002002u);
-		for (FFieldMemberSnapshot& Member : Battalion.Members)
-		{
-			Member.Id = FGuid(NextStableId++, 0xB2003000u, 0xB2003001u, 0xB2003002u);
-		}
-		for (FFieldMemberSnapshot& Member : Battalion.EnRouteMembers)
-		{
-			Member.Id = FGuid(NextStableId++, 0xB2004000u, 0xB2004001u, 0xB2004002u);
-		}
-	}
-	for (FFieldMemberSnapshot& Member : State.AvailableMembers)
-	{
-		Member.Id = FGuid(NextStableId++, 0xB2005000u, 0xB2005001u, 0xB2005002u);
-	}
+	// B2 PIE and M2 seed replays need deterministic identity ordering.
+	AssignStableReplayIds(State);
 	Changed.Broadcast();
 }
 #endif
@@ -153,6 +162,10 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 		FVector(-4200.0f, -850.0f, 35.0f), FVector(-1800.0f, -250.0f, 35.0f),
 		FVector(400.0f, -500.0f, 35.0f), FVector(2900.0f, 250.0f, 35.0f)
 	};
+	if (bIncludeOpposingBattalion)
+	{
+		AssignStableReplayIds(State);
+	}
 }
 
 bool UFieldMatchSession::SetTestWound()
@@ -693,6 +706,7 @@ bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
 	}
 	else if (bSingleRoundMode && Phase == EFieldMatchPhase::Deployment && PreviousPhase != EFieldMatchPhase::Deployment)
 	{
+        State.RoundResult = FFieldRoundResultSnapshot{};
 		State.VisibleIntel.Reset();
 		State.HistoricalIntel.Reset();
 	}
@@ -704,7 +718,8 @@ bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
 #endif
 
 bool UFieldMatchSession::ConfigureAndStartClock(UWorld* World, float DeploymentSeconds,
-	float SpectatingSeconds, float SettlementSeconds, const bool bSingleRound)
+	float SpectatingSeconds, float SettlementSeconds, const bool bSingleRound,
+    const bool bInSimulationTimedSpectating)
 {
 	if (!IsValid(World) || !State.SessionId.IsValid() || ClockWorld.IsValid() ||
 		!FMath::IsFinite(DeploymentSeconds) || !FMath::IsFinite(SpectatingSeconds) || !FMath::IsFinite(SettlementSeconds) ||
@@ -714,16 +729,69 @@ bool UFieldMatchSession::ConfigureAndStartClock(UWorld* World, float DeploymentS
 		return false;
 	}
 	ClockWorld = World;
+    State.RoundResult = FFieldRoundResultSnapshot{};
 	DeploymentDuration = DeploymentSeconds;
 	SpectatingDuration = SpectatingSeconds;
 	SettlementDuration = SettlementSeconds;
 	bSingleRoundMode = bSingleRound;
+    bSimulationTimedSpectating = bSingleRound && bInSimulationTimedSpectating;
 	bMatchComplete = false;
 	PhaseDeadline = World->GetTimeSeconds() + DurationForPhase();
 	State.SecondsRemaining = FMath::CeilToInt(DurationForPhase());
 	World->GetTimerManager().SetTimer(ClockTimer, this, &UFieldMatchSession::UpdateClock, 0.1f, true);
 	Changed.Broadcast();
 	return true;
+}
+
+void UFieldMatchSession::UpdateSimulationTimedSpectatingClock(const int32 RemainingFixedSteps,
+    const float FixedStepSeconds)
+{
+    if (!bSingleRoundMode || !bSimulationTimedSpectating || State.Phase != EFieldMatchPhase::Spectating ||
+        !FMath::IsFinite(FixedStepSeconds) || FixedStepSeconds <= 0.f)
+    {
+        return;
+    }
+    const int32 NewSecondsRemaining = FMath::CeilToInt(FMath::Max(0, RemainingFixedSteps) * FixedStepSeconds);
+    if (State.SecondsRemaining != NewSecondsRemaining)
+    {
+        State.SecondsRemaining = NewSecondsRemaining;
+        Changed.Broadcast();
+    }
+}
+
+bool UFieldMatchSession::SetRoundResult(const EFieldRoundWinner Winner,
+    const EFieldRoundEndReason Reason, const FFieldRoundResultSnapshot& Summary)
+{
+    if (!bSingleRoundMode || Winner == EFieldRoundWinner::None || Reason == EFieldRoundEndReason::None)
+    {
+        return false;
+    }
+    const bool bFinalizeTimeoutSummary = State.RoundResult.bIsSet &&
+        State.RoundResult.EndReason == EFieldRoundEndReason::TimeLimit &&
+        !State.RoundResult.bSummaryFinalized && Reason == EFieldRoundEndReason::TimeLimit;
+    if (State.RoundResult.bIsSet && !bFinalizeTimeoutSummary)
+    {
+        return false;
+    }
+    const EFieldRoundWinner EffectiveWinner = bFinalizeTimeoutSummary ? State.RoundResult.Winner : Winner;
+    const EFieldRoundEndReason EffectiveReason = bFinalizeTimeoutSummary ? State.RoundResult.EndReason : Reason;
+    State.RoundResult = Summary;
+    State.RoundResult.bIsSet = true;
+    State.RoundResult.bSummaryFinalized = true;
+    State.RoundResult.Winner = EffectiveWinner;
+    State.RoundResult.EndReason = EffectiveReason;
+    if (State.Phase == EFieldMatchPhase::Spectating)
+    {
+        State.HistoricalIntel = State.VisibleIntel;
+        State.Phase = EFieldMatchPhase::Settlement;
+        if (UWorld* World = ClockWorld.Get())
+        {
+            PhaseDeadline = World->GetTimeSeconds() + SettlementDuration;
+            State.SecondsRemaining = FMath::CeilToInt(SettlementDuration);
+        }
+    }
+    Changed.Broadcast();
+    return true;
 }
 
 bool UFieldMatchSession::IsClockRunning() const
@@ -770,6 +838,12 @@ void UFieldMatchSession::UpdateClock()
 		return;
 	}
 	const double Remaining = PhaseDeadline - World->GetTimeSeconds();
+    if (bSingleRoundMode && bSimulationTimedSpectating && State.Phase == EFieldMatchPhase::Spectating)
+    {
+        // The M2 fixed-step simulation owns this phase's time limit. Wall-clock
+        // expiry must not make the final combat step depend on render/timer scheduling.
+        return;
+    }
 	if (Remaining <= 0.0f)
 	{
 		if (bSingleRoundMode && State.Phase == EFieldMatchPhase::Settlement)
@@ -779,6 +853,7 @@ void UFieldMatchSession::UpdateClock()
 				return;
 			}
 			bMatchComplete = true;
+            if (State.RoundResult.bIsSet) State.RoundResult.bSummaryFinalized = true;
 			World->GetTimerManager().ClearTimer(ClockTimer);
 			ClockWorld.Reset();
 			Changed.Broadcast();
@@ -813,6 +888,13 @@ void UFieldMatchSession::AdvancePhase()
 	case EFieldMatchPhase::Spectating:
 		State.HistoricalIntel = State.VisibleIntel;
 		State.Phase = EFieldMatchPhase::Settlement;
+        if (bSingleRoundMode && !State.RoundResult.bIsSet)
+        {
+            State.RoundResult.bIsSet = true;
+            State.RoundResult.bSummaryFinalized = false;
+            State.RoundResult.Winner = EFieldRoundWinner::Draw;
+            State.RoundResult.EndReason = EFieldRoundEndReason::TimeLimit;
+        }
 		break;
 	case EFieldMatchPhase::Settlement:
 		State.Phase = EFieldMatchPhase::Deployment;

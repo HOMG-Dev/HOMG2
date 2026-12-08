@@ -63,7 +63,8 @@ bool SameOrder(const FM2TacticalActionDecision& Decision, const FM2BattalionOrde
 {
     return FVector::DistSquared(Decision.OrderTarget, Order.TargetLocation) <= FMath::Square(0.01f) &&
         Decision.OrderType == Order.Type &&
-        Decision.Tactic == Order.Tactic;
+        Decision.Tactic == Order.Tactic &&
+        Decision.bUseFormationLanes == Order.bUseFormationLanes;
 }
 
 const FM2TacticalActionEvaluation* FindMatchingEvaluation(
@@ -163,6 +164,8 @@ bool UM2TacticalDecisionSubsystem::Configure(const FM2TacticalConfiguration& InC
     if (!FMath::IsFinite(InConfiguration.SwitchMargin) || InConfiguration.SwitchMargin < 0.f ||
         InConfiguration.SwitchMargin > 0.5f || !FMath::IsFinite(InConfiguration.OrderArrivalTolerance) ||
         InConfiguration.OrderArrivalTolerance < 0.f || InConfiguration.OrderArrivalTolerance > 1000.f ||
+        !FMath::IsFinite(InConfiguration.OrderFormationSpacingUU) ||
+        InConfiguration.OrderFormationSpacingUU < 100.f || InConfiguration.OrderFormationSpacingUU > 2000.f ||
         InConfiguration.DecisionRingCapacity < 1)
     {
         return false;
@@ -307,6 +310,14 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
 
         FEvaluationBuildResult Build;
         BuildEvaluations(Input, *Order, Build);
+        if (Input.Observation->VisibleEnemies.IsEmpty() && State.LastPeekStep != INDEX_NONE &&
+            StepIndex - State.LastPeekStep < 20)
+        {
+            Build.Evaluations.RemoveAll([](const FM2TacticalActionEvaluation& Evaluation)
+            {
+                return Evaluation.Action == EM2LocalCandidateKind::PeekFromCover;
+            });
+        }
         if (!Build.bHasBest)
         {
             State.Current.bValid = false;
@@ -324,6 +335,7 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
             ? FindMatchingEvaluation(Build.Evaluations, RetainedKey) : nullptr;
 
         const bool bHadPrevious = State.Current.bValid;
+        const int32 PreviousSelectedStep = State.Current.SelectedStep;
         const EM2LocalCandidateKind PreviousAction = State.Current.Action;
         const float PreviousScore = State.Current.Score;
         bool bCurrentValid = RevalidatedCurrent != nullptr && !State.bRequiresReselection &&
@@ -332,7 +344,21 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         bool bChanged = !bHadPrevious;
 
         FM2TacticalActionEvaluation Selected = RevalidatedCurrent ? *RevalidatedCurrent : Build.Best;
-        if (!bCurrentValid)
+        const bool bPeekStepComplete = bCurrentValid && PreviousAction == EM2LocalCandidateKind::PeekFromCover &&
+            StepIndex > PreviousSelectedStep;
+        const FM2TacticalActionEvaluation* ReturnToCover = bPeekStepComplete
+            ? Build.Evaluations.FindByPredicate([&RetainedKey](const FM2TacticalActionEvaluation& Candidate)
+                {
+                    return Candidate.Action == EM2LocalCandidateKind::SeekCover &&
+                        Candidate.CoverId == RetainedKey.CoverId;
+                })
+            : nullptr;
+        if (ReturnToCover)
+        {
+            Selected = *ReturnToCover;
+            bChanged = !SameAction(RetainedKey, Selected);
+        }
+        else if (!bCurrentValid)
         {
             Selected = Build.Best;
             bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
@@ -358,7 +384,12 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         State.Current.OrderTarget = Order->TargetLocation;
         State.Current.OrderType = Order->Type;
         State.Current.Tactic = Order->Tactic;
+        State.Current.bUseFormationLanes = Order->bUseFormationLanes;
         State.Current.Action = Selected.Action;
+        if (Selected.Action == EM2LocalCandidateKind::PeekFromCover)
+        {
+            State.LastPeekStep = StepIndex;
+        }
         State.Current.GoalLocation = Selected.GoalLocation;
         State.Current.RelatedMemberId = Selected.RelatedMemberId;
         State.Current.CoverId = Selected.CoverId;
@@ -433,10 +464,21 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
             bShouldAdd = false;
             break;
         case EM2LocalCandidateKind::ApproachVisibleThreat:
-            bShouldAdd = !bApproachAdded;
+        {
+            const FM2LocalObservedMember* Threat = Observation->VisibleEnemies.FindByPredicate(
+                [&Candidate](const FM2LocalObservedMember& Enemy)
+                {
+                    return Enemy.MemberId == Candidate.RelatedMemberId;
+                });
+            const float StandoffRange = FMath::Max(0.f, Input.Current.Equipment.Range * 0.85f);
+            const bool bAtContactRange = Order.bUseFormationLanes && Threat &&
+                Threat->Distance <= StandoffRange;
+            bShouldAdd = !bApproachAdded && !bAtContactRange;
             bApproachAdded = bApproachAdded || bShouldAdd;
             break;
+        }
         case EM2LocalCandidateKind::SeekCover:
+        case EM2LocalCandidateKind::PeekFromCover:
             break;
         case EM2LocalCandidateKind::Disengage:
             bShouldAdd = !bDisengageAdded;
@@ -501,7 +543,43 @@ void UM2TacticalDecisionSubsystem::AddOrderAdvanceIfNeeded(const FM2ParticipantD
         return;
     }
 
-    OutEvaluations.Add(EvaluateAction(Input, Order, EM2LocalCandidateKind::Advance, Order.TargetLocation,
+    FVector AdvanceGoal = Order.TargetLocation;
+    if (Order.bUseFormationLanes && Input.Observation &&
+        Input.Current.Equipment.Range > 0.f)
+    {
+        const float StandoffRange = Input.Current.Equipment.Range * 0.85f;
+        const bool bInContact = Input.Observation->VisibleEnemies.ContainsByPredicate(
+            [StandoffRange](const FM2LocalObservedMember& Enemy)
+            {
+                return Enemy.Distance <= StandoffRange;
+            });
+        if (bInContact) return;
+    }
+    if (!Order.bUseFormationLanes)
+    {
+        OutEvaluations.Add(EvaluateAction(Input, Order, EM2LocalCandidateKind::Advance, AdvanceGoal,
+            nullptr, FGuid(), FGuid(), false));
+        return;
+    }
+    TArray<FGuid> BattalionMembers;
+    for (const FUnitSimulationSnapshot& Sample : Input.SampledParticipants)
+    {
+        if (Sample.BattalionId == Input.Current.BattalionId && Sample.CurrentHealth > 0.f)
+        {
+            BattalionMembers.Add(Sample.MemberId);
+        }
+    }
+    BattalionMembers.Sort();
+    const int32 MemberSlot = BattalionMembers.IndexOfByKey(Input.Current.MemberId);
+    if (BattalionMembers.Num() > 1 && MemberSlot != INDEX_NONE)
+    {
+        const FVector Direction = (Order.TargetLocation - Input.Current.Location).GetSafeNormal2D();
+        const FVector Lateral(-Direction.Y, Direction.X, 0.f);
+        const float CenteredSlot = static_cast<float>(MemberSlot) -
+            (static_cast<float>(BattalionMembers.Num()) - 1.f) * 0.5f;
+        AdvanceGoal += Lateral * CenteredSlot * Configuration.OrderFormationSpacingUU;
+    }
+    OutEvaluations.Add(EvaluateAction(Input, Order, EM2LocalCandidateKind::Advance, AdvanceGoal,
         nullptr, FGuid(), FGuid(), false));
 }
 
@@ -674,6 +752,17 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
         LocalSupport = -SupportRatio * 0.12f;
         EquipmentFit = bGoalInsideEquipmentRange ? 0.45f : 0.f;
         break;
+    case EM2LocalCandidateKind::PeekFromCover:
+        ActionBase = 1.10f;
+        PushPreferenceRaw = 0.f;
+        CoverPreferenceRaw = 1.f;
+        OrderFit = Order.Type == EM2BattalionOrderType::Attack ? 0.08f : 0.04f;
+        OrderProgress = 0.f;
+        ThreatPressure = NearestThreat ? 0.35f + ThreatProximity * 0.25f : 0.25f;
+        HealthSafety = 0.f;
+        LocalSupport = SupportRatio * 0.08f;
+        EquipmentFit = 0.85f;
+        break;
     case EM2LocalCandidateKind::Disengage:
         ActionBase = 0.18f;
         PushPreferenceRaw = -1.f;
@@ -697,7 +786,8 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
         Action, Goal, CoverId);
     const bool bAggressive = Order.Tactic == EM2TacticalPreference::Aggressive;
     const float PushPreferenceWeight = bAggressive ? 0.24f : -0.08f;
-    const float CoverPreferenceWeight = bAggressive ? 0.f : 0.14f;
+    const float CoverPreferenceWeight = bAggressive ? 0.f :
+        (Order.bUseFormationLanes ? 0.30f : 0.14f);
     const float TacticThreatWeight = bAggressive ? 0.82f : 1.18f;
     const float TacticSafetyWeight = bAggressive ? 0.78f : 1.28f;
     const float OrderProgressWeight = bAggressive ? 0.92f : 0.58f;
@@ -903,6 +993,7 @@ uint32 UM2TacticalDecisionSubsystem::ComputeOrdersChecksum(const TConstArrayView
         Hash = UtilityMix32(Hash, QuantizeUtilityCoordinate(Order.TargetLocation.Z));
         Hash = UtilityMix32(Hash, static_cast<uint32>(Order.Type));
         Hash = UtilityMix32(Hash, static_cast<uint32>(Order.Tactic));
+        Hash = UtilityMix32(Hash, Order.bUseFormationLanes ? 1u : 0u);
     }
     return Hash;
 }
@@ -917,6 +1008,8 @@ FString UM2TacticalDecisionSubsystem::ActionKindText(const EM2LocalCandidateKind
         return TEXT("ApproachVisibleThreat");
     case EM2LocalCandidateKind::SeekCover:
         return TEXT("SeekCover");
+    case EM2LocalCandidateKind::PeekFromCover:
+        return TEXT("PeekFromCover");
     case EM2LocalCandidateKind::Disengage:
         return TEXT("Disengage");
     case EM2LocalCandidateKind::Hold:

@@ -14,6 +14,7 @@ UENUM(BlueprintType)
 enum class EM2CombatOutcome : uint8
 {
     Hit,
+    Missed,
     Blocked,
     NoDamage
 };
@@ -45,6 +46,35 @@ struct HOMG2_API FM2CombatSimulationConfiguration
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat", meta = (ClampMin = "1"))
     int32 AreaEffectCooldownSteps = 40;
+
+    // Distance, movement, and low organization reduce the authored weapon probability.
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MinimumHitProbability = 0.0025f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float HitProbabilityAtMaximumRange = 0.20f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MovingShooterHitMultiplier = 0.25f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MovingTargetHitMultiplier = 0.65f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MinimumOrganizationHitMultiplier = 0.20f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "0.0", ClampMax = "5.0"))
+    float DirectFireDispersionRangeMultiplier = 0.15f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat|Ballistics",
+        meta = (ClampMin = "1.0"))
+    float MovementDetectionDistance = 3.f;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Combat", meta = (ClampMin = "1"))
     int32 ProjectileRingCapacity = 4096;
@@ -89,6 +119,9 @@ struct HOMG2_API FM2CombatProjectileEvent
     FVector ShooterLocation = FVector::ZeroVector;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    FVector AimLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     FVector ImpactLocation = FVector::ZeroVector;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
@@ -99,6 +132,27 @@ struct HOMG2_API FM2CombatProjectileEvent
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     float Radius = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float HitProbability = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float HitRoll = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float DispersionRadius = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float ShotDistanceUU = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float ShooterOrganizationRatio = 0.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    bool bShooterMoving = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    bool bTargetMoving = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     EM2CombatOutcome Outcome = EM2CombatOutcome::NoDamage;
@@ -228,6 +282,11 @@ public:
     }
 #endif
 
+    static float ComputeHitProbability(float BaseProbability, float Distance, float Range,
+        float OrganizationRatio, bool bShooterMoving, bool bTargetMoving,
+        const FM2CombatSimulationConfiguration& InConfiguration);
+    static float ComputeDeterministicHitRoll(uint32 StepSeed, int32 StepIndex,
+        const FGuid& ShooterId, const FGuid& TargetId);
     static uint32 ComputeStepSeed(uint32 BaseSeed, int32 StepIndex);
     static FGuid ComputeProjectileId(uint32 StepSeed, int32 StepIndex, const FGuid& ShooterId,
         EUnitEquipmentKind WeaponKind);
@@ -241,6 +300,7 @@ private:
         const FGuid& MemberId) const;
     void BuildOrderedSamples(TConstArrayView<FUnitSimulationSnapshot> Samples,
         TArray<const FUnitSimulationSnapshot*>& OutSamples) const;
+    bool IsMovingThisStep(const FGuid& MemberId) const;
     bool ResolveProjectile(const FM2CombatProjectileEvent& Projectile,
         TConstArrayView<FUnitSimulationSnapshot> Samples);
     void AddDiagnostic(int32 StepIndex, int64 StepSeed, const FGuid& ShooterId,
@@ -264,6 +324,8 @@ private:
     TArray<FM2CombatDamageEvent> DamageEvents;
     TArray<FM2CombatDiagnostic> Diagnostics;
     TMap<FGuid, int32> LastFireStepByShooter;
+    TMap<FGuid, FVector> PreviousFireLocations;
+    TSet<FGuid> MovingThisStep;
     TSet<FGuid> ResolvedProjectileIds;
     TSet<FGuid> DamageEventIds;
     uint32 ProjectileChecksum = 2166136261u;

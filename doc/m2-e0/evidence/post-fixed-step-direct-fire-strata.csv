@@ -1,0 +1,12 @@
+stratum,shots,hits,misses,hit_rate
+distance_0_500_uu,105,2,103,0.019048
+distance_500_1000_uu,93,0,93,0.000000
+distance_1000_1400_uu,375,0,375,0.000000
+distance_1400_2000_uu,0,0,0,
+shooter_moving_0,539,2,537,0.003711
+shooter_moving_1,34,0,34,0.000000
+target_moving_0,421,2,419,0.004751
+target_moving_1,152,0,152,0.000000
+organization_0.0_0.5,11,0,11,0.000000
+organization_0.5_0.8,101,0,101,0.000000
+organization_0.8_1.0,461,2,459,0.004338

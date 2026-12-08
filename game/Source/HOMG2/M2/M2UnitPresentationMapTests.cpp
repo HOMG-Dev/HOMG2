@@ -1,4 +1,4 @@
-#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+﻿#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "CoreMinimal.h"
 #include "Camera/CameraActor.h"
@@ -61,6 +61,8 @@ FUnitEquipmentProfile MakeD3Equipment(const EUnitEquipmentKind Kind, const float
     Equipment.Damage = Damage;
     Equipment.Range = Range;
     Equipment.Radius = Radius;
+    // Presentation cue fixture; production profiles use calibrated probabilities.
+    Equipment.HitProbability = 1.f;
     return Equipment;
 }
 
@@ -308,6 +310,7 @@ private:
         // UE 5.8 editor PIE does not consistently propagate AdditionalServerGameOptions
         // to an in-process standalone session. This helper enters the exact production
         // M2 initialization path; it does not install a simulation or presentation substitute.
+        GameMode->SetM2RoundResolutionEnabledForTest(false);
         if (GameMode->GetM2MemberIds().IsEmpty() && !GameMode->InitializeM2ForcesForTest())
         {
             Test.AddError(TEXT("D3 could not enter the production M2 single-round fixture"));

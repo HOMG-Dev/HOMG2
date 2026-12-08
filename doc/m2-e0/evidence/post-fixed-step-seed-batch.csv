@@ -1,0 +1,9 @@
+seed,fixed_steps,projectiles_all_weapons,direct_hits,direct_misses,direct_attempts,vanguard_incapacitated,opposition_incapacitated,members_ever_selected_cover,members_ever_peeked,minimum_same_team_spacing_uu,separation_violation_steps,peak_visible_enemy_contacts,minimum_observed_enemy_distance_uu,evidence_run,smoke_log
+1337,1900,237,0,146,146,0,0,12,6,220.0,0,22,311.0,Run_1796723606_Step_1900,packaged-e2-fixedclock-seed-1337-1.log
+1338,1900,66,0,0,0,1,0,12,4,220.5,0,11,349.0,Run_1796723397_Step_1900,packaged-e2-fixedstep-natural-seed-1338.log
+1339,1900,73,0,73,73,0,0,12,2,220.9,0,6,382.7,Run_1796723127_Step_1900,packaged-e2-fixedstep-natural-seed-1339.log
+1340,1900,109,0,70,70,0,0,12,2,221.7,0,9,632.0,Run_1796724290_Step_1900,packaged-e2-fixedstep-natural-seed-1340.log
+1342,1900,80,0,75,75,0,0,12,1,220.9,0,8,300.5,Run_1796723237_Step_1900,packaged-e2-fixedstep-natural-seed-1342.log
+1343,1900,123,0,77,77,1,0,12,3,220.5,0,12,387.8,Run_1796724394_Step_1900,packaged-e2-fixedstep-natural-seed-1343.log
+1349,1900,197,0,92,92,3,0,12,6,220.0,0,21,286.2,Run_1796724498_Step_1900,packaged-e2-fixedstep-natural-seed-1349.log
+1351,1900,94,2,38,40,0,0,12,4,220.1,0,12,314.4,Run_1796724606_Step_1900,packaged-e2-fixedstep-natural-seed-1351.log

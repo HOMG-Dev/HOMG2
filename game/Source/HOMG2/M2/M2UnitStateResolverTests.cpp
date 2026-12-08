@@ -31,6 +31,7 @@ FUnitSpawnDefinition MakeD2Definition(const FGuid& MemberId, const FGuid& Battal
     Definition.Equipment.Kind = EUnitEquipmentKind::DirectFire;
     Definition.Equipment.Damage = Damage;
     Definition.Equipment.Range = Range;
+    Definition.Equipment.HitProbability = 1.f;
     return Definition;
 }
 
@@ -239,6 +240,10 @@ bool FM2UnitStateFixedStepTest::RunTest(const FString&)
         Simulation->StartSimulation({VanguardId, OppositionId}, Seed));
     Simulation->AdvanceRenderTime(FixedConfiguration.FixedStepSeconds);
     const FM2FixedStepDiagnostic& LiveStep = Simulation->GetDiagnostics().Last();
+    if (Combat->GetDamageEvents().Num() != 2)
+    {
+        AddInfo(FString::Printf(TEXT("D1/D2 live-step combat evidence: %s"), *Combat->GetCombatTranscript()));
+    }
     TestEqual(TEXT("Non-lethal D1 emits two projectiles"), Combat->GetProjectileEvents().Num(), 2);
     TestEqual(TEXT("Non-lethal D1 emits two damage events"), Combat->GetDamageEvents().Num(), 2);
     TestEqual(TEXT("D2 applies both non-lethal events exactly once"),
@@ -288,8 +293,13 @@ bool FM2UnitStateFixedStepTest::RunTest(const FString&)
     LethalEquipment.Kind = EUnitEquipmentKind::DirectFire;
     LethalEquipment.Damage = 120.f;
     LethalEquipment.Range = 1000.f;
+    LethalEquipment.HitProbability = 1.f;
     TestTrue(TEXT("Equip lethal vanguard"), UnitModel->SetUnitEquipment(VanguardId, LethalEquipment));
     TestTrue(TEXT("Equip lethal opposition"), UnitModel->SetUnitEquipment(OppositionId, LethalEquipment));
+    FUnitSimulationSnapshot LethalProfileCheck;
+    TestTrue(TEXT("Read lethal D1 profile"), UnitModel->ReadSimulationUnit(VanguardId, LethalProfileCheck));
+    TestEqual(TEXT("Lethal profile retains authored 100 percent fixture accuracy"),
+        LethalProfileCheck.Equipment.HitProbability, 1.f);
     TestTrue(TEXT("Restore vanguard lethal position"), UnitModel->SetUnitLocation(VanguardId, VanguardLocation));
     TestTrue(TEXT("Restore opposition lethal position"), UnitModel->SetUnitLocation(OppositionId, OppositionLocation));
     SceneService->RefreshScene();
@@ -298,6 +308,10 @@ bool FM2UnitStateFixedStepTest::RunTest(const FString&)
         Simulation->StartSimulation({VanguardId, OppositionId}, Seed));
     Simulation->AdvanceRenderTime(FixedConfiguration.FixedStepSeconds);
     const FM2FixedStepDiagnostic& LethalStep = Simulation->GetDiagnostics().Last();
+    if (Combat->GetDamageEvents().Num() != 2)
+    {
+        AddInfo(FString::Printf(TEXT("D1/D2 lethal-step combat evidence: %s"), *Combat->GetCombatTranscript()));
+    }
     TestEqual(TEXT("Lethal D1 emits two projectiles"), Combat->GetProjectileEvents().Num(), 2);
     TestEqual(TEXT("Lethal D1 emits two damage events"), Combat->GetDamageEvents().Num(), 2);
     TestEqual(TEXT("Lethal damage applies exactly once per event"),

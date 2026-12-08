@@ -461,6 +461,19 @@ public:
                 }
             }
             Test.TestTrue(TEXT("Cover candidates use stable distance ordering"), bSorted);
+            int32 FiringPeekCount = 0;
+            for (const FM2CoverApproachCandidateSnapshot& Candidate : Candidates)
+            {
+                if (!Candidate.bHasFiringLocation) continue;
+                ++FiringPeekCount;
+                FM2SceneLineOfSightResult PeekLos;
+                Test.TestTrue(TEXT("Firing peek has a clear line to the observed threat"),
+                    SceneService->QueryLineOfSight(Candidate.FiringLocation + FVector(0.f, 0.f, 60.f),
+                        FVector(-1200.f, -1200.f, 160.f), PeekLos) && !PeekLos.bBlocked);
+                Test.TestTrue(TEXT("Firing peek is distinct from the protected approach"),
+                    FVector::Dist2D(Candidate.FiringLocation, Candidate.ApproachLocation) > 100.f);
+            }
+            Test.TestTrue(TEXT("At least one cover offers a navigable firing peek"), FiringPeekCount > 0);
 
             Test.TestTrue(TEXT("Disable cover A"), SceneService->SetCoverAvailable(CoverAId, false));
             SceneService->RefreshScene();

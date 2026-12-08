@@ -16,6 +16,9 @@
 
 class UFieldMatchSession;
 struct FFieldMatchSnapshot;
+struct FFieldRoundResultSnapshot;
+enum class EFieldRoundWinner : uint8;
+enum class EFieldRoundEndReason : uint8;
 class AFieldBattalionMarker;
 class AM2UnitMarker;
 class AM2SceneService;
@@ -30,10 +33,10 @@ struct HOMG2_API FM2DefaultForceConfiguration
     float MaximumHealth = 100.f;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
-    float MemberSpacing = 180.f;
+    float MemberSpacing = 500.f;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
-    float RankSpacing = 180.f;
+    float RankSpacing = 350.f;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces")
     FUnitEquipmentProfile VanguardEquipment;
@@ -73,6 +76,16 @@ public:
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }
     const TArray<FGuid>& GetM2MemberIds() const { return M2MemberIds; }
+    int32 GetM2MaxConcurrentCoverUsers() const { return M2MaxConcurrentCoverUsers; }
+    int32 GetM2MaxConcurrentPeekUsers() const { return M2MaxConcurrentPeekUsers; }
+    int32 GetM2MaxDistinctCoverClaims() const { return M2MaxDistinctCoverClaims; }
+    int32 GetM2MaxDuplicateCoverClaims() const { return M2MaxDuplicateCoverClaims; }
+    float GetM2MinimumObservedAllySpacing() const { return M2MinimumObservedAllySpacing; }
+    int32 GetM2SpacingViolationSteps() const { return M2SpacingViolationSteps; }
+    int32 GetM2MaxVisibleContactsPerStep() const { return M2MaxVisibleContactsPerStep; }
+    float GetM2MinimumEnemyDistance() const { return M2MinimumEnemyDistance; }
+    int32 GetM2UniqueCoverParticipants() const { return M2UniqueCoverParticipants.Num(); }
+    int32 GetM2UniquePeekParticipants() const { return M2UniquePeekParticipants.Num(); }
     bool IsSingleRoundMode() const { return bSingleRoundMode; }
     void SetSelectedBattalionMarker(const FGuid& BattalionId);
 
@@ -84,6 +97,9 @@ public:
 
     void SetM2FullMapDebugEnabled(bool bEnabled);
     bool IsM2FullMapDebugEnabled() const { return bSingleRoundMode && bM2FullMapDebugEnabled; }
+#if WITH_DEV_AUTOMATION_TESTS
+    void SetM2RoundResolutionEnabledForTest(bool bEnabled) { bM2RoundResolutionEnabled = bEnabled; }
+#endif
     bool IsBattalionVisibleToObserver(const FGuid& BattalionId) const;
 #if WITH_DEV_AUTOMATION_TESTS
     bool InitializeM2ForcesForTest();
@@ -97,6 +113,8 @@ private:
     void ClearM2Forces();
     void HandleMatchChanged();
     void HandleM2UnitChanged(FGuid MemberId);
+    void HandleM2FixedStepCompleted();
+    FFieldRoundResultSnapshot BuildM2RoundSummary() const;
     void SyncM2MemberConditions();
     void SyncM2BattalionOrders(const FFieldMatchSnapshot& Snapshot);
 
@@ -130,6 +148,9 @@ private:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Suppression", meta = (AllowPrivateAccess = "true"))
     FM2SuppressionConfiguration M2SuppressionConfiguration;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Round", meta = (ClampMin = "1.0", AllowPrivateAccess = "true"))
+    float M2HeadquartersCaptureRadiusUU = 250.f;
+
     UPROPERTY(Transient)
     TArray<TObjectPtr<AM2UnitMarker>> M2UnitMarkers;
 
@@ -141,6 +162,7 @@ private:
     TArray<FGuid> MaterializedM2MineIds;
     FDelegateHandle MatchChangedHandle;
     FDelegateHandle M2UnitChangedHandle;
+    FDelegateHandle M2FixedStepCompletedHandle;
     FGuid MaterializedM2SkillSessionId;
     int32 MaterializedM2SkillRound = 0;
     int32 MaterializedM2SkillPreviewCount = 0;
@@ -148,4 +170,15 @@ private:
     bool bSingleRoundMode = false;
     bool bM2ConditionsReady = false;
     bool bM2FullMapDebugEnabled = false;
+    bool bM2RoundResolutionEnabled = true;
+    int32 M2MaxConcurrentCoverUsers = 0;
+    int32 M2MaxConcurrentPeekUsers = 0;
+    int32 M2MaxDistinctCoverClaims = 0;
+    int32 M2MaxDuplicateCoverClaims = 0;
+    float M2MinimumObservedAllySpacing = TNumericLimits<float>::Max();
+    int32 M2SpacingViolationSteps = 0;
+    int32 M2MaxVisibleContactsPerStep = 0;
+    float M2MinimumEnemyDistance = TNumericLimits<float>::Max();
+    TSet<FGuid> M2UniqueCoverParticipants;
+    TSet<FGuid> M2UniquePeekParticipants;
 };

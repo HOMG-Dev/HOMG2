@@ -126,6 +126,8 @@ struct FM2InterpolatedUnitState
 
 using FM2ParticipantDecisionPolicy =
     TFunction<void(const FM2ParticipantDecisionInput&, FM2UnitDecisionIntent&)>;
+
+DECLARE_MULTICAST_DELEGATE(FM2FixedStepCompleted);
 #if WITH_DEV_AUTOMATION_TESTS
 using FM2FixedStepTestObserver =
     TFunction<void(int32, TConstArrayView<FUnitSimulationSnapshot>)>;
@@ -164,6 +166,7 @@ public:
     const FM2FixedStepConfiguration& GetConfiguration() const { return Configuration; }
     const FM2FixedStepRunSummary& GetSummary() const { return Summary; }
     const TArray<FM2FixedStepDiagnostic>& GetDiagnostics() const { return DiagnosticRing; }
+    FM2FixedStepCompleted& OnFixedStepCompleted() { return FixedStepCompleted; }
     const TArray<FGuid>& GetParticipantIds() const { return SortedParticipantIds; }
     bool IsRunning() const { return bRunning; }
     int32 GetStepIndex() const { return StepIndex; }
@@ -234,6 +237,7 @@ private:
     FM2FixedStepConfiguration Configuration;
     FM2FixedStepRunSummary Summary;
     FM2ParticipantDecisionPolicy ParticipantDecision;
+    FM2FixedStepCompleted FixedStepCompleted;
     UPROPERTY(Transient)
     TObjectPtr<UM2NavigationController> NavigationController;
     UPROPERTY(Transient)

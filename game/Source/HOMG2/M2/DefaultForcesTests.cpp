@@ -81,6 +81,9 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     {
         return false;
     }
+    FirstSession->StopClock();
+    TestTrue(TEXT("Keep first match phase clock outside the accelerated test window"),
+        FirstSession->ConfigureAndStartClock(FirstGameWorld, 50.f, 60.f, 10.f, true));
 
     const FFieldMatchSnapshot FirstSnapshot = FirstSession->GetSnapshot();
     TestEqual(TEXT("M2 begins in Deployment"), FirstSnapshot.Phase, EFieldMatchPhase::Deployment);
@@ -143,6 +146,10 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
             TestEqual(TEXT("Mass damage matches the side default"), Unit.Equipment.Damage, ExpectedEquipment.Damage);
             TestEqual(TEXT("Mass range matches the side default"), Unit.Equipment.Range, ExpectedEquipment.Range);
             TestEqual(TEXT("Mass radius matches the side default"), Unit.Equipment.Radius, ExpectedEquipment.Radius);
+            TestEqual(TEXT("Mass hit probability matches the side default"),
+                Unit.Equipment.HitProbability, ExpectedEquipment.HitProbability);
+            TestEqual(TEXT("Mass area dispersion matches the side default"),
+                Unit.Equipment.DispersionRadius, ExpectedEquipment.DispersionRadius);
 
             const AM2UnitMarker* Marker = MarkersByMember.FindRef(Member.Id);
             if (!TestNotNull(TEXT("Each Mass entity has one scene marker"), Marker))
@@ -202,6 +209,10 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     TestEqual(TEXT("Replacement damage reaches Mass"), Reequipped.Equipment.Damage, Replacement.Damage);
     TestEqual(TEXT("Replacement range reaches Mass"), Reequipped.Equipment.Range, Replacement.Range);
     TestEqual(TEXT("Replacement radius reaches Mass"), Reequipped.Equipment.Radius, Replacement.Radius);
+    TestEqual(TEXT("Replacement hit probability reaches Mass"),
+        Reequipped.Equipment.HitProbability, Replacement.HitProbability);
+    TestEqual(TEXT("Replacement dispersion radius reaches Mass"),
+        Reequipped.Equipment.DispersionRadius, Replacement.DispersionRadius);
     TestNotEqual(TEXT("Replacement changes simulation-visible attributes"), Reequipped.Equipment.Damage, BeforeMove.Equipment.Damage);
 
     FUnitSpawnDefinition Duplicate;
@@ -218,6 +229,7 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     TestEqual(TEXT("Fixed-step simulation starts on Spectating entry"), FirstSession->GetSnapshot().Phase, EFieldMatchPhase::Spectating);
     TestTrue(TEXT("Spectating starts fixed-step simulation"), FirstSimulation->IsRunning());
     TestEqual(TEXT("Spectating simulation owns all M2 members"), FirstSimulation->GetParticipantIds().Num(), 12);
+    FirstSimulation->SetTestAutomaticTickEnabled(false);
 
     FUnitSimulationSnapshot HoldBefore;
     FUnitSimulationSnapshot HoldAfter;
@@ -243,7 +255,8 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     TestFalse(TEXT("Settlement immediately freezes fixed-step simulation"), FirstSimulation->IsRunning());
     TestEqual(TEXT("Settlement freeze records the lifecycle reason"), FirstSimulation->GetEndReason(),
         EM2SimulationEndReason::MatchSettlementPhase);
-    TestTrue(TEXT("Settlement freeze retains terminal checksum"), FirstSimulation->GetTerminalStateChecksum() == FrozenTerminal);
+    TestTrue(TEXT("Settlement freeze retains terminal checksum"),
+        FirstSimulation->GetTerminalStateChecksum() == FrozenTerminal);
     TestTrue(TEXT("Settlement freeze retains replay diagnostics"), FirstSimulation->GetDiagnostics().Num() > 0);
     FirstSimulation->AdvanceRenderTime(0.5);
     TestEqual(TEXT("Frozen simulation ignores later render time"), FirstSimulation->GetStepIndex(), FrozenStepCount);
@@ -287,6 +300,9 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     {
         return false;
     }
+    RestartedSession->StopClock();
+    TestTrue(TEXT("Keep restarted match clock outside the accelerated test window"),
+        RestartedSession->ConfigureAndStartClock(RestartedGameWorld, 50.f, 60.f, 10.f, true));
     FUnitSimulationSnapshot StaleUnit;
     TestFalse(TEXT("Previous match member GUID is removed from the restarted Mass world"),
         RestartedModel->ReadSimulationUnit(MovedMemberId, StaleUnit));
@@ -298,6 +314,7 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
     TestEqual(TEXT("Restart does not duplicate unit-marker actors"), RestartedUnitMarkers, 12);
     TestTrue(TEXT("Restarted Deployment can enter Spectating"), RestartedSession->Ready());
     TestTrue(TEXT("Restarted Spectating starts a fresh fixed-step simulation"), RestartedSimulation->IsRunning());
+    RestartedSimulation->SetTestAutomaticTickEnabled(false);
     TestEqual(TEXT("Restarted simulation uses a fresh run"),
         RestartedSimulation->GetEndReason(), EM2SimulationEndReason::None);
     return true;

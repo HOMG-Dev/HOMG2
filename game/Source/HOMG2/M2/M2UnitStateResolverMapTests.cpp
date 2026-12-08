@@ -74,6 +74,7 @@ FUnitEquipmentProfile MakeD2MapEquipment(EUnitEquipmentKind Kind, float Damage, 
     Equipment.Damage = Damage;
     Equipment.Range = Range;
     Equipment.Radius = Radius;
+    Equipment.HitProbability = 1.f;
     return Equipment;
 }
 }

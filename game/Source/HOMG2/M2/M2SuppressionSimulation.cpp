@@ -123,7 +123,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         {
             if (Projectile.StepIndex < EarliestEvidenceStep || Projectile.StepIndex > StepIndex ||
                 Projectile.WeaponKind != EUnitEquipmentKind::DirectFire ||
-                Projectile.Outcome != EM2CombatOutcome::Hit || !IsOpposing(Projectile.ShooterTeam, Sample.Team))
+                (Projectile.Outcome != EM2CombatOutcome::Hit && Projectile.Outcome != EM2CombatOutcome::Missed) ||
+                !IsOpposing(Projectile.ShooterTeam, Sample.Team))
             {
                 continue;
             }
