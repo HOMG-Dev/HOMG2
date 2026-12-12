@@ -30,17 +30,17 @@ bool FFieldBattalionUpgradeTest::RunTest(const FString&)
 
 	int32 Notifications = 0;
 	const FDelegateHandle Handle = Session->OnChanged().AddLambda([&Notifications] { ++Notifications; });
-	const FFieldCommandResult Upgrade = Session->UpgradeBattalionForTest(BattalionId);
+	const FFieldCommandResult Upgrade = Session->UpgradeBattalion(BattalionId);
 	TestTrue(TEXT("Upgrade succeeds with sufficient gold"), Upgrade.Succeeded());
 	FFieldMatchSnapshot Upgraded = Session->GetSnapshot();
 	TestEqual(TEXT("Successful upgrade adds one level"), Upgraded.Battalions[0].Level, 2);
-	TestEqual(TEXT("Successful upgrade charges exactly once"), Upgraded.Gold, Initial.Gold - UFieldMatchSession::TestBattalionUpgradeCost);
+	TestEqual(TEXT("Successful upgrade charges exactly once"), Upgraded.Gold, Initial.Gold - Initial.Battalions[0].UpgradeCost);
 	TestEqual(TEXT("Successful upgrade broadcasts one change"), Notifications, 1);
 
-	TestTrue(TEXT("Set balance below test upgrade cost"), Session->SetGold(UFieldMatchSession::TestBattalionUpgradeCost - 1));
+	TestTrue(TEXT("Set balance below test upgrade cost"), Session->SetGold(Upgraded.Battalions[0].UpgradeCost - 1));
 	Notifications = 0;
 	const FFieldMatchSnapshot BeforeRejectedUpgrade = Session->GetSnapshot();
-	const FFieldCommandResult Rejected = Session->UpgradeBattalionForTest(BattalionId);
+	const FFieldCommandResult Rejected = Session->UpgradeBattalion(BattalionId);
 	TestEqual(TEXT("Insufficient balance rejects upgrade"), Rejected.Code, EFieldCommandCode::InsufficientGold);
 	const FFieldMatchSnapshot AfterRejectedUpgrade = Session->GetSnapshot();
 	TestEqual(TEXT("Rejected upgrade preserves level"), AfterRejectedUpgrade.Battalions[0].Level, BeforeRejectedUpgrade.Battalions[0].Level);

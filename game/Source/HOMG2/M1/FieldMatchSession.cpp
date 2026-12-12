@@ -41,34 +41,7 @@ void AssignStableReplayIds(FFieldMatchSnapshot& Snapshot)
 
 }
 
-void SetTestEquipmentShopOffers(FFieldMatchSnapshot& Snapshot, const int32 RefreshIndex)
-{
-	struct FTestShopEntry
-	{
-		const TCHAR* Kind;
-		const TCHAR* Specialization;
-		int32 Price;
-	};
-	static const FTestShopEntry TestEquipmentSequence[] = {
-		{TEXT("TestOptic"), TEXT("Recon"), 30},
-		{TEXT("TestRadio"), TEXT("Command"), 25},
-		{TEXT("TestMedkit"), TEXT("Medical"), 20},
-		{TEXT("TestSmokeGrenade"), TEXT("Suppression"), 15},
-		{TEXT("TestArmor"), TEXT("Defense"), 40}
-	};
-	constexpr int32 VisibleOfferCount = 3;
-	Snapshot.EquipmentShopOffers.Reset(VisibleOfferCount);
-	for (int32 Index = 0; Index < VisibleOfferCount; ++Index)
-	{
-		FFieldEquipmentShopOfferSnapshot Offer;
-		const FTestShopEntry& Entry = TestEquipmentSequence[(RefreshIndex + Index) % UE_ARRAY_COUNT(TestEquipmentSequence)];
-		Offer.Id = FGuid::NewGuid();
-		Offer.Kind = Entry.Kind;
-		Offer.Specialization = Entry.Specialization;
-		Offer.Price = Entry.Price;
-		Snapshot.EquipmentShopOffers.Add(Offer);
-	}
-}
+
 }
 
 FText FieldUnitConditionDisplayName(const EFieldUnitCondition Condition)
@@ -92,7 +65,6 @@ void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalio
 	StopClock();
 	ClearTransports();
 	State = FFieldMatchSnapshot{};
-	EquipmentShopRefreshIndex = 0;
 	bSingleRoundMode = false;
 	InitializeFixture(bIncludeOpposingBattalion);
 
@@ -109,8 +81,19 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 		return;
 	}
 	State = FFieldMatchSnapshot{};
-	EquipmentShopRefreshIndex = 0;
 	State.SessionId = FGuid::NewGuid();
+	Economy = {};
+	if (!bIncludeOpposingBattalion && Economy.Load(State.SessionId.A))
+	{
+		State.Gold = Economy.StartingGold;
+		State.RefreshCost = Economy.RefreshCost;
+		Economy.Deal(State);
+	}
+	else if (!bIncludeOpposingBattalion)
+	{
+		Economy = {};
+		UE_LOG(LogTemp, Error, TEXT("Invalid HOMG2.Economy configuration; economy disabled"));
+	}
 	auto CreateBattalion = [](const FText& Name, const FVector& Location, const int32 MemberCount)
 	{
 		FFieldBattalionSnapshot Battalion;
@@ -140,6 +123,7 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 			State.AvailableMembers.Add(Member);
 		}
 	}
+	if (!Economy.BattalionCosts.IsEmpty()) Battalion.UpgradeCost = Economy.BattalionCosts[0];
 	State.Battalions.Add(Battalion);
 	if (bIncludeOpposingBattalion)
 	{
@@ -152,7 +136,7 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 	Equipment.Kind = TEXT("TestEquipment");
 	Equipment.Specialization = TEXT("General");
 	State.Inventory.Add(Equipment);
-	SetTestEquipmentShopOffers(State, EquipmentShopRefreshIndex);
+	if (!Economy.EquipmentCosts.IsEmpty()) State.Inventory.Last().UpgradeCost = Economy.EquipmentCosts[0];
 	if (!bIncludeOpposingBattalion)
 	{
 		// Preserve the legacy M1 fixture contact. M2 single-round intel starts empty and
@@ -888,6 +872,11 @@ void UFieldMatchSession::AdvancePhase()
 	case EFieldMatchPhase::Settlement:
 		State.Phase = EFieldMatchPhase::Deployment;
 		++State.Round;
+		if (!bSingleRoundMode && !Economy.Pool.IsEmpty())
+		{
+			Economy.Pay(State);
+			Economy.Deal(State);
+		}
 		if (bSingleRoundMode)
 		{
 			State.VisibleIntel.Reset();
@@ -926,6 +915,7 @@ FFieldCommandResult UFieldMatchSession::ValidateDeploymentCommand() const
 	return Result;
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
 FFieldCommandResult UFieldMatchSession::SpendTestGold(int32 Amount)
 {
 	FFieldCommandResult Result = ValidateDeploymentCommand();
@@ -950,7 +940,9 @@ FFieldCommandResult UFieldMatchSession::SpendTestGold(int32 Amount)
 	return Result;
 }
 
-FFieldCommandResult UFieldMatchSession::UpgradeBattalionForTest(const FGuid& BattalionId)
+#endif
+
+FFieldCommandResult UFieldMatchSession::UpgradeBattalion(const FGuid& BattalionId)
 {
 	FFieldCommandResult Result = ValidateDeploymentCommand();
 	if (!Result.Succeeded()) return Result;
@@ -968,15 +960,22 @@ FFieldCommandResult UFieldMatchSession::UpgradeBattalionForTest(const FGuid& Bat
 		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeInvalidBattalion", "目标营已不可用。");
 		return Result;
 	}
-	if (State.Gold < TestBattalionUpgradeCost)
+	if (bSingleRoundMode || Battalion->UpgradeCost <= 0)
+	{
+		Result.Code = EFieldCommandCode::InvalidAmount;
+		return Result;
+	}
+	if (State.Gold < Battalion->UpgradeCost)
 	{
 		Result.Code = EFieldCommandCode::InsufficientGold;
-		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeInsufficientGold", "金币不足，无法进行测试升级。");
+		Result.Reason = NSLOCTEXT("FieldMatch", "UpgradeInsufficientGold", "金币不足，无法进行升级。");
 		return Result;
 	}
 
-	State.Gold -= TestBattalionUpgradeCost;
+	State.Gold -= Battalion->UpgradeCost;
 	++Battalion->Level;
+	Battalion->UpgradeCost = Economy.BattalionCosts.IsValidIndex(Battalion->Level - 1)
+		? Economy.BattalionCosts[Battalion->Level - 1] : 0;
 	Changed.Broadcast();
 	return Result;
 }
@@ -985,16 +984,19 @@ FFieldCommandResult UFieldMatchSession::RefreshEquipmentShop()
 {
 	FFieldCommandResult Result = ValidateDeploymentCommand();
 	if (!Result.Succeeded()) return Result;
-	if (State.Gold < EquipmentShopRefreshCost)
+	if (bSingleRoundMode || Economy.Pool.IsEmpty())
+	{
+		Result.Code = EFieldCommandCode::OfferUnavailable;
+		return Result;
+	}
+	if (State.Gold < State.RefreshCost)
 	{
 		Result.Code = EFieldCommandCode::InsufficientGold;
 		Result.Reason = NSLOCTEXT("FieldMatch", "InsufficientShopRefreshGold", "金币不足，无法刷新装备商店。");
 		return Result;
 	}
-	State.Gold -= EquipmentShopRefreshCost;
-	SetTestEquipmentShopOffers(State, ++EquipmentShopRefreshIndex);
-	State.EquipmentShopMessage = FText::GetEmpty();
-	State.bEquipmentShopMessageIsError = false;
+	State.Gold -= State.RefreshCost;
+	Economy.Deal(State);
 	Changed.Broadcast();
 	return Result;
 }
@@ -1017,7 +1019,7 @@ FFieldCommandResult UFieldMatchSession::PurchaseEquipmentShopOffer(const FGuid& 
 	}
 	FFieldEquipmentShopOfferSnapshot* Offer = State.EquipmentShopOffers.FindByPredicate(
 		[&OfferId](const FFieldEquipmentShopOfferSnapshot& Candidate) { return Candidate.Id == OfferId; });
-	if (!OfferId.IsValid() || !Offer || Offer->bSold)
+	if (bSingleRoundMode || !OfferId.IsValid() || !Offer || Offer->bSold)
 	{
 		return RejectPurchase(EFieldCommandCode::OfferUnavailable,
 			NSLOCTEXT("FieldMatch", "ShopOfferUnavailable", "该装备已售出或已不可用。"));
@@ -1038,6 +1040,7 @@ FFieldCommandResult UFieldMatchSession::PurchaseEquipmentShopOffer(const FGuid& 
 	Item.Kind = Offer->Kind;
 	Item.Specialization = Offer->Specialization;
 	Item.Price = Offer->Price;
+	Item.UpgradeCost = Economy.EquipmentCosts[0];
 	State.Inventory.Add(Item);
 	State.Gold -= Offer->Price;
 	Offer->bSold = true;

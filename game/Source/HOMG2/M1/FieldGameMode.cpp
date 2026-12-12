@@ -869,15 +869,20 @@ void AFieldGameMode::BeginPlay()
 			const int32 InitialGold = Snapshot.Gold;
 			PlayerController->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R, IE_Pressed, 1.0f));
 			Snapshot = MatchSession->GetSnapshot();
-			if (Snapshot.Gold != InitialGold - UFieldMatchSession::EquipmentShopRefreshCost || Snapshot.EquipmentShopOffers.Num() != 3)
+			if (Snapshot.Gold != InitialGold - Snapshot.RefreshCost || Snapshot.EquipmentShopOffers.Num() != 3)
 			{
 				FailM1FinalAcceptance(this, PlayerController, TEXT("shop refresh key did not refresh and charge exactly once"));
 				return;
 			}
+#if WITH_DEV_AUTOMATION_TESTS
+			// Fund this fixture independently of the randomly drawn price combination.
+			MatchSession->SetGold(1000);
+#endif
 			TArray<FGuid> PurchasedEquipmentIds;
 			for (const FFieldEquipmentShopOfferSnapshot& Offer : Snapshot.EquipmentShopOffers)
 			{
-				if (!PlayerController->PurchaseEquipmentShopOffer(Offer.Id))
+				const int32 BeforePurchase = MatchSession->GetSnapshot().Gold;
+				if (!PlayerController->PurchaseEquipmentShopOffer(Offer.Id) || MatchSession->GetSnapshot().Gold != BeforePurchase - Offer.Price)
 				{
 					FailM1FinalAcceptance(this, PlayerController, TEXT("could not purchase all three equipment offers"));
 					return;
@@ -951,7 +956,10 @@ void AFieldGameMode::BeginPlay()
 
 			PlayerController->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R, IE_Pressed, 1.0f));
 			Snapshot = MatchSession->GetSnapshot();
-			if (Snapshot.Gold != 20 || Snapshot.EquipmentShopOffers.Num() != 3 ||
+#if WITH_DEV_AUTOMATION_TESTS
+			if (!Snapshot.EquipmentShopOffers.IsEmpty()) MatchSession->SetGold(Snapshot.EquipmentShopOffers[0].Price);
+#endif
+			if (Snapshot.EquipmentShopOffers.Num() != 3 ||
 				!PlayerController->PurchaseEquipmentShopOffer(Snapshot.EquipmentShopOffers[0].Id))
 			{
 				FailM1FinalAcceptance(this, PlayerController, TEXT("could not spend the remaining balance on an affordable offer"));
