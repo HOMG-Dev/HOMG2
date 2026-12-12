@@ -397,12 +397,13 @@ bool AFieldPlayerController::RestartSingleRound()
 		return false;
 	}
 
-	FString FieldMap = TEXT("/Game/Maps/M2/L_M2_Field");
+	FString FieldMap = GetWorld()->GetMapName().Contains(TEXT("_Basin"))
+		? TEXT("/Game/Maps/M2/L_M2_Field_Basin") : TEXT("/Game/Maps/M2/L_M2_Field");
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(FieldMap))
 	{
 		return false;
 	}
-	UGameplayStatics::OpenLevel(this, FName(*FieldMap), false, TEXT("M2SingleRound"));
+	UGameplayStatics::OpenLevel(this, FName(*FieldMap), false, GameMode->RestartOptions);
 	return true;
 }
 
@@ -538,6 +539,19 @@ bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 	if (Session && Params.Key == EKeys::R && Params.Event == IE_Pressed)
 	{
 		RefreshEquipmentShop();
+		return true;
+	}
+	if (Session && Params.Key == EKeys::RightMouseButton && Params.Event == IE_Pressed && IsInputKeyDown(EKeys::LeftShift))
+	{
+		FHitResult Hit;
+		if (GetHitResultUnderCursor(ECC_Visibility, false, Hit))
+		{
+			for (const auto& Site : Session->GetSnapshot().SkillPreviews)
+			{
+				if (!Site.bRemoved && FVector::DistSquared2D(Hit.ImpactPoint, Site.Location) < 150. * 150. &&
+					Session->DismantleSite(Site.StableId, false)) break;
+			}
+		}
 		return true;
 	}
 	if (Session && Params.Key == EKeys::LeftMouseButton && Params.Event == IE_Pressed && Session->IsSkillSelectionActive())

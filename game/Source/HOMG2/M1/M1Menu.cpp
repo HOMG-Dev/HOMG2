@@ -1,4 +1,6 @@
 #include "M1Menu.h"
+#include "FieldFactions.h"
+#include "Components/ComboBoxString.h"
 
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
@@ -48,6 +50,30 @@ void UM1MenuWidget::NativeOnInitialized()
 	ButtonListSlot->SetPosition(FVector2D::ZeroVector);
 	ButtonListSlot->SetAutoSize(true);
 
+	auto AddChoice = [&](const FText& Title)
+	{
+		auto* Label = WidgetTree->ConstructWidget<UTextBlock>();
+		Label->SetText(Title);
+		ButtonList->AddChildToVerticalBox(Label)->SetPadding(FMargin(0, 8, 0, 3));
+		auto* Box = WidgetTree->ConstructWidget<UComboBoxString>();
+		ButtonList->AddChildToVerticalBox(Box);
+		return Box;
+	};
+	MapChoice = AddChoice(LOCTEXT("FieldChoice", "模式与地图"));
+	MapChoice->AddOption(TEXT("多回合 · 训练场"));
+	MapChoice->AddOption(TEXT("单回合 · 平原（大）"));
+	MapChoice->AddOption(TEXT("单回合 · 盆地（小）"));
+	MapChoice->SetSelectedIndex(0);
+	WestChoice = AddChoice(LOCTEXT("West", "单回合 · 西方阵营"));
+	EastChoice = AddChoice(LOCTEXT("East", "单回合 · 东方阵营"));
+	for (const auto& F : FFieldFaction::Load())
+	{
+		const FString Entry = FString::Printf(TEXT("%s  /  %s · %s · %s · %s"), *F.Name, *F.Infantry, *F.Artillery, *F.Armor, *F.Air);
+		WestChoice->AddOption(Entry);
+		EastChoice->AddOption(Entry);
+	}
+	WestChoice->SetSelectedIndex(0);
+	EastChoice->SetSelectedIndex(1);
 	StartButton = AddMenuButton(ButtonList, TEXT("StartButton"), LOCTEXT("Start", "开始游戏"));
 	ExitButton = AddMenuButton(ButtonList, TEXT("ExitButton"), LOCTEXT("Exit", "退出"));
 	StartButton->SetNavigationRuleExplicit(EUINavigation::Next, ExitButton);
@@ -61,10 +87,16 @@ void UM1MenuWidget::NativeOnInitialized()
 	TravelStatus->SetVisibility(ESlateVisibility::Collapsed);
 	UCanvasPanelSlot* StatusSlot = Layout->AddChildToCanvas(TravelStatus);
 	StatusSlot->SetAnchors(FAnchors(0.0f, 0.5f, 1.0f, 0.5f));
-	// The stack has two equal rows, so its lower half occupies one full row.
-	const float StatusTop = MenuButtonHeight + 2.0f * MenuButtonVerticalPadding + 16.0f;
+	const float StatusTop = 210.f;
 	StatusSlot->SetOffsets(FMargin(16.0f, StatusTop, 16.0f, 0.0f));
 	StatusSlot->SetAutoSize(true);
+}
+
+int32 UM1MenuWidget::SelectedMap() const { return MapChoice->GetSelectedIndex(); }
+
+FString UM1MenuWidget::FactionOptions() const
+{
+	return FString::Printf(TEXT("?West=%d?East=%d"), WestChoice->GetSelectedIndex(), EastChoice->GetSelectedIndex());
 }
 
 void UM1MenuWidget::SetTravelPending()
@@ -190,9 +222,11 @@ void AM1MenuPlayerController::HandleStartClicked()
 
 	bBattlefieldTravelPending = true;
 	Menu->SetTravelPending();
-	const bool bM2SingleRound = FParse::Param(FCommandLine::Get(), TEXT("M2SingleRound")) ||
+	const bool bBasin = Menu->SelectedMap() == 2 || FParse::Param(FCommandLine::Get(), TEXT("Basin"));
+	const bool bM2SingleRound = bBasin || Menu->SelectedMap() == 1 || FParse::Param(FCommandLine::Get(), TEXT("M2SingleRound")) ||
 		FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest"));
 	FString MapPackage = bM2SingleRound ? TEXT("/Game/Maps/M2/L_M2_Field") : FString(BattlefieldMap);
+	if (bBasin) MapPackage += TEXT("_Basin");
 	if (!GEngine || !GEngine->MakeSureMapNameIsValid(MapPackage))
 	{
 		UE_LOG(LogM1Menu, Warning, TEXT("Battlefield map unavailable: %s"), *MapPackage);
@@ -201,7 +235,7 @@ void AM1MenuPlayerController::HandleStartClicked()
 	}
 
 	UE_LOG(LogM1Menu, Display, TEXT("Starting battlefield travel: %s"), *MapPackage);
-	const FString TravelOptions = bM2SingleRound ? TEXT("M2SingleRound") : FString();
+	const FString TravelOptions = bM2SingleRound ? FString(TEXT("M2SingleRound")) + Menu->FactionOptions() : FString();
 	UGameplayStatics::OpenLevel(this, FName(*MapPackage), false, TravelOptions);
 }
 

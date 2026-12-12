@@ -194,6 +194,7 @@ private:
         const FVector AtLocation(-3500.f, -500.f, 60.f);
         const FVector MismatchLocation = AtLocation;
         const FVector DeadLocation(-3000.f, 0.f, 60.f);
+        Session->SampleControl(TArray<FVector>{ApLocation, AtLocation, DeadLocation}, {});
         if (!CommitMinePreview(EFieldSkillType::AntiPersonnelMine, ApLocation) ||
             !CommitMinePreview(EFieldSkillType::AntiPersonnelMine, MismatchLocation) ||
             !CommitMinePreview(EFieldSkillType::AntiTankMine, AtLocation) ||

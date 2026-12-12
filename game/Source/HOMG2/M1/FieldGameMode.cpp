@@ -11,6 +11,8 @@
 #include "M1/UI/FieldHud.h"
 #include "HOMG2GameplayTags.h"
 #include "M2/M2SceneActors.h"
+#include "FieldFactions.h"
+#include "NavigationSystem.h"
 #include "M2/M2SceneService.h"
 #include "M2/M2NavigationController.h"
 #include "M2/M2TacticalDecision.h"
@@ -98,10 +100,18 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 				return;
 			}
 
-            const bool bNaturalTimeoutRequirementMet = Cycle != 2 ||
-                (Snapshot.RoundResult.EndReason == EFieldRoundEndReason::TimeLimit &&
-                    Snapshot.RoundResult.Winner == EFieldRoundWinner::Draw && Snapshot.RoundResult.FixedSteps >= 2);
-            if (Cycle == 2 && !bNaturalTimeoutRequirementMet)
+            const auto& Final = Snapshot.RoundResult;
+            const bool bBasin = World->GetMapName().Contains(TEXT("L_M2_Field_Basin"));
+            const bool bTimeout = Final.EndReason == EFieldRoundEndReason::TimeLimit &&
+                Final.Winner == EFieldRoundWinner::Draw && Final.FixedSteps == 1900;
+            const bool bBasinElimination = bBasin && Final.EndReason == EFieldRoundEndReason::AllMembersIncapacitated &&
+                Final.FixedSteps > 0 && Final.FixedSteps < 1900 && Final.Projectiles > 0 &&
+                ((Final.Winner == EFieldRoundWinner::Opposition && Final.VanguardSurvivors == 0 &&
+                    Final.VanguardIncapacitated == 6 && Final.OppositionSurvivors > 0) ||
+                (Final.Winner == EFieldRoundWinner::Vanguard && Final.OppositionSurvivors == 0 &&
+                    Final.OppositionIncapacitated == 6 && Final.VanguardSurvivors > 0));
+            const bool bNaturalResultValid = Cycle != 2 || bTimeout || bBasinElimination;
+            if (Cycle == 2 && !bNaturalResultValid)
             {
                 UE_LOG(LogTemp, Error,
                     TEXT("Untouched round result: winner=%d reason=%d steps=%d shots=%d hits=%d misses=%d incapacitated=%d/%d alive=%d/%d progress=%.1f/%.1f"),
@@ -256,10 +266,10 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
                     SaveEvidence(TEXT("suppression.tsv"), Suppression->GetStateTranscript());
                 }
             }
-            if (!bNaturalTimeoutRequirementMet)
+            if (!bNaturalResultValid)
             {
                 FailM2SingleRoundSmoke(GameMode, PlayerController,
-                    TEXT("Untouched round naturally ended before the configured time limit"));
+                    TEXT("Unexpected natural round outcome or inconsistent totals"));
                 return;
             }
 			if (Cycle == 1)
@@ -274,7 +284,14 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 				return;
 			}
 
-			UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: simultaneous headquarters draw and untouched timeout draw passed across two clean matches"));
+			if (bBasinElimination)
+            {
+                UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: simultaneous headquarters draw and verified elimination passed across two clean matches"));
+            }
+            else
+            {
+                UE_LOG(LogTemp, Display, TEXT("M2 single-round smoke: simultaneous headquarters draw and untouched timeout draw passed across two clean matches"));
+            }
 			UKismetSystemLibrary::QuitGame(GameMode, PlayerController, EQuitPreference::Quit, false);
 			return;
 		}
@@ -599,6 +616,23 @@ void AFieldGameMode::InitGame(const FString& MapName, const FString& Options, FS
 	Super::InitGame(MapName, Options, ErrorMessage);
 	bSingleRoundMode = UGameplayStatics::HasOption(Options, TEXT("M2SingleRound")) ||
 		(GetWorld() && GetWorld()->URL.HasOption(TEXT("M2SingleRound")));
+	if (bSingleRoundMode)
+	{
+		const auto Factions = FFieldFaction::Load();
+		const int32 West = UGameplayStatics::GetIntOption(Options, TEXT("West"), 0);
+		const int32 East = UGameplayStatics::GetIntOption(Options, TEXT("East"), 1);
+		if (!Factions.IsValidIndex(West) || !Factions.IsValidIndex(East))
+		{
+			ErrorMessage = TEXT("Invalid field faction selection");
+			return;
+		}
+		const auto Line = M2DefaultForces.VanguardEquipment;
+		const auto Support = M2DefaultForces.OppositionEquipment;
+		M2DefaultForces.VanguardEquipment = Factions[West].bSupport ? Support : Line;
+		M2DefaultForces.OppositionEquipment = Factions[East].bSupport ? Support : Line;
+		RestartOptions = FString::Printf(TEXT("M2SingleRound?West=%d?East=%d"), West, East);
+		UE_LOG(LogTemp, Display, TEXT("Field roster %s vs %s"), *Factions[West].Name, *Factions[East].Name);
+	}
     int32 RequestedM2Seed = M2FixedStepConfiguration.Seed;
     if (FParse::Value(FCommandLine::Get(), TEXT("M2Seed="), RequestedM2Seed))
     {
@@ -644,6 +678,10 @@ void AFieldGameMode::BeginPlay()
 			if (AM2SceneService* SceneService = GetM2SceneService())
 			{
 				SceneService->RefreshScene();
+				if (GetNetMode() == NM_Standalone && !GIsAutomationTesting)
+				{
+					if (auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld())) Nav->Build();
+				}
 				FString SceneDiagnostic;
 				const bool bSceneComplete = SceneService->IsSceneComplete(SceneDiagnostic);
 				UE_LOG(LogTemp, Display, TEXT("M2 scene bootstrap: %s"), *SceneDiagnostic);
@@ -682,6 +720,7 @@ void AFieldGameMode::BeginPlay()
 		}
 		else
 		{
+			if (!GetM2SceneService()) GetWorld()->SpawnActor<AM2SceneService>();
 			MatchSession->ConfigureAndStartClock(GetWorld());
 		}
 	}
@@ -1578,6 +1617,19 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 	{
 		M2UnitPresentation->ActivateRound();
 	}
+#if !UE_BUILD_SHIPPING
+	if (FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest")) && M2SingleRoundSmokeCycle == 2)
+	{
+		FrameIntervals.Reset();
+		LastFrameTime = FPlatformTime::Seconds();
+		FrameSampleHandle = FCoreDelegates::OnEndFrame.AddWeakLambda(this, [this]()
+		{
+			const double Now = FPlatformTime::Seconds();
+			FrameIntervals.Add((Now - LastFrameTime) * 1000.);
+			LastFrameTime = Now;
+		});
+	}
+#endif
 	UE_LOG(LogTemp, Display, TEXT("M2 fixed-step started for Spectating: seed=%d step=%.3f units=%d"),
 		M2FixedStepConfiguration.Seed, M2FixedStepConfiguration.FixedStepSeconds, M2MemberIds.Num());
 	return true;
@@ -2232,6 +2284,53 @@ void AFieldGameMode::SyncRosterEntities(const FFieldMatchSnapshot& Snapshot)
     }
 }
 
+void AFieldGameMode::SyncFieldSites(const FFieldMatchSnapshot& Snapshot)
+{
+	auto* Scene = GetM2SceneService();
+	bool bRefresh = false;
+	for (auto It = FieldSites.CreateIterator(); It; ++It)
+	{
+		if (Snapshot.SkillPreviews.ContainsByPredicate([&](const auto& S){ return S.StableId == It.Key() && !S.bRemoved; })) continue;
+		if (auto* Actor = It.Value().Get()) Actor->Destroy();
+		It.RemoveCurrent();
+		bRefresh = true;
+	}
+	for (const auto& Site : Snapshot.SkillPreviews)
+	{
+		if (Site.bRemoved)
+		{
+			if (Scene && MaterializedM2WireIds.Remove(Site.StableId)) Scene->RemoveWire(Site.StableId, true);
+			if (Scene && MaterializedM2MineIds.Remove(Site.StableId)) Scene->RemoveMine(Site.StableId, true);
+			continue;
+		}
+		if (FieldSites.Contains(Site.StableId) || Site.Type == EFieldSkillType::AirSupport) continue;
+		if (!bSingleRoundMode && Scene && Site.Type == EFieldSkillType::Wire)
+		{
+			if (auto* Wire = Scene->PlaceWire(Site.Location + FVector(0,0,100), FVector(25,400,100), FRotator::ZeroRotator, Site.StableId))
+				FieldSites.Add(Site.StableId, Wire);
+		}
+		else if (!bSingleRoundMode && Scene && (Site.Type == EFieldSkillType::AntiPersonnelMine || Site.Type == EFieldSkillType::AntiTankMine))
+		{
+			const bool bAP = Site.Type == EFieldSkillType::AntiPersonnelMine;
+			if (auto* Marker = Scene->PlaceMine(Site.Location + FVector(0,0,12), bAP ? EM2MineKind::AntiPersonnel : EM2MineKind::AntiTank,
+				EUnitTeam::Vanguard, bAP ? M2MineSimulationConfiguration.AntiPersonnelTriggerRadius : M2MineSimulationConfiguration.AntiTankTriggerRadius, Site.StableId))
+				FieldSites.Add(Site.StableId, Marker);
+		}
+		else if (Site.Type == EFieldSkillType::Trench)
+		{
+			if (auto* Cover = GetWorld()->SpawnActor<AM2SceneCover>(Site.Location + FVector(0,0,70), FRotator::ZeroRotator))
+			{
+				Cover->SetStableId(Site.StableId);
+				Cover->SetSceneLabel(TEXT("Trench"));
+				Cover->SetActorScale3D(FVector(3, .65, 1.4));
+				FieldSites.Add(Site.StableId, Cover);
+				bRefresh = true;
+			}
+		}
+	}
+	if (Scene && bRefresh) Scene->RefreshScene();
+}
+
 void AFieldGameMode::HandleMatchChanged()
 {
 	if (!MatchSession)
@@ -2239,6 +2338,7 @@ void AFieldGameMode::HandleMatchChanged()
 		return;
 	}
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	SyncFieldSites(Snapshot);
 	if (!bSingleRoundMode) SyncRosterEntities(Snapshot);
 	if (bSingleRoundMode)
 	{
@@ -2272,9 +2372,9 @@ void AFieldGameMode::HandleMatchChanged()
 				PreviewIndex < Snapshot.SkillPreviews.Num(); ++PreviewIndex)
 			{
 				const FFieldSkillPreview& Preview = Snapshot.SkillPreviews[PreviewIndex];
-				if (Preview.Type != EFieldSkillType::Wire &&
+				if (Preview.bRemoved || (Preview.Type != EFieldSkillType::Wire &&
 					Preview.Type != EFieldSkillType::AntiPersonnelMine &&
-					Preview.Type != EFieldSkillType::AntiTankMine)
+					Preview.Type != EFieldSkillType::AntiTankMine))
 				{
 					++MaterializedM2SkillPreviewCount;
 					continue;
@@ -2340,6 +2440,20 @@ void AFieldGameMode::HandleMatchChanged()
 						M2UnitPresentation->DeactivateRound();
 					}
 					Simulation->FreezeSimulation(EM2SimulationEndReason::MatchSettlementPhase);
+					if (FrameSampleHandle.IsValid())
+					{
+						FCoreDelegates::OnEndFrame.Remove(FrameSampleHandle);
+						FrameSampleHandle.Reset();
+						if (!FrameIntervals.IsEmpty())
+						{
+							FrameIntervals.Sort();
+							const int32 N = FrameIntervals.Num();
+							double Total = 0;
+							for (double Ms : FrameIntervals) Total += Ms;
+							UE_LOG(LogTemp, Display, TEXT("Field frame intervals ms count=%d mean=%.3f median=%.3f p95=%.3f p99=%.3f max=%.3f"),
+								N, Total/N, FrameIntervals[N/2], FrameIntervals[N*95/100], FrameIntervals[N*99/100], FrameIntervals.Last());
+						}
+					}
 					Simulation->ClearNavigationController();
 					UE_LOG(LogTemp, Display,
 						TEXT("M2 fixed-step froze at MatchSession Settlement: steps=%d terminal=%016llX"),
@@ -2379,6 +2493,7 @@ void AFieldGameMode::HandleMatchChanged()
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	GetWorldTimerManager().ClearTimer(FieldPublishTimer);
+	if (FrameSampleHandle.IsValid()) FCoreDelegates::OnEndFrame.Remove(FrameSampleHandle);
 	if (UUnitModel* UnitModel = GetUnitModel())
 	{
 		UnitModel->OnChanged().Remove(M2UnitChangedHandle);

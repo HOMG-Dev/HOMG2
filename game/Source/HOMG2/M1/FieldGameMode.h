@@ -90,6 +90,7 @@ public:
     float GetM2MinimumEnemyDistance() const { return M2MinimumEnemyDistance; }
     int32 GetM2UniqueCoverParticipants() const { return M2UniqueCoverParticipants.Num(); }
     int32 GetM2UniquePeekParticipants() const { return M2UniquePeekParticipants.Num(); }
+    FString RestartOptions = TEXT("M2SingleRound");
     bool IsSingleRoundMode() const { return bSingleRoundMode; }
     void SetSelectedBattalionMarker(const FGuid& BattalionId);
 
@@ -114,6 +115,9 @@ private:
     void PublishFieldViews();
     TWeakObjectPtr<AFieldPlayerController> FieldSeats[2];
     FTimerHandle FieldPublishTimer;
+    FDelegateHandle FrameSampleHandle;
+    TArray<double> FrameIntervals;
+    double LastFrameTime = 0;
     uint8 ActiveSpeed = 1;
     uint8 PendingSpeed = 0;
     int32 Proposer = INDEX_NONE;
@@ -173,6 +177,8 @@ private:
     TObjectPtr<AM2UnitPresentation> M2UnitPresentation;
 
     TArray<FGuid> M2MemberIds;
+    void SyncFieldSites(const FFieldMatchSnapshot& Snapshot);
+    TMap<FGuid, TWeakObjectPtr<AActor>> FieldSites;
     TArray<FGuid> MaterializedM2WireIds;
     TArray<FGuid> MaterializedM2MineIds;
     FDelegateHandle MatchChangedHandle;

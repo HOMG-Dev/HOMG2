@@ -154,7 +154,7 @@ FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire
 {
 	switch (Type)
 	{
-	case EFieldSkillType::Trench: return LOCTEXT("PreviewTrench", "TEST PREVIEW: TRENCH");
+	case EFieldSkillType::Trench: return LOCTEXT("PreviewTrench", "TRENCH");
 	case EFieldSkillType::Wire: return bMaterializedWire
 		? LOCTEXT("MaterializedWire", "WIRE OBSTACLE: ACTIVE SLOW ZONE")
 		: LOCTEXT("WirePlacementPreview", "WIRE PLACEMENT PREVIEW: SLOW ZONE");
@@ -168,7 +168,7 @@ FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire
 			? LOCTEXT("AtMineTriggered", "AT MINE TRIGGERED / CONSUMED")
 			: MinePresentation == EMinePreviewPresentation::Armed
 				? LOCTEXT("AtMineArmed", "AT MINE ARMED") : LOCTEXT("AtMinePreview", "AT MINE PLACEMENT PREVIEW");
-	case EFieldSkillType::AirSupport: return LOCTEXT("PreviewAirSupport", "TEST PREVIEW: AIR SUPPORT");
+	case EFieldSkillType::AirSupport: return LOCTEXT("PreviewAirSupport", "AIR SUPPORT USED");
 	default: return LOCTEXT("PreviewUnknown", "TEST PREVIEW");
 	}
 }
@@ -981,6 +981,7 @@ void AFieldHud::DrawHUD()
 	}
 	for (const FFieldSkillPreview& Preview : Snapshot.SkillPreviews)
 	{
+		if (Preview.bRemoved || !Snapshot.bDetailsAuthorized) continue;
 		FVector2D Screen;
 		if (Controller->ProjectWorldLocationToScreen(Preview.Location, Screen))
 		{

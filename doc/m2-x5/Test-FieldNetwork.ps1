@@ -1,4 +1,4 @@
-param([string]$EngineRoot='F:/Program Files/Epic Games/UE_5.8', [int]$Port=17989)
+param([string]$EngineRoot='F:/Program Files/Epic Games/UE_5.8', [int]$Port=17989, [ValidateSet('L_M2_Field','L_M2_Field_Basin')][string]$Map='L_M2_Field')
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path "$PSScriptRoot/../../game").Path
 $exe="$EngineRoot/Engine/Binaries/Win64/UnrealEditor-Cmd.exe"
@@ -15,7 +15,7 @@ function Read-Log($name) {
     return ''
 }
 try {
-    $processes+=Launch server "/Game/Maps/M2/L_M2_Field?M2SingleRound -server -port=$Port -MULTIHOME=127.0.0.1"
+    $processes+=Launch server "/Game/Maps/M2/${Map}?M2SingleRound -server -port=$Port -MULTIHOME=127.0.0.1"
     $deadline=(Get-Date).AddSeconds(180)
     while((Read-Log server) -notmatch 'M2 single-round started') {
         if($processes[0].HasExited -or (Get-Date) -gt $deadline){throw 'Server failed to start'}
