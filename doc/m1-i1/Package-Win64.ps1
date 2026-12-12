@@ -57,7 +57,7 @@ $Scenarios = @(
 foreach ($Scenario in $Scenarios) {
 	$LogFile = Join-Path $LogDirectory "$($Scenario.Name).log"
 	$LaunchOptions = @{ FilePath = $GameExe; ArgumentList = @($Scenario.Argument, "-unattended", "-nop4", "-abslog=$LogFile"); WorkingDirectory = $PackageRoot; PassThru = $true; Wait = $true }
-	$Process = Start-Process @LaunchOptions
+	$Process = Start-Process -WindowStyle Hidden @LaunchOptions
 	if ($Process.ExitCode -ne 0) {
 		throw "$($Scenario.Name) exited with code $($Process.ExitCode). See $LogFile"
 	}
