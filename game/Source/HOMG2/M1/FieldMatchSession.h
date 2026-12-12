@@ -209,6 +209,19 @@ struct FFieldBattalionOrderSnapshot
 	UPROPERTY(BlueprintReadOnly) EFieldBattalionTactic Tactic = EFieldBattalionTactic::Conservative;
 };
 
+// Authority-only grid. Each side accumulates presence independently.
+struct FFieldControlGrid
+{
+    static constexpr int32 Columns = 20, Rows = 12, CellSize = 500;
+    static constexpr int32 Threshold = 2, Maximum = 6;
+    FIntPoint Scores[Rows * Columns];
+    FFieldControlGrid() { for (auto& Score : Scores) Score = FIntPoint::ZeroValue; }
+    static int32 Cell(const FVector& Location);
+    void Sample(TConstArrayView<FVector> Allies, TConstArrayView<FVector> Rivals);
+    bool Owns(int32 Index, bool bEast) const;
+    TArray<FVector> ProjectEdges(bool bEast) const;
+};
+
 // A value copy: changing it never changes the session.
 USTRUCT(BlueprintType)
 struct FFieldMatchSnapshot
@@ -228,7 +241,10 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> VisibleIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldIntelSnapshot> HistoricalIntel;
 	UPROPERTY(BlueprintReadOnly) TArray<FVector> Frontline;
-	UPROPERTY(BlueprintReadOnly) int32 FrontlineSample = 0;
+	// Disconnected pairs, not a polyline: never bridge unknown rows.
+    UPROPERTY(BlueprintReadOnly) TArray<FVector> OwnFrontEdges;
+    UPROPERTY(BlueprintReadOnly) bool bSampleMap = false;
+    UPROPERTY(BlueprintReadOnly) int32 FrontlineSample = 0;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldSkillPreview> SkillPreviews;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionOrderSnapshot> CommittedBattalionOrders;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionOrderSnapshot> DraftBattalionOrders;
@@ -322,7 +338,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category="M1|Orders")
 	FFieldCommandResult CommitBattalionOrderDraft(const FGuid& BattalionId);
 	bool IsBattalionTargetSelectionActive() const { return State.TargetSelectionBattalionId.IsValid(); }
-	static EFieldBattalionOrderType ClassifyBattalionOrderTarget(const FVector& Location);
+	EFieldBattalionOrderType ClassifyBattalionOrderTarget(const FVector& Location) const;
+    void SampleControl(TConstArrayView<FVector> Allies, TConstArrayView<FVector> Rivals);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")
 	FFieldCommandResult AddMemberToTransit(const FGuid& BattalionId, const FGuid& MemberId);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")
@@ -333,7 +350,8 @@ public:
 	bool ToggleFrontlineSample();
 
 private:
-	void UpdateClock();
+	FFieldControlGrid Control;
+    void UpdateClock();
 	void AdvancePhase();
 	float DurationForPhase() const;
 	TWeakObjectPtr<UWorld> ClockWorld;

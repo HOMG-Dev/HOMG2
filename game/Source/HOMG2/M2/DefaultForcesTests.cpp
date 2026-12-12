@@ -86,6 +86,8 @@ bool FM2DefaultForcesTest::RunTest(const FString&)
         FirstSession->ConfigureAndStartClock(FirstGameWorld, 50.f, 60.f, 10.f, true));
 
     const FFieldMatchSnapshot FirstSnapshot = FirstSession->GetSnapshot();
+    TestTrue(TEXT("Deployment projects live Mass control rather than fixture lines"),
+        !FirstSnapshot.bSampleMap && FirstSnapshot.Frontline.IsEmpty() && !FirstSnapshot.OwnFrontEdges.IsEmpty());
     TestEqual(TEXT("M2 begins in Deployment"), FirstSnapshot.Phase, EFieldMatchPhase::Deployment);
     if (!TestEqual(TEXT("M2 has two battalions"), FirstSnapshot.Battalions.Num(), 2) ||
         !TestEqual(TEXT("Vanguard has six members"), FirstSnapshot.Battalions[0].Members.Num(), 6) ||

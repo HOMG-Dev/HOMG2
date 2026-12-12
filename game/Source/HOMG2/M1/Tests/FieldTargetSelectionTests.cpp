@@ -40,9 +40,9 @@ bool FFieldTargetSelectionTest::RunTest(const FString&)
 	TestTrue(TEXT("Seed an earlier committed order"), Session->SetTestCommittedBattalionOrder(BattalionId, LastCommittedTarget));
 	const FFieldBattalionOrderSnapshot CommittedBefore = Session->GetSnapshot().CommittedBattalionOrders[0];
 	TestEqual(TEXT("Friendly-side ground previews as defense"),
-		UFieldMatchSession::ClassifyBattalionOrderTarget(FVector(-1200.0f, 300.0f, 0.0f)), EFieldBattalionOrderType::Defend);
+		Session->ClassifyBattalionOrderTarget(FVector(-1200.0f, 300.0f, 0.0f)), EFieldBattalionOrderType::Defend);
 	TestEqual(TEXT("Enemy-side ground previews as attack"),
-		UFieldMatchSession::ClassifyBattalionOrderTarget(FVector(1200.0f, 300.0f, 0.0f)), EFieldBattalionOrderType::Attack);
+		Session->ClassifyBattalionOrderTarget(FVector(1200.0f, 300.0f, 0.0f)), EFieldBattalionOrderType::Attack);
 
 	TestTrue(TEXT("Select battalion"), Controller->SelectBattalion(BattalionId));
 	TestTrue(TEXT("Enter target selection"), Session->BeginBattalionTargetSelection(BattalionId).Succeeded());

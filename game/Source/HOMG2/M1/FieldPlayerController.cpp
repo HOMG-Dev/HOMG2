@@ -254,7 +254,7 @@ bool AFieldPlayerController::GetBattalionTargetPreview(FVector& OutLocation, EFi
 		return false;
 	}
 	OutLocation = Candidate;
-	OutType = UFieldMatchSession::ClassifyBattalionOrderTarget(Candidate);
+	OutType = MatchSession->ClassifyBattalionOrderTarget(Candidate);
 	return true;
 }
 

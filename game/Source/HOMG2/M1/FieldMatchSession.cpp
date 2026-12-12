@@ -158,7 +158,9 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 		State.VisibleIntel.Add({FVector(900.0f, 450.0f, 30.0f), NSLOCTEXT("FieldMatch", "Contact", "Contact")});
 	}
 	State.HistoricalIntel.Reset();
-	State.Frontline = {
+	Control = {};
+	State.bSampleMap = !bIncludeOpposingBattalion;
+	if (State.bSampleMap) State.Frontline = {
 		FVector(-4200.0f, -850.0f, 35.0f), FVector(-1800.0f, -250.0f, 35.0f),
 		FVector(400.0f, -500.0f, 35.0f), FVector(2900.0f, 250.0f, 35.0f)
 	};
@@ -300,6 +302,7 @@ bool UFieldMatchSession::SetTestDetailsAuthorization(const bool bAuthorized)
 		return false;
 	}
 	State.bDetailsAuthorized = bAuthorized;
+    if (!State.bSampleMap) State.OwnFrontEdges = bAuthorized ? Control.ProjectEdges(false) : TArray<FVector>{};
 	if (!bAuthorized)
 	{
 		State.TargetSelectionBattalionId.Invalidate();
@@ -375,8 +378,13 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 	return Result;
 }
 
-EFieldBattalionOrderType UFieldMatchSession::ClassifyBattalionOrderTarget(const FVector& Location)
+EFieldBattalionOrderType UFieldMatchSession::ClassifyBattalionOrderTarget(const FVector& Location) const
 {
+    if (!State.bSampleMap)
+    {
+        const bool bEast = State.Battalions.IsValidIndex(1) && State.TargetSelectionBattalionId == State.Battalions[1].Id;
+        return State.bDetailsAuthorized && Control.Owns(Control.Cell(Location), bEast) ? EFieldBattalionOrderType::Defend : EFieldBattalionOrderType::Attack;
+    }
 	// The fixture battalion starts west of the center line; east-side cells are the enemy test area.
 	return Location.X < 0.0f ? EFieldBattalionOrderType::Defend : EFieldBattalionOrderType::Attack;
 }
@@ -632,6 +640,7 @@ FFieldCommandResult UFieldMatchSession::RemoveMemberFromBattalion(const FGuid& B
 
 bool UFieldMatchSession::ToggleFrontlineSample()
 {
+	if (!State.bSampleMap) return false;
 	State.FrontlineSample = State.FrontlineSample == 0 ? 1 : 0;
 	State.Frontline = State.FrontlineSample == 0
 		? TArray<FVector>{FVector(-4200.0f, -850.0f, 35.0f), FVector(-1800.0f, -250.0f, 35.0f), FVector(400.0f, -500.0f, 35.0f), FVector(2900.0f, 250.0f, 35.0f)}
