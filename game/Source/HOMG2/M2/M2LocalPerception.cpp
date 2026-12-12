@@ -3,6 +3,7 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "M2/M2SceneService.h"
+#include "M2/M2TacticalDecision.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "Stats/Stats.h"
@@ -42,6 +43,8 @@ FString CandidateKindText(const EM2LocalCandidateKind Kind)
         return TEXT("SeekCover");
     case EM2LocalCandidateKind::Disengage:
         return TEXT("Disengage");
+    case EM2LocalCandidateKind::PeekFromCover:
+        return TEXT("PeekFromCover");
     default:
         return TEXT("Hold");
     }
@@ -133,6 +136,15 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
         Observation.ObserverLocation = Observer.Location;
         Observation.ObservationRadius = ObservationRadius;
         Observation.bSceneBacked = true;
+        if (const UM2TacticalDecisionSubsystem* Tactical = GetWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>())
+        {
+            if (const FM2BattalionOrder* Order = Tactical->FindBattalionOrder(Observer.BattalionId);
+                Order && Order->bUseFormationLanes && Order->Type == EM2BattalionOrderType::Attack)
+            {
+                Observation.bHasExpectedThreatDirection = true;
+                Observation.ExpectedThreatLocation = Order->TargetLocation;
+            }
+        }
 
         for (const FUnitSimulationSnapshot& Candidate : Samples)
         {
@@ -199,6 +211,8 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
             }
             return Left.Member.MemberId < Right.Member.MemberId;
         });
+        Observation.bHasLocalOccludedThreat = !Observation.EnemyObservations.IsEmpty() &&
+            Observation.VisibleEnemies.IsEmpty();
         Observation.VisibleEnemies.Sort([](const FM2LocalObservedMember& Left, const FM2LocalObservedMember& Right)
         {
             if (!FMath::IsNearlyEqual(Left.Distance, Right.Distance, 0.01f))
@@ -255,6 +269,41 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
 
     if (Observation.VisibleEnemies.IsEmpty())
     {
+        if (Observation.bHasExpectedThreatDirection && Observation.bHasLocalOccludedThreat)
+        {
+            TArray<FVector> OccupiedLocations;
+            OccupiedLocations.Reserve(Samples.Num() - 1);
+            for (const FUnitSimulationSnapshot& Sample : Samples)
+            {
+                if (Sample.MemberId != Observation.ObserverId && Sample.CurrentHealth > 0.f)
+                    OccupiedLocations.Add(Sample.Location);
+            }
+            TArray<FM2CoverApproachCandidateSnapshot> CoverCandidates;
+            TArray<FM2CoverCandidateDiagnosticSnapshot> CoverDiagnostics;
+            if (const AM2SceneService* Scene = SceneService.Get())
+            {
+                Scene->QueryPotentialCoverCandidates(Observation.ObserverLocation,
+                    Observation.ExpectedThreatLocation, OccupiedLocations, MaxCoverSearchDistance,
+                    CoverCandidates, CoverDiagnostics);
+            }
+            for (const FM2CoverCandidateDiagnosticSnapshot& Source : CoverDiagnostics)
+            {
+                FM2LocalCoverDiagnostic& Diagnostic = Observation.CoverDiagnostics.AddDefaulted_GetRef();
+                Diagnostic.CoverId = Source.CoverId;
+                Diagnostic.CoverLocation = Source.CoverLocation;
+                Diagnostic.ApproachLocation = Source.ApproachLocation;
+                Diagnostic.DistanceFromObserver = Source.DistanceFromObserver;
+                Diagnostic.Status = Source.Status;
+                Diagnostic.Reason = Source.Reason;
+            }
+            for (const FM2CoverApproachCandidateSnapshot& Candidate : CoverCandidates)
+            {
+                AddCandidate(Observation, EM2LocalCandidateKind::SeekCover, Candidate.ApproachLocation, true,
+                    FString::Printf(TEXT("seek-cover:blocks-expected-threat:%s"),
+                        *Candidate.CoverId.ToString(EGuidFormats::Short)), FGuid(), Candidate.CoverId,
+                    true, true, TEXT("cover-path+los-valid-from-command-direction"), Candidate.DistanceFromObserver);
+            }
+        }
         AddCandidate(Observation, EM2LocalCandidateKind::Advance, Observation.ObserverLocation, false,
             TEXT("advance:no-visible-threat"));
         AddCandidate(Observation, EM2LocalCandidateKind::ApproachVisibleThreat, Observation.ObserverLocation,
@@ -338,8 +387,26 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
         Observation.CoverDiagnostics.Add(MoveTemp(Diagnostic));
     }
 
+    const FUnitSimulationSnapshot* ObserverSample = Samples.FindByPredicate(
+        [&Observation](const FUnitSimulationSnapshot& Sample)
+        {
+            return Sample.MemberId == Observation.ObserverId;
+        });
     for (const FM2CoverApproachCandidateSnapshot& Candidate : CoverCandidates)
     {
+        ++Observation.PotentialCoverCount;
+        if (Candidate.bHasFiringLocation) ++Observation.FiringPositionCount;
+        const float ObservedWeaponRange = ObserverSample
+            ? FMath::Max(ObserverSample->Equipment.Range, 0.f) : 0.f;
+        const bool bFiringPositionInRange = Candidate.bHasFiringLocation && ObservedWeaponRange > 0.f &&
+            FVector::Dist2D(Candidate.FiringLocation, NearestThreat.Location) <= ObservedWeaponRange;
+        // Autonomous contact orders advance to the effective engagement band first.
+        // Occupying a distant cover with no reachable firing point would pin both sides
+        // behind separate lines and prevent the contact from ever developing.
+        if (Observation.bHasExpectedThreatDirection && !bFiringPositionInRange)
+        {
+            continue;
+        }
         AddCandidate(Observation, EM2LocalCandidateKind::SeekCover, Candidate.ApproachLocation, true,
             FString::Printf(TEXT("seek-cover:blocks-visible-threat:%s:%s"),
                 *Candidate.CoverId.ToString(EGuidFormats::Short),
@@ -347,6 +414,29 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
             NearestThreat.MemberId, Candidate.CoverId, true, true,
             FString::Printf(TEXT("cover-path+los-valid distance=%.1f"), Candidate.DistanceFromObserver),
             Candidate.DistanceFromObserver);
+
+        constexpr float CoverArrivalTolerance = 160.f;
+        const bool bAtProtectedApproach = FVector::Dist2D(Observation.ObserverLocation,
+            Candidate.ApproachLocation) <= CoverArrivalTolerance;
+        const FVector& ThreatForPeek = Observation.VisibleEnemies.IsEmpty()
+            ? Observation.ExpectedThreatLocation : NearestThreat.Location;
+        const bool bPeekInWeaponRange = ObserverSample && Candidate.bHasFiringLocation &&
+            ObserverSample->Equipment.Range > 0.f &&
+            FVector::Dist2D(Candidate.FiringLocation, ThreatForPeek) <= ObserverSample->Equipment.Range;
+        Observation.AtProtectedApproachCount += bAtProtectedApproach ? 1 : 0;
+        Observation.FiringPositionInRangeCount += bPeekInWeaponRange ? 1 : 0;
+        const bool bCanPeekForKnownContact = !Observation.VisibleEnemies.IsEmpty() ||
+            Observation.bHasLocalOccludedThreat;
+        if (bAtProtectedApproach && bPeekInWeaponRange && bCanPeekForKnownContact)
+        {
+            AddCandidate(Observation, EM2LocalCandidateKind::PeekFromCover, Candidate.FiringLocation, true,
+                FString::Printf(TEXT("peek-from-cover:validated-los:%s"),
+                    *Candidate.CoverId.ToString(EGuidFormats::Short)),
+                Observation.VisibleEnemies.IsEmpty() ? FGuid() : NearestThreat.MemberId,
+                Candidate.CoverId, true, true,
+                TEXT("one-step-firing-peek-has-clear-los-and-return-cover"),
+                FVector::Dist2D(Observation.ObserverLocation, Candidate.FiringLocation));
+        }
     }
     if (CoverCandidates.IsEmpty())
     {

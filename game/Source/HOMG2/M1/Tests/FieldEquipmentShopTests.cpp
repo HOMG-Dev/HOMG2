@@ -74,6 +74,17 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 		AfterKeyRefresh.EquipmentShopOffers[0].Kind);
 	TestEqual(TEXT("Key repeat emits no notification"), ChangesA, 1);
 
+	const FFieldMatchSnapshot BeforeUnrelatedKeys = SessionA->GetSnapshot();
+	const FInputKeyEventArgs ShiftPress = FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift, IE_Pressed, 1.0f);
+	ControllerA->InputKey(ShiftPress);
+	const FInputKeyEventArgs PanDPress = FInputKeyEventArgs::CreateSimulated(EKeys::D, IE_Pressed, 1.0f);
+	ControllerA->InputKey(PanDPress);
+	const FFieldMatchSnapshot AfterUnrelatedKeys = SessionA->GetSnapshot();
+	TestEqual(TEXT("Shift does not refresh the equipment shop"), AfterUnrelatedKeys.Gold, BeforeUnrelatedKeys.Gold);
+	TestEqual(TEXT("D camera pan does not refresh the equipment shop"),
+		AfterUnrelatedKeys.EquipmentShopOffers[0].Kind, BeforeUnrelatedKeys.EquipmentShopOffers[0].Kind);
+	TestEqual(TEXT("Unrelated keys emit no shop notification"), ChangesA, 1);
+
 	TestTrue(TEXT("Second player refreshes through the shared controller operation"), ControllerB->RefreshEquipmentShop());
 	TestEqual(TEXT("Second player pays independently"), SessionB->GetSnapshot().Gold,
 		InitialB.Gold - UFieldMatchSession::EquipmentShopRefreshCost);

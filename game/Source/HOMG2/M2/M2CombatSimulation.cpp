@@ -27,6 +27,19 @@ uint32 MixGuidValue(uint32 Hash, const FGuid& Guid)
     return Hash;
 }
 
+FVector ComputeScatterOffset(const uint32 StepSeed, const int32 StepIndex,
+    const FGuid& ShooterId, const FGuid& TargetId, const float ScatterRadius)
+{
+    if (!FMath::IsFinite(ScatterRadius) || ScatterRadius <= 0.f) return FVector::ZeroVector;
+    uint32 Hash = MixGuidValue(MixGuidValue(CombatFnvOffset, ShooterId), TargetId);
+    Hash = MixValue(Hash, StepSeed);
+    Hash = MixValue(Hash, static_cast<uint32>(StepIndex));
+    FRandomStream ScatterRandom(static_cast<int32>(Hash));
+    const float Angle = ScatterRandom.FRandRange(0.f, 2.f * PI);
+    const float Radius = FMath::Sqrt(ScatterRandom.FRand()) * ScatterRadius;
+    return FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.f);
+}
+
 bool IsOpposingTeam(EUnitTeam Left, EUnitTeam Right)
 {
     return (Left == EUnitTeam::Vanguard && Right == EUnitTeam::Opposition) ||
@@ -86,6 +99,15 @@ bool UM2CombatSimulationSubsystem::Configure(AM2SceneService* InSceneService,
     }
     if (InConfiguration.DirectFireCooldownSteps <= 0 ||
         InConfiguration.AreaEffectCooldownSteps <= 0 ||
+        !FMath::IsFinite(InConfiguration.MinimumHitProbability) || InConfiguration.MinimumHitProbability < 0.f || InConfiguration.MinimumHitProbability > 1.f ||
+        !FMath::IsFinite(InConfiguration.HitProbabilityAtMaximumRange) || InConfiguration.HitProbabilityAtMaximumRange < 0.f || InConfiguration.HitProbabilityAtMaximumRange > 1.f ||
+        !FMath::IsFinite(InConfiguration.MovingShooterHitMultiplier) || InConfiguration.MovingShooterHitMultiplier < 0.f || InConfiguration.MovingShooterHitMultiplier > 1.f ||
+        !FMath::IsFinite(InConfiguration.MovingTargetHitMultiplier) || InConfiguration.MovingTargetHitMultiplier < 0.f || InConfiguration.MovingTargetHitMultiplier > 1.f ||
+        !FMath::IsFinite(InConfiguration.MinimumOrganizationHitMultiplier) || InConfiguration.MinimumOrganizationHitMultiplier < 0.f || InConfiguration.MinimumOrganizationHitMultiplier > 1.f ||
+        !FMath::IsFinite(InConfiguration.DirectFireDispersionRangeMultiplier) ||
+        InConfiguration.DirectFireDispersionRangeMultiplier < 0.f ||
+        InConfiguration.DirectFireDispersionRangeMultiplier > 5.f ||
+        !FMath::IsFinite(InConfiguration.MovementDetectionDistance) || InConfiguration.MovementDetectionDistance <= 0.f ||
         InConfiguration.ProjectileRingCapacity <= 0 ||
         InConfiguration.DamageRingCapacity <= 0 ||
         InConfiguration.DiagnosticRingCapacity <= 0)
@@ -109,6 +131,20 @@ bool UM2CombatSimulationSubsystem::IsConfigured() const
     return bConfigured && IsValid(SceneService.Get()) &&
         Configuration.DirectFireCooldownSteps > 0 &&
         Configuration.AreaEffectCooldownSteps > 0 &&
+        FMath::IsFinite(Configuration.MinimumHitProbability) &&
+        Configuration.MinimumHitProbability >= 0.f && Configuration.MinimumHitProbability <= 1.f &&
+        FMath::IsFinite(Configuration.HitProbabilityAtMaximumRange) &&
+        Configuration.HitProbabilityAtMaximumRange >= 0.f && Configuration.HitProbabilityAtMaximumRange <= 1.f &&
+        FMath::IsFinite(Configuration.MovingShooterHitMultiplier) &&
+        Configuration.MovingShooterHitMultiplier >= 0.f && Configuration.MovingShooterHitMultiplier <= 1.f &&
+        FMath::IsFinite(Configuration.MovingTargetHitMultiplier) &&
+        Configuration.MovingTargetHitMultiplier >= 0.f && Configuration.MovingTargetHitMultiplier <= 1.f &&
+        FMath::IsFinite(Configuration.MinimumOrganizationHitMultiplier) &&
+        Configuration.MinimumOrganizationHitMultiplier >= 0.f && Configuration.MinimumOrganizationHitMultiplier <= 1.f &&
+        FMath::IsFinite(Configuration.DirectFireDispersionRangeMultiplier) &&
+        Configuration.DirectFireDispersionRangeMultiplier >= 0.f &&
+        Configuration.DirectFireDispersionRangeMultiplier <= 5.f &&
+        FMath::IsFinite(Configuration.MovementDetectionDistance) && Configuration.MovementDetectionDistance > 0.f &&
         Configuration.ProjectileRingCapacity > 0 &&
         Configuration.DamageRingCapacity > 0 &&
         Configuration.DiagnosticRingCapacity > 0;
@@ -121,6 +157,8 @@ void UM2CombatSimulationSubsystem::ResetRun()
     DamageEvents.Reset();
     Diagnostics.Reset();
     LastFireStepByShooter.Reset();
+    PreviousFireLocations.Reset();
+    MovingThisStep.Reset();
     ResolvedProjectileIds.Reset();
     DamageEventIds.Reset();
     NextDiagnosticOrdinal = 0;
@@ -134,6 +172,46 @@ void UM2CombatSimulationSubsystem::ResetRun()
     DamageChecksum = MixValue(CombatFnvOffset, 0xD1000002u);
     DiagnosticChecksum = MixValue(CombatFnvOffset, 0xD1000003u);
     CombatChecksum = MixValue(MixValue(ProjectileChecksum, DamageChecksum), DiagnosticChecksum);
+}
+
+bool UM2CombatSimulationSubsystem::IsMovingThisStep(const FGuid& MemberId) const
+{
+    return MovingThisStep.Contains(MemberId);
+}
+
+float UM2CombatSimulationSubsystem::ComputeHitProbability(const float BaseProbability,
+    const float Distance, const float Range, const float OrganizationRatio,
+    const bool bShooterMoving, const bool bTargetMoving,
+    const FM2CombatSimulationConfiguration& InConfiguration)
+{
+    if (!FMath::IsFinite(BaseProbability) || BaseProbability <= 0.f ||
+        !FMath::IsFinite(Distance) || Distance < 0.f ||
+        !FMath::IsFinite(Range) || Range <= 0.f || Distance > Range)
+    {
+        return 0.f;
+    }
+    // An authored 100% profile is reserved for deterministic fixtures and sandbox testing.
+    if (BaseProbability >= 1.f) return 1.f;
+    const float RangeFraction = FMath::Clamp(Distance / Range, 0.f, 1.f);
+    const float RangeFactor = FMath::Lerp(1.f, InConfiguration.HitProbabilityAtMaximumRange, RangeFraction);
+    const float OrganizationFactor = FMath::Lerp(InConfiguration.MinimumOrganizationHitMultiplier,
+        1.f, FMath::Clamp(OrganizationRatio, 0.f, 1.f));
+    const float ShooterMovementFactor = bShooterMoving ? InConfiguration.MovingShooterHitMultiplier : 1.f;
+    const float TargetMovementFactor = bTargetMoving ? InConfiguration.MovingTargetHitMultiplier : 1.f;
+    const float Modified = BaseProbability * RangeFactor * OrganizationFactor *
+        ShooterMovementFactor * TargetMovementFactor;
+    return FMath::Clamp(Modified, InConfiguration.MinimumHitProbability, 1.f);
+}
+
+float UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(const uint32 StepSeed,
+    const int32 StepIndex, const FGuid& ShooterId, const FGuid& TargetId)
+{
+    uint32 Hash = MixGuidValue(CombatFnvOffset, ShooterId);
+    Hash = MixGuidValue(Hash, TargetId);
+    Hash = MixValue(Hash, StepSeed);
+    Hash = MixValue(Hash, static_cast<uint32>(StepIndex));
+    FRandomStream Random(static_cast<int32>(Hash));
+    return Random.GetFraction();
 }
 
 uint32 UM2CombatSimulationSubsystem::ComputeStepSeed(uint32 BaseSeed, int32 StepIndex)
@@ -210,6 +288,19 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
 
     TArray<const FUnitSimulationSnapshot*> OrderedSamples;
     BuildOrderedSamples(Samples, OrderedSamples);
+    MovingThisStep.Reset();
+    const float MovementThresholdSquared = FMath::Square(Configuration.MovementDetectionDistance);
+    for (const FUnitSimulationSnapshot* Sample : OrderedSamples)
+    {
+        if (!Sample->MemberId.IsValid()) continue;
+        if (const FVector* PreviousLocation = PreviousFireLocations.Find(Sample->MemberId))
+        {
+            if (FVector::DistSquared2D(*PreviousLocation, Sample->Location) > MovementThresholdSquared)
+            {
+                MovingThisStep.Add(Sample->MemberId);
+            }
+        }
+    }
     const int64 AppendedProjectileCountBefore = TotalProjectileEventsAppended;
 
     struct FTargetCandidate
@@ -266,7 +357,10 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
         }
 
         const FUnitEquipmentProfile& Equipment = Shooter->Equipment;
-        if (!FMath::IsFinite(Equipment.Damage) || Equipment.Damage <= 0.f ||
+        if (!FMath::IsFinite(Equipment.HitProbability) || Equipment.HitProbability < 0.f ||
+            Equipment.HitProbability > 1.f || !FMath::IsFinite(Equipment.DispersionRadius) ||
+            Equipment.DispersionRadius < 0.f ||
+            !FMath::IsFinite(Equipment.Damage) || Equipment.Damage <= 0.f ||
             !FMath::IsFinite(Equipment.Range) || Equipment.Range <= 0.f ||
             (Equipment.Kind == EUnitEquipmentKind::AreaEffect &&
                 (!FMath::IsFinite(Equipment.Radius) || Equipment.Radius <= 0.f)) ||
@@ -338,11 +432,16 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
         Projectile.ShooterTeam = Shooter->Team;
         Projectile.PrimaryTargetId = PrimaryTarget->MemberId;
         Projectile.ShooterLocation = Shooter->Location;
-        Projectile.ImpactLocation = PrimaryTarget->Location;
+        Projectile.AimLocation = PrimaryTarget->Location;
+        Projectile.ImpactLocation = Projectile.AimLocation;
         Projectile.Damage = Equipment.Damage;
         Projectile.Range = Equipment.Range;
         Projectile.Radius = Shooter->Equipment.Kind == EUnitEquipmentKind::AreaEffect
             ? Equipment.Radius : 0.f;
+        Projectile.DispersionRadius = Equipment.DispersionRadius;
+        Projectile.ShotDistanceUU = FVector::Distance(Shooter->Location, PrimaryTarget->Location);
+        Projectile.ShooterOrganizationRatio = Shooter->MaximumOrganization > 0.f
+            ? FMath::Clamp(Shooter->CurrentOrganization / Shooter->MaximumOrganization, 0.f, 1.f) : 0.f;
         Projectile.Outcome = EM2CombatOutcome::NoDamage;
 
         if (ResolvedProjectileIds.Contains(Projectile.ProjectileId))
@@ -357,6 +456,10 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
         ResolveProjectile(Projectile, Samples);
     }
 
+    for (const FUnitSimulationSnapshot* Sample : OrderedSamples)
+    {
+        if (Sample->MemberId.IsValid()) PreviousFireLocations.Add(Sample->MemberId, Sample->Location);
+    }
     return TotalProjectileEventsAppended > AppendedProjectileCountBefore;
 }
 
@@ -400,13 +503,18 @@ bool UM2CombatSimulationSubsystem::ResolveProjectile(const FM2CombatProjectileEv
 
     const FUnitEquipmentProfile& Equipment = Shooter->Equipment;
     const float ExpectedRadius = Equipment.Kind == EUnitEquipmentKind::AreaEffect ? Equipment.Radius : 0.f;
-    if (!FMath::IsFinite(Equipment.Damage) || Equipment.Damage <= 0.f ||
+    if (!FMath::IsFinite(Equipment.HitProbability) || Equipment.HitProbability < 0.f ||
+        Equipment.HitProbability > 1.f || !FMath::IsFinite(Equipment.DispersionRadius) ||
+        Equipment.DispersionRadius < 0.f ||
+        !FMath::IsFinite(Equipment.Damage) || Equipment.Damage <= 0.f ||
         !FMath::IsFinite(Equipment.Range) || Equipment.Range <= 0.f ||
         !FMath::IsFinite(Equipment.Radius) || Equipment.Radius < 0.f ||
         (Equipment.Kind == EUnitEquipmentKind::AreaEffect && Equipment.Radius <= 0.f) ||
         !FMath::IsFinite(InProjectile.Damage) || InProjectile.Damage <= 0.f ||
         !FMath::IsFinite(InProjectile.Range) || InProjectile.Range <= 0.f ||
         !FMath::IsFinite(InProjectile.Radius) || InProjectile.Radius < 0.f ||
+        !FMath::IsFinite(InProjectile.DispersionRadius) || InProjectile.DispersionRadius < 0.f ||
+        !FMath::IsNearlyEqual(InProjectile.DispersionRadius, Equipment.DispersionRadius, 0.01f) ||
         !FMath::IsNearlyEqual(InProjectile.Damage, Equipment.Damage, 0.01f) ||
         !FMath::IsNearlyEqual(InProjectile.Range, Equipment.Range, 0.01f) ||
         !FMath::IsNearlyEqual(InProjectile.Radius, ExpectedRadius, 0.01f))
@@ -430,9 +538,10 @@ bool UM2CombatSimulationSubsystem::ResolveProjectile(const FM2CombatProjectileEv
         return Reject(EM2CombatDiagnosticCode::TargetInvalid,
             TEXT("primary-target-missing-dead-or-not-opposing"));
     }
-    if (!InProjectile.ImpactLocation.Equals(PrimaryTarget->Location, 0.01f))
+    if (!InProjectile.AimLocation.Equals(PrimaryTarget->Location, 0.01f) ||
+        !InProjectile.ImpactLocation.Equals(InProjectile.AimLocation, 0.01f))
     {
-        return Reject(EM2CombatDiagnosticCode::TargetInvalid, TEXT("impact-location-mismatch"));
+        return Reject(EM2CombatDiagnosticCode::TargetInvalid, TEXT("aim-or-initial-impact-location-mismatch"));
     }
     if (FVector::DistSquared(Shooter->Location, PrimaryTarget->Location) > FMath::Square(InProjectile.Range))
     {
@@ -478,8 +587,37 @@ bool UM2CombatSimulationSubsystem::ResolveProjectile(const FM2CombatProjectileEv
             return false;
         }
 
+        Projectile.bShooterMoving = IsMovingThisStep(Projectile.ShooterId);
+        Projectile.bTargetMoving = IsMovingThisStep(PrimaryTarget->MemberId);
+        Projectile.ShotDistanceUU = FVector::Distance(Shooter->Location, PrimaryTarget->Location);
+        Projectile.ShooterOrganizationRatio = Shooter->MaximumOrganization > 0.f
+            ? FMath::Clamp(Shooter->CurrentOrganization / Shooter->MaximumOrganization, 0.f, 1.f) : 0.f;
+        Projectile.HitProbability = ComputeHitProbability(Equipment.HitProbability,
+            Projectile.ShotDistanceUU, Equipment.Range, Projectile.ShooterOrganizationRatio,
+            Projectile.bShooterMoving, Projectile.bTargetMoving, Configuration);
+        Projectile.HitRoll = ComputeDeterministicHitRoll(static_cast<uint32>(Projectile.StepSeed),
+            Projectile.StepIndex, Projectile.ShooterId, PrimaryTarget->MemberId);
+        if (Projectile.HitRoll >= Projectile.HitProbability)
+        {
+            Projectile.DispersionRadius = FMath::Max(Equipment.DispersionRadius,
+                Projectile.ShotDistanceUU * Configuration.DirectFireDispersionRangeMultiplier);
+            Projectile.DispersionRadius = FMath::Max(50.f, Projectile.DispersionRadius);
+            Projectile.ImpactLocation = Projectile.AimLocation + ComputeScatterOffset(
+                static_cast<uint32>(Projectile.StepSeed), Projectile.StepIndex,
+                Projectile.ShooterId, PrimaryTarget->MemberId, Projectile.DispersionRadius);
+            Projectile.Outcome = EM2CombatOutcome::Missed;
+            Projectile.Diagnostic = FString::Printf(TEXT("direct-miss:p=%.4f:roll=%.4f"),
+                Projectile.HitProbability, Projectile.HitRoll);
+            AddDiagnostic(Projectile.StepIndex, Projectile.StepSeed, Projectile.ShooterId,
+                EM2CombatDiagnosticCode::Resolved, Projectile.PrimaryTargetId, Projectile.Diagnostic);
+            AppendProjectileEvent(Projectile);
+            return false;
+        }
+
+        Projectile.ImpactLocation = PrimaryTarget->Location;
         Projectile.Outcome = EM2CombatOutcome::Hit;
-        Projectile.Diagnostic = TEXT("resolved-direct-hit");
+        Projectile.Diagnostic = FString::Printf(TEXT("resolved-direct-hit:p=%.4f:roll=%.4f"),
+            Projectile.HitProbability, Projectile.HitRoll);
         Projectile.AffectedTargetIds.Add(PrimaryTarget->MemberId);
         AddDiagnostic(Projectile.StepIndex, Projectile.StepSeed, Projectile.ShooterId,
             EM2CombatDiagnosticCode::Resolved, Projectile.PrimaryTargetId, Projectile.Diagnostic);
@@ -502,6 +640,27 @@ bool UM2CombatSimulationSubsystem::ResolveProjectile(const FM2CombatProjectileEv
 
     if (Projectile.WeaponKind == EUnitEquipmentKind::AreaEffect)
     {
+        // Use the same range, movement and organization factors to choose whether the
+        // shell lands inside its configured dispersion footprint. A failed accuracy roll
+        // scatters it beyond the aimed blast radius; actual area damage still resolves at
+        // the resulting world impact, so it may strike another unit or harmless ground.
+        Projectile.bShooterMoving = IsMovingThisStep(Projectile.ShooterId);
+        Projectile.bTargetMoving = IsMovingThisStep(PrimaryTarget->MemberId);
+        Projectile.ShotDistanceUU = FVector::Distance(Shooter->Location, PrimaryTarget->Location);
+        Projectile.ShooterOrganizationRatio = Shooter->MaximumOrganization > 0.f
+            ? FMath::Clamp(Shooter->CurrentOrganization / Shooter->MaximumOrganization, 0.f, 1.f) : 0.f;
+        Projectile.HitProbability = ComputeHitProbability(Equipment.HitProbability,
+            Projectile.ShotDistanceUU, Equipment.Range, Projectile.ShooterOrganizationRatio,
+            Projectile.bShooterMoving, Projectile.bTargetMoving, Configuration);
+        Projectile.HitRoll = ComputeDeterministicHitRoll(static_cast<uint32>(Projectile.StepSeed),
+            Projectile.StepIndex, Projectile.ShooterId, PrimaryTarget->MemberId);
+        const bool bAccurateAim = Projectile.HitRoll < Projectile.HitProbability;
+        const float MissRadius = Projectile.Radius + FMath::Max(Projectile.DispersionRadius, 50.f);
+        const float ScatterRadius = bAccurateAim ? Projectile.DispersionRadius : MissRadius;
+        if (!bAccurateAim) Projectile.DispersionRadius = ScatterRadius;
+        Projectile.ImpactLocation = Projectile.AimLocation + ComputeScatterOffset(
+            static_cast<uint32>(Projectile.StepSeed), Projectile.StepIndex, Projectile.ShooterId,
+            PrimaryTarget->MemberId, ScatterRadius);
         TArray<const FUnitSimulationSnapshot*> OrderedSamples;
         BuildOrderedSamples(Samples, OrderedSamples);
         struct FAreaTarget
@@ -549,7 +708,8 @@ bool UM2CombatSimulationSubsystem::ResolveProjectile(const FM2CombatProjectileEv
         }
 
         Projectile.Outcome = EM2CombatOutcome::Hit;
-        Projectile.Diagnostic = FString::Printf(TEXT("resolved-area-hit:targets=%d"), AreaTargets.Num());
+        Projectile.Diagnostic = FString::Printf(TEXT("resolved-area-impact:targets=%d:p=%.4f:roll=%.4f:accurate=%d"),
+            AreaTargets.Num(), Projectile.HitProbability, Projectile.HitRoll, bAccurateAim ? 1 : 0);
         for (const FAreaTarget& Target : AreaTargets)
         {
             Projectile.AffectedTargetIds.Add(Target.Sample->MemberId);
@@ -681,10 +841,18 @@ void UM2CombatSimulationSubsystem::HashProjectileEvent(const FM2CombatProjectile
         ProjectileChecksum = MixGuidValue(ProjectileChecksum, TargetId);
     }
     ProjectileChecksum = MixVector(ProjectileChecksum, Event.ShooterLocation);
+    ProjectileChecksum = MixVector(ProjectileChecksum, Event.AimLocation);
     ProjectileChecksum = MixVector(ProjectileChecksum, Event.ImpactLocation);
     ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.Damage * 1000.f)));
     ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.Range * 1000.f)));
     ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.Radius * 1000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.HitProbability * 1000000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.HitRoll * 1000000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.DispersionRadius * 1000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.ShotDistanceUU * 1000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(FMath::RoundToInt(Event.ShooterOrganizationRatio * 1000000.f)));
+    ProjectileChecksum = MixValue(ProjectileChecksum, Event.bShooterMoving ? 1u : 0u);
+    ProjectileChecksum = MixValue(ProjectileChecksum, Event.bTargetMoving ? 1u : 0u);
     ProjectileChecksum = MixValue(ProjectileChecksum, static_cast<uint32>(Event.Outcome));
     ProjectileChecksum = MixGuidValue(ProjectileChecksum, Event.BlockingSceneId);
     ProjectileChecksum = MixValue(ProjectileChecksum, GetTypeHash(Event.BlockingActorName));
@@ -749,12 +917,17 @@ FString UM2CombatSimulationSubsystem::GetCombatTranscript() const
     for (const FM2CombatProjectileEvent& Event : ProjectileEvents)
     {
         Transcript += FString::Printf(
-            TEXT("P|%s|S%d|SEED=%08X|SHOOTER=%s|K=%s|TARGET=%s|IMPACT=(%.3f,%.3f,%.3f)|D=%.3f|R=%.3f|AR=%.3f|OUT=%s|BLOCK=%s:%s|AFFECTED=%d|DETAIL=%s\n"),
+            TEXT("P|%s|S%d|SEED=%08X|SHOOTER=%s|K=%s|TARGET=%s|AIM=(%.3f,%.3f,%.3f)|IMPACT=(%.3f,%.3f,%.3f)|D=%.3f|R=%.3f|AR=%.3f|P=%.4f|ROLL=%.4f|DISP=%.1f|DIST=%.1fUU|ORG=%.4f|MOVE=%d/%d|OUT=%s|BLOCK=%s:%s|AFFECTED=%d|DETAIL=%s\n"),
             *Event.ProjectileId.ToString(EGuidFormats::Short), Event.StepIndex, static_cast<uint32>(Event.StepSeed),
             *Event.ShooterId.ToString(EGuidFormats::Short), *WeaponKindText(Event.WeaponKind),
-            *Event.PrimaryTargetId.ToString(EGuidFormats::Short), Event.ImpactLocation.X,
-            Event.ImpactLocation.Y, Event.ImpactLocation.Z, Event.Damage, Event.Range, Event.Radius,
-            *OutcomeText(Event.Outcome), *Event.BlockingSceneId.ToString(EGuidFormats::Short),
+            *Event.PrimaryTargetId.ToString(EGuidFormats::Short),
+            Event.AimLocation.X, Event.AimLocation.Y, Event.AimLocation.Z,
+            Event.ImpactLocation.X, Event.ImpactLocation.Y, Event.ImpactLocation.Z,
+            Event.Damage, Event.Range, Event.Radius,
+            Event.HitProbability, Event.HitRoll, Event.DispersionRadius,
+            Event.ShotDistanceUU, Event.ShooterOrganizationRatio,
+            Event.bShooterMoving ? 1 : 0,
+            Event.bTargetMoving ? 1 : 0, *OutcomeText(Event.Outcome), *Event.BlockingSceneId.ToString(EGuidFormats::Short),
             *Event.BlockingActorName, Event.AffectedTargetIds.Num(), *Event.Diagnostic);
     }
     for (const FM2CombatDamageEvent& Event : DamageEvents)
@@ -789,6 +962,7 @@ FString UM2CombatSimulationSubsystem::OutcomeText(EM2CombatOutcome Outcome)
     switch (Outcome)
     {
     case EM2CombatOutcome::Hit: return TEXT("Hit");
+    case EM2CombatOutcome::Missed: return TEXT("Missed");
     case EM2CombatOutcome::Blocked: return TEXT("Blocked");
     case EM2CombatOutcome::NoDamage: return TEXT("NoDamage");
     default: return TEXT("Unknown");

@@ -298,6 +298,12 @@ struct FM2CoverApproachCandidateSnapshot
     FVector ApproachLocation = FVector::ZeroVector;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    FVector FiringLocation = FVector::ZeroVector;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
+    bool bHasFiringLocation = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Perception")
     float DistanceFromObserver = 0.f;
 };
 

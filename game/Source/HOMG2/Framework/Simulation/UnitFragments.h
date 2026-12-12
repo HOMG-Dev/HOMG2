@@ -83,4 +83,10 @@ struct FUnitEquipmentFragment : public FMassFragment
 
     UPROPERTY()
     float Radius = 0.f;
+
+    UPROPERTY()
+    float HitProbability = 0.10f;
+
+    UPROPERTY()
+    float DispersionRadius = 0.f;
 };

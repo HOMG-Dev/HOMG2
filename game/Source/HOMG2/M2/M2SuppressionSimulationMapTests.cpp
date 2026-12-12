@@ -8,6 +8,7 @@
 #include "Framework/Simulation/UnitModel.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2BehaviorEvidence.h"
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
@@ -87,6 +88,7 @@ FUnitEquipmentProfile MakeC4Equipment(const float Damage, const float Range)
     Equipment.Damage = Damage;
     Equipment.Range = Range;
     Equipment.Radius = 0.f;
+    Equipment.HitProbability = 1.f;
     return Equipment;
 }
 
@@ -888,6 +890,22 @@ bool FC4SuppressionPIEScenarioCommand::Update()
         RunEvidence.TerminalChecksum = Simulation->GetTerminalStateChecksum();
         RunEvidence.SuppressionTranscript = Suppression->GetStateTranscript();
         EvidenceBySeed.Add(RunEvidence);
+        const FString C4Evidence = FString::Printf(
+            TEXT("seed=%u\ndisengaging=%d\ncontrolled=%d\nfirst_cover=%s\nreplacement_cover=%s\ncover_revision=%d\nobstacle_revision=%d\nreplans_at_cover=%d\nreplans_after_obstacle=%d\nreorganization_events=%d\nreengaged_events=%d\nreorganize_fire_events=%d\nreorganization_move_uu=%.1f\norganization=%.2f/%.2f->%.2f\n"),
+            RunEvidence.Seed, RunEvidence.DisengagingMembers, RunEvidence.ControlledMembers,
+            *RunEvidence.FirstDisabledCover.ToString(EGuidFormats::DigitsWithHyphens),
+            *RunEvidence.CoverAfterDisable.ToString(EGuidFormats::DigitsWithHyphens),
+            RunEvidence.CoverReselectRevision, RunEvidence.ObstacleRevision,
+            RunEvidence.NavigationReplansAtCover, RunEvidence.NavigationReplansAfterObstacle,
+            RunEvidence.ReorganizationEvents, RunEvidence.ReengagedEvents, RunEvidence.ReorganizeFireEvents,
+            RunEvidence.ReorganizeMovementDistance, RunEvidence.OrganizationBeforeReengage,
+            RunEvidence.MaxOrganization, RunEvidence.OrganizationAfterReengage) +
+            TEXT("\n--SUPPRESSION--\n") + RunEvidence.SuppressionTranscript +
+            TEXT("\n--TACTICAL--\n") + Tactical->GetDecisionTranscript() +
+            TEXT("\n--NAVIGATION--\n") + Navigation->GetEventTranscript() +
+            TEXT("\n--COMBAT--\n") + Combat->GetCombatTranscript();
+        Test.TestTrue(TEXT("C4 saves retreat, cover, navigation, and reorganization events"),
+            M2BehaviorEvidence::SaveRun(FString::Printf(TEXT("C4_seed_%08X"), RunEvidence.Seed), C4Evidence));
         CleanupScenario();
         Stage = 4;
         return false;

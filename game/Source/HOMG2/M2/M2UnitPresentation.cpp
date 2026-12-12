@@ -367,6 +367,11 @@ void AM2UnitPresentation::HandleProjectileEvent(const FM2CombatProjectileEvent& 
         ImpactText = FString::Printf(TEXT("%s HIT"), *Weapon);
         ImpactColor = FLinearColor(1.f, 0.32f, 0.05f, 1.f);
     }
+    else if (Event.Outcome == EM2CombatOutcome::Missed)
+    {
+        ImpactText = FString::Printf(TEXT("MISS %.0f%%"), Event.HitProbability * 100.f);
+        ImpactColor = FLinearColor(0.72f, 0.82f, 0.95f, 1.f);
+    }
     else if (Event.Outcome == EM2CombatOutcome::Blocked)
     {
         ImpactText = TEXT("BLOCKED");

@@ -220,13 +220,21 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         TestTrue(TEXT("Command Advance carries independent target reachability diagnostic"),
             AggressiveAdvance->CandidateReason.Contains(TEXT("command-path")));
     }
-    const FM2TacticalScoreComponent* AggressiveAdvancePush = nullptr;
-    const FM2TacticalScoreComponent* AggressiveCoverPush = nullptr;
-    const FM2TacticalScoreComponent* AggressiveCoverAffinity = nullptr;
+    FM2TacticalScoreComponent AggressiveAdvancePush;
+    FM2TacticalScoreComponent AggressiveCoverPush;
+    FM2TacticalScoreComponent AggressiveCoverAffinity;
+    bool bHasAggressiveAdvancePush = false;
+    bool bHasAggressiveCoverPush = false;
+    bool bHasAggressiveCoverAffinity = false;
     if (AggressiveAdvance)
     {
-        AggressiveAdvancePush = FindComponent(*AggressiveAdvance, TEXT("push_preference"));
-        TestNotNull(TEXT("Aggressive Advance push-preference component exists"), AggressiveAdvancePush);
+        const FM2TacticalScoreComponent* AdvancePushComponent = FindComponent(*AggressiveAdvance, TEXT("push_preference"));
+        TestNotNull(TEXT("Aggressive Advance push-preference component exists"), AdvancePushComponent);
+        if (AdvancePushComponent)
+        {
+            AggressiveAdvancePush = *AdvancePushComponent;
+            bHasAggressiveAdvancePush = true;
+        }
         for (const FM2TacticalScoreComponent& Component : AggressiveAdvance->Components)
         {
             TestTrue(FString::Printf(TEXT("%s component is raw*weight"), *Component.Name),
@@ -235,10 +243,20 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     }
     if (AggressiveCover)
     {
-        AggressiveCoverPush = FindComponent(*AggressiveCover, TEXT("push_preference"));
-        AggressiveCoverAffinity = FindComponent(*AggressiveCover, TEXT("cover_preference"));
-        TestNotNull(TEXT("Aggressive SeekCover push-preference component exists"), AggressiveCoverPush);
-        TestNotNull(TEXT("Aggressive SeekCover cover-affinity component exists"), AggressiveCoverAffinity);
+        const FM2TacticalScoreComponent* Push = FindComponent(*AggressiveCover, TEXT("push_preference"));
+        const FM2TacticalScoreComponent* Affinity = FindComponent(*AggressiveCover, TEXT("cover_preference"));
+        TestNotNull(TEXT("Aggressive SeekCover push-preference component exists"), Push);
+        TestNotNull(TEXT("Aggressive SeekCover cover-affinity component exists"), Affinity);
+        if (Push)
+        {
+            AggressiveCoverPush = *Push;
+            bHasAggressiveCoverPush = true;
+        }
+        if (Affinity)
+        {
+            AggressiveCoverAffinity = *Affinity;
+            bHasAggressiveCoverAffinity = true;
+        }
     }
 
     Utility->ResetRun();
@@ -277,32 +295,32 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         TestNotNull(TEXT("Conservative SeekCover cover-affinity component exists"), ConservativeCoverAffinity);
     }
 
-    if (AggressiveAdvancePush && ConservativeAdvancePush)
+    if (bHasAggressiveAdvancePush && ConservativeAdvancePush)
     {
-        TestEqual(TEXT("Advance push raw feature is tactic-independent"), AggressiveAdvancePush->RawValue, 1.f);
+        TestEqual(TEXT("Advance push raw feature is tactic-independent"), AggressiveAdvancePush.RawValue, 1.f);
         TestEqual(TEXT("Advance push raw feature remains identical for Conservative"), ConservativeAdvancePush->RawValue, 1.f);
         TestTrue(TEXT("Tactic changes Advance push weight"), !FMath::IsNearlyEqual(
-            AggressiveAdvancePush->Weight, ConservativeAdvancePush->Weight, 0.0001f));
+            AggressiveAdvancePush.Weight, ConservativeAdvancePush->Weight, 0.0001f));
         TestTrue(TEXT("Tactic changes Advance push contribution"), !FMath::IsNearlyEqual(
-            AggressiveAdvancePush->Contribution, ConservativeAdvancePush->Contribution, 0.0001f));
+            AggressiveAdvancePush.Contribution, ConservativeAdvancePush->Contribution, 0.0001f));
     }
-    if (AggressiveCoverPush && ConservativeCoverPush)
+    if (bHasAggressiveCoverPush && ConservativeCoverPush)
     {
-        TestEqual(TEXT("SeekCover push raw feature is tactic-independent"), AggressiveCoverPush->RawValue, -1.f);
+        TestEqual(TEXT("SeekCover push raw feature is tactic-independent"), AggressiveCoverPush.RawValue, -1.f);
         TestEqual(TEXT("SeekCover push raw feature remains identical for Conservative"), ConservativeCoverPush->RawValue, -1.f);
         TestTrue(TEXT("Tactic changes SeekCover push weight"), !FMath::IsNearlyEqual(
-            AggressiveCoverPush->Weight, ConservativeCoverPush->Weight, 0.0001f));
+            AggressiveCoverPush.Weight, ConservativeCoverPush->Weight, 0.0001f));
         TestTrue(TEXT("Tactic changes SeekCover push contribution"), !FMath::IsNearlyEqual(
-            AggressiveCoverPush->Contribution, ConservativeCoverPush->Contribution, 0.0001f));
+            AggressiveCoverPush.Contribution, ConservativeCoverPush->Contribution, 0.0001f));
     }
-    if (AggressiveCoverAffinity && ConservativeCoverAffinity)
+    if (bHasAggressiveCoverAffinity && ConservativeCoverAffinity)
     {
-        TestEqual(TEXT("SeekCover affinity raw feature is tactic-independent"), AggressiveCoverAffinity->RawValue, 1.f);
+        TestEqual(TEXT("SeekCover affinity raw feature is tactic-independent"), AggressiveCoverAffinity.RawValue, 1.f);
         TestEqual(TEXT("SeekCover affinity remains identical for Conservative"), ConservativeCoverAffinity->RawValue, 1.f);
         TestTrue(TEXT("Tactic changes cover-affinity weight"), !FMath::IsNearlyEqual(
-            AggressiveCoverAffinity->Weight, ConservativeCoverAffinity->Weight, 0.0001f));
+            AggressiveCoverAffinity.Weight, ConservativeCoverAffinity->Weight, 0.0001f));
         TestTrue(TEXT("Tactic changes cover-affinity contribution"), !FMath::IsNearlyEqual(
-            AggressiveCoverAffinity->Contribution, ConservativeCoverAffinity->Contribution, 0.0001f));
+            AggressiveCoverAffinity.Contribution, ConservativeCoverAffinity->Contribution, 0.0001f));
     }
 
     Utility->SetTestOrderPathOverride(false, 2800.f);

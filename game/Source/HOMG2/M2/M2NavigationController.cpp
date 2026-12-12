@@ -637,9 +637,10 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         {
             PreferredNeighborId = Sample.MemberId;
         }
-        const float YieldReach = Sample.Team == Input.Current.Team
-            ? Configuration.MaxSpeedUUPerSecond * FixedStepSeconds
-            : MutualStepReach;
+        // Every neighbor can commit motion from the same pre-decision snapshot.
+        // A same-team neighbor can therefore close up to two participant step
+        // distances before the next sample, just like an opposing participant.
+        const float YieldReach = MutualStepReach;
         if (Sample.MemberId < Input.Current.MemberId && Distance < RequiredSeparation + YieldReach &&
             Distance < NearestLowerPriorityDistance)
         {

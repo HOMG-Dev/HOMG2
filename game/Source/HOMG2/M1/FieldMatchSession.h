@@ -75,6 +75,48 @@ enum class EFieldBattalionTactic : uint8
 	Aggressive
 };
 
+
+UENUM(BlueprintType)
+enum class EFieldRoundWinner : uint8
+{
+    None,
+    Draw,
+    Vanguard,
+    Opposition
+};
+
+UENUM(BlueprintType)
+enum class EFieldRoundEndReason : uint8
+{
+    None,
+    HeadquartersCaptured,
+    SimultaneousHeadquartersCapture,
+    AllMembersIncapacitated,
+    MutualIncapacitation,
+    TimeLimit
+};
+
+USTRUCT(BlueprintType)
+struct HOMG2_API FFieldRoundResultSnapshot
+{
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly) bool bIsSet = false;
+    UPROPERTY(BlueprintReadOnly) bool bSummaryFinalized = false;
+    UPROPERTY(BlueprintReadOnly) EFieldRoundWinner Winner = EFieldRoundWinner::None;
+    UPROPERTY(BlueprintReadOnly) EFieldRoundEndReason EndReason = EFieldRoundEndReason::None;
+    UPROPERTY(BlueprintReadOnly) int32 FixedSteps = 0;
+    UPROPERTY(BlueprintReadOnly) int32 Projectiles = 0;
+    UPROPERTY(BlueprintReadOnly) int32 DirectHits = 0;
+    UPROPERTY(BlueprintReadOnly) int32 DirectMisses = 0;
+    UPROPERTY(BlueprintReadOnly) int32 VanguardIncapacitated = 0;
+    UPROPERTY(BlueprintReadOnly) int32 OppositionIncapacitated = 0;
+    UPROPERTY(BlueprintReadOnly) int32 VanguardSurvivors = 0;
+    UPROPERTY(BlueprintReadOnly) int32 OppositionSurvivors = 0;
+    UPROPERTY(BlueprintReadOnly) float VanguardOrderProgressUU = 0.f;
+    UPROPERTY(BlueprintReadOnly) float OppositionOrderProgressUU = 0.f;
+};
+
 USTRUCT(BlueprintType)
 struct FFieldCommandResult
 {
@@ -192,6 +234,7 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionOrderSnapshot> DraftBattalionOrders;
 	UPROPERTY(BlueprintReadOnly) FGuid TargetSelectionBattalionId;
 	UPROPERTY(BlueprintReadOnly) bool bDetailsAuthorized = true;
+    UPROPERTY(BlueprintReadOnly) FFieldRoundResultSnapshot RoundResult;
 };
 
 DECLARE_MULTICAST_DELEGATE(FFieldMatchChanged);
@@ -215,10 +258,16 @@ public:
 	FFieldMatchChanged& OnChanged() { return Changed; }
 	// Phase durations must be positive and total at most 120 seconds.
 	bool ConfigureAndStartClock(UWorld* World, float DeploymentSeconds = 45.0f,
-		float SpectatingSeconds = 45.0f, float SettlementSeconds = 5.0f, bool bSingleRound = false);
+		float SpectatingSeconds = 45.0f, float SettlementSeconds = 5.0f, bool bSingleRound = false,
+        bool bSimulationTimedSpectating = false);
+    void UpdateSimulationTimedSpectatingClock(int32 RemainingFixedSteps, float FixedStepSeconds);
+    bool IsSimulationTimedSpectating() const { return bSimulationTimedSpectating; }
 	void StopClock();
 	bool IsSingleRound() const { return bSingleRoundMode; }
 	bool IsMatchComplete() const { return bMatchComplete; }
+    bool HasRoundResult() const { return State.RoundResult.bIsSet; }
+    bool SetRoundResult(EFieldRoundWinner Winner, EFieldRoundEndReason Reason,
+        const FFieldRoundResultSnapshot& Summary);
 	bool IsClockRunning() const;
 	float GetConfiguredDuration(EFieldMatchPhase Phase) const;
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
@@ -294,6 +343,7 @@ private:
 	float SpectatingDuration = 45.0f;
 	float SettlementDuration = 5.0f;
 	bool bSingleRoundMode = false;
+    bool bSimulationTimedSpectating = false;
 	bool bMatchComplete = false;
 	EFieldSkillType PendingSkill = EFieldSkillType::None;
 	int32 EquipmentShopRefreshIndex = 0;

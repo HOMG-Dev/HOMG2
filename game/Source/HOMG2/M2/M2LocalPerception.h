@@ -14,7 +14,8 @@ enum class EM2LocalCandidateKind : uint8
     Advance,
     ApproachVisibleThreat,
     SeekCover,
-    Disengage
+    Disengage,
+    PeekFromCover
 };
 
 struct HOMG2_API FM2LocalObservedMember
@@ -68,6 +69,13 @@ struct HOMG2_API FM2LocalUnitObservation
     FVector ObserverLocation = FVector::ZeroVector;
     float ObservationRadius = 0.f;
     bool bSceneBacked = false;
+    bool bHasExpectedThreatDirection = false;
+    bool bHasLocalOccludedThreat = false;
+    FVector ExpectedThreatLocation = FVector::ZeroVector;
+    int32 PotentialCoverCount = 0;
+    int32 FiringPositionCount = 0;
+    int32 FiringPositionInRangeCount = 0;
+    int32 AtProtectedApproachCount = 0;
     FString CoverageDiagnostic;
     TArray<FM2LocalEnemyObservation> EnemyObservations;
     TArray<FM2LocalObservedMember> VisibleEnemies;

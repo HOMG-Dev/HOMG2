@@ -1,4 +1,4 @@
-#include "FieldHud.h"
+﻿#include "FieldHud.h"
 
 #include "Engine/GameViewportClient.h"
 #include "Engine/Canvas.h"
@@ -66,6 +66,30 @@ TSharedRef<SWidget> Stat(const FText& Label, const FText& Value, const FLinearCo
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[Text(Label, 10, Muted, true)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)[Text(Value, 15, Color, true)];
+}
+
+FText RoundWinnerLabel(const EFieldRoundWinner Winner)
+{
+    switch (Winner)
+    {
+    case EFieldRoundWinner::Draw: return LOCTEXT("RoundDraw", "DRAW");
+    case EFieldRoundWinner::Vanguard: return LOCTEXT("VanguardWins", "VANGUARD WINS");
+    case EFieldRoundWinner::Opposition: return LOCTEXT("OppositionWins", "OPPOSITION WINS");
+    default: return LOCTEXT("RoundResultPending", "RESULT PENDING");
+    }
+}
+
+FText RoundEndReasonLabel(const EFieldRoundEndReason Reason)
+{
+    switch (Reason)
+    {
+    case EFieldRoundEndReason::HeadquartersCaptured: return LOCTEXT("HeadquartersCaptured", "Headquarters captured");
+    case EFieldRoundEndReason::SimultaneousHeadquartersCapture: return LOCTEXT("MutualHeadquartersCapture", "Simultaneous headquarters capture");
+    case EFieldRoundEndReason::AllMembersIncapacitated: return LOCTEXT("AllMembersIncapacitated", "All members incapacitated");
+    case EFieldRoundEndReason::MutualIncapacitation: return LOCTEXT("MutualIncapacitation", "Both forces incapacitated");
+    case EFieldRoundEndReason::TimeLimit: return LOCTEXT("TimeLimit", "Time limit");
+    default: return LOCTEXT("RoundEndPending", "Round ended");
+    }
 }
 
 FText PhaseLabel(const EFieldMatchPhase Phase)
@@ -643,10 +667,15 @@ TSharedRef<SWidget> ActionBar(const FFieldMatchSnapshot& Snapshot, const bool bM
 		{
 			TotalMembers += Battalion.Members.Num();
 		}
+        const FFieldRoundResultSnapshot& Result = Snapshot.RoundResult;
 		RowWidget->AddSlot().FillWidth(1).VAlign(VAlign_Center)
 		[
-			Text(FText::Format(LOCTEXT("SingleRoundResult", "ROUND {0} COMPLETE  /  {1} BATTALIONS  /  {2} MEMBERS"),
-				FText::AsNumber(Snapshot.Round), FText::AsNumber(Snapshot.Battalions.Num()), FText::AsNumber(TotalMembers)), 10, Accent, true)
+            Text(FText::Format(LOCTEXT("SingleRoundResult",
+                "ROUND {0} COMPLETE  /  {1}  /  {2}  /  {3} SHOTS / {4} DIRECT HITS / {5} MISSES / {6}-{7} INCAP"),
+                FText::AsNumber(Snapshot.Round), RoundWinnerLabel(Result.Winner), RoundEndReasonLabel(Result.EndReason),
+                FText::AsNumber(Result.Projectiles), FText::AsNumber(Result.DirectHits),
+                FText::AsNumber(Result.DirectMisses), FText::AsNumber(Result.VanguardIncapacitated),
+                FText::AsNumber(Result.OppositionIncapacitated)), 10, Accent, true)
 		];
 		RowWidget->AddSlot().AutoWidth()[ActionButton(LOCTEXT("RestartSingleRound", "Restart match"), Selection, RestartSingleRoundHandler)];
 	}
@@ -770,6 +799,15 @@ void AFieldHud::DrawHUD()
 	}
 
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+    if (Snapshot.RoundResult.bIsSet && Snapshot.Phase == EFieldMatchPhase::Settlement)
+    {
+        const FString ResultLine = FString::Printf(TEXT("ROUND RESULT  %s"), *RoundWinnerLabel(Snapshot.RoundResult.Winner).ToString());
+        const FString ReasonLine = FString::Printf(TEXT("%s  |  %d STEPS  |  %d SHOTS  |  %d DIRECT HITS / %d MISSES"),
+            *RoundEndReasonLabel(Snapshot.RoundResult.EndReason).ToString(), Snapshot.RoundResult.FixedSteps,
+            Snapshot.RoundResult.Projectiles, Snapshot.RoundResult.DirectHits, Snapshot.RoundResult.DirectMisses);
+        DrawText(ResultLine, FLinearColor(0.97f, 0.91f, 0.66f, 1.f), 32.f, 34.f, nullptr, 1.3f);
+        DrawText(ReasonLine, FLinearColor(0.92f, 0.93f, 0.95f, 1.f), 32.f, 65.f, nullptr, 1.0f);
+    }
     const AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
     if (GameMode && GameMode->IsM2FullMapDebugEnabled())
     {
@@ -780,7 +818,9 @@ void AFieldHud::DrawHUD()
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Accent : FLinearColor(0.55f, 0.62f, 0.68f, 0.75f);
-	if (Snapshot.Phase == EFieldMatchPhase::Deployment)
+	const bool bShowFrontlineSample = Snapshot.Phase == EFieldMatchPhase::Deployment &&
+		!(GameMode && GameMode->IsSingleRoundMode());
+	if (bShowFrontlineSample)
 	{
 		for (int32 Index = 1; Index < Snapshot.Frontline.Num(); ++Index)
 		{

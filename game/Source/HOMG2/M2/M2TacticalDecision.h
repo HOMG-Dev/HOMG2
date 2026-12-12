@@ -29,6 +29,7 @@ struct HOMG2_API FM2BattalionOrder
     FVector TargetLocation = FVector::ZeroVector;
     EM2BattalionOrderType Type = EM2BattalionOrderType::Defend;
     EM2TacticalPreference Tactic = EM2TacticalPreference::Conservative;
+    bool bUseFormationLanes = false;
 };
 
 struct HOMG2_API FM2TacticalConfiguration
@@ -37,6 +38,8 @@ struct HOMG2_API FM2TacticalConfiguration
     float SwitchMargin = 0.08f;
     // Shared with FM2NavigationConfiguration::ArrivalTolerance by AFieldGameMode.
     float OrderArrivalTolerance = 100.f;
+    // Keeps members on distinct approach lanes as they converge on a battalion target.
+    float OrderFormationSpacingUU = 400.f;
     int32 DecisionRingCapacity = 4096;
 };
 
@@ -73,6 +76,7 @@ struct HOMG2_API FM2TacticalActionDecision
     FVector OrderTarget = FVector::ZeroVector;
     EM2BattalionOrderType OrderType = EM2BattalionOrderType::Defend;
     EM2TacticalPreference Tactic = EM2TacticalPreference::Conservative;
+    bool bUseFormationLanes = false;
     EM2LocalCandidateKind Action = EM2LocalCandidateKind::Hold;
     FVector GoalLocation = FVector::ZeroVector;
     FGuid RelatedMemberId;
@@ -88,6 +92,7 @@ struct HOMG2_API FM2TacticalActionDecision
 struct HOMG2_API FM2TacticalParticipantState
 {
     FM2TacticalActionDecision Current;
+    int32 LastPeekStep = INDEX_NONE;
     bool bRequiresReselection = true;
 };
 

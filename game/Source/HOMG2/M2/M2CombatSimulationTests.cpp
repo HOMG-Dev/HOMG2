@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/World.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M2/M2BehaviorEvidence.h"
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
@@ -29,6 +30,7 @@ FUnitSpawnDefinition MakeCombatDefinition(const FGuid& MemberId, const FGuid& Ba
     Definition.Equipment.Damage = Damage;
     Definition.Equipment.Range = Range;
     Definition.Equipment.Radius = Radius;
+    Definition.Equipment.HitProbability = 1.f;
     return Definition;
 }
 
@@ -80,6 +82,7 @@ FUnitSimulationSnapshot MakeSyntheticNeutral(const FGuid& MemberId, const FVecto
     Unit.Equipment.Damage = 10.f;
     Unit.Equipment.Range = 1200.f;
     Unit.Equipment.Radius = 0.f;
+    Unit.Equipment.HitProbability = 1.f;
     return Unit;
 }
 
@@ -134,7 +137,9 @@ FString ValidateCombatFixture(const TArray<FUnitSpawnDefinition>& Definitions)
         if ((Equipment.Kind != EUnitEquipmentKind::DirectFire && Equipment.Kind != EUnitEquipmentKind::AreaEffect) ||
             !FMath::IsFinite(Equipment.Damage) || Equipment.Damage <= 0.f ||
             !FMath::IsFinite(Equipment.Range) || Equipment.Range <= 0.f ||
-            !FMath::IsFinite(Equipment.Radius) || Equipment.Radius < 0.f)
+            !FMath::IsFinite(Equipment.Radius) || Equipment.Radius < 0.f ||
+            !FMath::IsFinite(Equipment.HitProbability) || Equipment.HitProbability < 0.f ||
+            Equipment.HitProbability > 1.f)
         {
             return FString::Printf(TEXT("definition[%d] has invalid equipment"), Index);
         }
@@ -585,6 +590,7 @@ bool FM2CombatDirectFireTest::RunTest(const FString&)
     ForgedProjectile.ShooterLocation = ForgedShooterSample.Location;
     FUnitSimulationSnapshot ForgedTargetSample;
     TestTrue(TEXT("Read forged replay target"), UnitModel->ReadSimulationUnit(PrimaryTarget, ForgedTargetSample));
+    ForgedProjectile.AimLocation = ForgedTargetSample.Location;
     ForgedProjectile.ImpactLocation = ForgedTargetSample.Location;
     ForgedProjectile.Damage = 25.f;
     ForgedProjectile.Range = 1200.f;
@@ -650,6 +656,7 @@ bool FM2CombatDirectFireTest::RunTest(const FString&)
     FUnitSimulationSnapshot MovedTargetSample;
     TestTrue(TEXT("Read moved forged target"), UnitModel->ReadSimulationUnit(PrimaryTarget, MovedTargetSample));
     FM2CombatProjectileEvent OutOfRangeForgedEvent = ForgedProjectile;
+    OutOfRangeForgedEvent.AimLocation = MovedTargetSample.Location;
     OutOfRangeForgedEvent.ImpactLocation = MovedTargetSample.Location;
     TestFalse(TEXT("Resolve revalidates current target range"),
         Combat->ResolveProjectileForTest(OutOfRangeForgedEvent, OutOfRangeSamples));
@@ -702,8 +709,10 @@ bool FM2CombatDirectFireTest::RunTest(const FString&)
         ReplayedProjectile.BlockingSceneId, FGuid());
     TestEqual(TEXT("Resolution clears forged blocking actor text"),
         ReplayedProjectile.BlockingActorName, FString());
-    TestEqual(TEXT("Resolution rebuilds canonical diagnostic text"),
-        ReplayedProjectile.Diagnostic, FString(TEXT("resolved-direct-hit")));
+    TestTrue(TEXT("Resolution records recomputed hit probability and roll"),
+        ReplayedProjectile.Diagnostic.StartsWith(TEXT("resolved-direct-hit:p=")));
+    TestTrue(TEXT("Resolved shot retains its chance metadata"),
+        ReplayedProjectile.HitProbability > 0.f && ReplayedProjectile.HitRoll >= 0.f && ReplayedProjectile.HitRoll < 1.f);
 
     Combat->ResetRun();
     const uint32 ReplaySeed = UM2CombatSimulationSubsystem::ComputeStepSeed(0xD100E102u, 0);
@@ -715,6 +724,55 @@ bool FM2CombatDirectFireTest::RunTest(const FString&)
     TestEqual(TEXT("Same-seed direct replay checksum is deterministic"), Combat->GetCombatChecksum(), FirstChecksum);
     TestEqual(TEXT("Same-seed direct replay transcript is deterministic"),
         Combat->GetCombatTranscript(), FirstTranscript);
+
+    FUnitEquipmentProfile LowAccuracyProfile = Definitions[0].Equipment;
+    LowAccuracyProfile.HitProbability = 0.01f;
+    TestTrue(TEXT("Apply low-probability profile for integration volley"),
+        UnitModel->SetUnitEquipment(Shooter, LowAccuracyProfile));
+    Configuration.ProjectileRingCapacity = 256;
+    Configuration.DamageRingCapacity = 256;
+    TestTrue(TEXT("Reconfigure larger direct-fire telemetry rings"), Combat->Configure(SceneService, Configuration));
+    Samples = ReadCombatSamples(UnitModel, MemberIds);
+    Observations.FindChecked(Shooter) = MakeCombatObservation(UnitModel, Shooter,
+        {PrimaryTarget, SecondaryTarget, DeadTarget, FarTarget});
+    int32 LowAccuracyMisses = 0;
+    int32 LowAccuracyHits = 0;
+    for (int32 Shot = 0; Shot < 100; ++Shot)
+    {
+        const int32 ShotStep = Shot * Configuration.DirectFireCooldownSteps;
+        const uint32 ShotSeed = UM2CombatSimulationSubsystem::ComputeStepSeed(BaseSeed + 7u, ShotStep);
+        if (!Combat->ProcessFire(ShotStep, ShotSeed, Samples, Observations))
+        {
+            AddError(FString::Printf(TEXT("Low-accuracy shot %d did not append a projectile"), Shot));
+            return false;
+        }
+        const FM2CombatProjectileEvent& Event = Combat->GetProjectileEvents().Last();
+        LowAccuracyMisses += Event.Outcome == EM2CombatOutcome::Missed ? 1 : 0;
+        LowAccuracyHits += Event.Outcome == EM2CombatOutcome::Hit ? 1 : 0;
+        const FUnitSimulationSnapshot* TargetSample = Samples.FindByPredicate(
+            [&Event](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == Event.PrimaryTargetId; });
+        if (Event.Outcome == EM2CombatOutcome::Missed && TargetSample &&
+            FVector::DistSquared(Event.ImpactLocation, TargetSample->Location) < 1.f)
+        {
+            AddError(TEXT("A direct-fire miss must scatter away from the target point"));
+            return false;
+        }
+    }
+    TestEqual(TEXT("The integration volley resolves 100 shots"),
+        Combat->GetTotalProjectileEventsAppended(), static_cast<int64>(100));
+    TestTrue(TEXT("One-percent rifle profile misses most shots at combat distance"), LowAccuracyMisses >= 90);
+    TestTrue(TEXT("Combat log retains the actual hit probability and hit roll"),
+        Combat->GetCombatTranscript().Contains(TEXT("|P=0.0060|ROLL=")));
+    TestTrue(TEXT("Combat log reports observed shot range and organization"),
+        Combat->GetCombatTranscript().Contains(TEXT("|DIST=600.0UU|ORG=1.0000|")));
+    const FString IntegrationEvidence = FString::Printf(
+        TEXT("scenario=low_probability_direct_fire\nseed=%u\nshots=100\nrange_uu=600\nshooter_organization=1.0\nshooter_moving=0\ntarget_moving=0\naccuracy=0.006\nhits=%d\nmisses=%d\n"),
+        BaseSeed + 7u, LowAccuracyHits, LowAccuracyMisses) + Combat->GetCombatTranscript();
+    TestTrue(TEXT("Save integrated D1 shot-by-shot hit/miss telemetry"),
+        M2BehaviorEvidence::SaveRun(FString::Printf(TEXT("E0_direct_fire_100_seed_%08X"), BaseSeed + 7u),
+            IntegrationEvidence));
+    AddInfo(FString::Printf(TEXT("100-shot integration volley seed=%u distanceUU=600 organization=1.0 moving=0 accuracy=0.006 hits=%d misses=%d"),
+        BaseSeed + 7u, LowAccuracyHits, LowAccuracyMisses));
 
     FUnitSimulationSnapshot HealthAfter;
     TestTrue(TEXT("Read post-combat health"), UnitModel->ReadSimulationUnit(PrimaryTarget, HealthAfter));
@@ -878,6 +936,113 @@ bool FM2CombatAreaEffectTest::RunTest(const FString&)
         TestTrue(TEXT("Read area target health"), UnitModel->ReadSimulationUnit(MemberId, Health));
         TestEqual(TEXT("Area events do not write Mass health"), Health.CurrentHealth, 100.f);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2CombatBallisticsProbabilityTest,
+    "HOMG2.M2.Combat.BallisticsProbabilityAndDispersion", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2CombatBallisticsProbabilityTest::RunTest(const FString&)
+{
+    const FM2CombatSimulationConfiguration Config;
+    const float PointBlank = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.10f, 0.f, 1400.f, 1.f, false, false, Config);
+    const float MaximumRange = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.10f, 1400.f, 1400.f, 1.f, false, false, Config);
+    const float MovingShooter = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.10f, 1400.f, 1400.f, 1.f, true, false, Config);
+    const float MovingTarget = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.10f, 1400.f, 1400.f, 1.f, false, true, Config);
+    const float Suppressed = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.10f, 1400.f, 1400.f, 0.f, false, false, Config);
+    TestTrue(TEXT("Point blank preserves authored base probability"), FMath::IsNearlyEqual(PointBlank, 0.10f));
+    TestTrue(TEXT("Maximum range lowers hit probability"), FMath::IsNearlyEqual(MaximumRange, 0.02f));
+    TestTrue(TEXT("Firing while moving lowers hit probability"), MovingShooter < MaximumRange);
+    TestTrue(TEXT("A moving target is harder to hit"), MovingTarget < MaximumRange);
+    TestTrue(TEXT("Low organization reduces hit probability"), Suppressed < MaximumRange);
+    TestEqual(TEXT("Out-of-range target has zero hit probability"),
+        UM2CombatSimulationSubsystem::ComputeHitProbability(0.1f, 1401.f, 1400.f, 1.f, false, false, Config), 0.f);
+    TestEqual(TEXT("Same shot identity has the same deterministic roll"),
+        UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(1337, 12, CombatGuid(1), CombatGuid(2)),
+        UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(1337, 12, CombatGuid(1), CombatGuid(2)));
+    TestNotEqual(TEXT("Different shot seeds produce different deterministic rolls"),
+        UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(1337, 12, CombatGuid(1), CombatGuid(2)),
+        UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(1338, 12, CombatGuid(1), CombatGuid(2)));
+
+    const float LowProbability = UM2CombatSimulationSubsystem::ComputeHitProbability(
+        0.01f, 1400.f, 1400.f, 1.f, false, false, Config);
+    auto CountConditionHits = [](const uint32 ConditionSalt, const float Probability)
+    {
+        int32 Hits = 0;
+        for (uint32 Shot = 0; Shot < 20000; ++Shot)
+        {
+            const float Roll = UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(
+                0xE081u + ConditionSalt, static_cast<int32>(Shot), CombatGuid(50 + ConditionSalt), CombatGuid(60));
+            Hits += Roll < Probability ? 1 : 0;
+        }
+        return Hits;
+    };
+    const int32 MovingShooterHits = CountConditionHits(1, MovingShooter);
+    const int32 MovingTargetHits = CountConditionHits(2, MovingTarget);
+    const int32 LowOrganizationHits = CountConditionHits(3, Suppressed);
+    TestTrue(TEXT("20,000 moving-shooter shots match the configured reduced chance"),
+        MovingShooterHits >= 70 && MovingShooterHits <= 130);
+    TestTrue(TEXT("20,000 moving-target shots match the configured reduced chance"),
+        MovingTargetHits >= 210 && MovingTargetHits <= 320);
+    TestTrue(TEXT("20,000 low-organization shots match the configured reduced chance"),
+        LowOrganizationHits >= 55 && LowOrganizationHits <= 110);
+    int32 TotalHits = 0;
+    int32 ZeroHitHundredShotBatches = 0;
+    int32 RangeProfileHits = 0;
+    for (uint32 Shot = 0; Shot < 20000; ++Shot)
+    {
+        const float Roll = UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(
+            0xE081u, static_cast<int32>(Shot), CombatGuid(30), CombatGuid(40));
+        RangeProfileHits += Roll < MaximumRange ? 1 : 0;
+    }
+    TestTrue(TEXT("20,000-shot range profile tracks its configured 2% probability"),
+        RangeProfileHits >= 300 && RangeProfileHits <= 500);
+    for (uint32 Batch = 0; Batch < 200; ++Batch)
+    {
+        int32 BatchHits = 0;
+        for (uint32 Shot = 0; Shot < 100; ++Shot)
+        {
+            const uint32 StepSeed = 0x81D40000u + Batch;
+            const float Roll = UM2CombatSimulationSubsystem::ComputeDeterministicHitRoll(
+                StepSeed, static_cast<int32>(Shot), CombatGuid(10), CombatGuid(20));
+            BatchHits += Roll < LowProbability ? 1 : 0;
+        }
+        TotalHits += BatchHits;
+        ZeroHitHundredShotBatches += BatchHits == 0 ? 1 : 0;
+    }
+    TestTrue(TEXT("100-shot low-probability stress batches can have zero hits"), ZeroHitHundredShotBatches > 0);
+    TestTrue(TEXT("20,000 deterministic low-probability shots stay near their configured rate"),
+        TotalHits >= 20 && TotalHits <= 65);
+    auto Wilson95 = [](const int32 Successes, const int32 Trials, float& OutLower, float& OutUpper)
+    {
+        if (Trials <= 0) return;
+        constexpr float Z = 1.95996398454f;
+        const float N = static_cast<float>(Trials);
+        const float P = static_cast<float>(Successes) / N;
+        const float Z2 = Z * Z;
+        const float Denominator = 1.f + Z2 / N;
+        const float Center = (P + Z2 / (2.f * N)) / Denominator;
+        const float HalfWidth = Z * FMath::Sqrt((P * (1.f - P) / N) + Z2 / (4.f * N * N)) / Denominator;
+        OutLower = FMath::Max(0.f, Center - HalfWidth);
+        OutUpper = FMath::Min(1.f, Center + HalfWidth);
+    };
+    float RangeLower = 0.f, RangeUpper = 0.f, StressLower = 0.f, StressUpper = 0.f;
+    Wilson95(RangeProfileHits, 20000, RangeLower, RangeUpper);
+    Wilson95(TotalHits, 20000, StressLower, StressUpper);
+    TestTrue(TEXT("Range probability Wilson interval contains configured 2 percent"),
+        RangeLower <= MaximumRange && MaximumRange <= RangeUpper);
+    TestTrue(TEXT("Stress probability Wilson interval contains configured floor"),
+        StressLower <= Config.MinimumHitProbability && Config.MinimumHitProbability <= StressUpper);
+    AddInfo(FString::Printf(TEXT("ballistics evidence: pointBlank=%.3f maxRange=%.3f rangeHits=%d/20000 wilson95=[%.5f,%.5f] movingShooter=%.3f hits=%d/20000 movingTarget=%.3f hits=%d/20000 lowOrganization=%.3f hits=%d/20000 lowProfile=%.3f hits=%d/20000 wilson95=[%.5f,%.5f] zeroHit100ShotBatches=%d/200"),
+        PointBlank, MaximumRange, RangeProfileHits, RangeLower, RangeUpper,
+        MovingShooter, MovingShooterHits, MovingTarget, MovingTargetHits,
+        Suppressed, LowOrganizationHits, LowProbability, TotalHits, StressLower, StressUpper,
+        ZeroHitHundredShotBatches));
     return true;
 }
 

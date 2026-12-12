@@ -60,6 +60,8 @@ uint64 MixSnapshot64(uint64 Hash, const FUnitSimulationSnapshot& Snapshot)
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Damage * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Range * 1000.0)));
     Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.Radius * 1000.0)));
+    Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.HitProbability * 1000000.0)));
+    Hash = Mix64(Hash, static_cast<uint64>(FMath::RoundToInt(Snapshot.Equipment.DispersionRadius * 1000.0)));
     TArray<FGameplayTag> SortedTags = Snapshot.TriggerTags.GetGameplayTagArray();
     SortedTags.Sort([](const FGameplayTag& Left, const FGameplayTag& Right)
     {
@@ -777,6 +779,7 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
 
     ++StepIndex;
     SimulationTime = static_cast<double>(StepIndex) * Configuration.FixedStepSeconds;
+    FixedStepCompleted.Broadcast();
 #if WITH_DEV_AUTOMATION_TESTS
     if (TestFixedStepObserver)
     {

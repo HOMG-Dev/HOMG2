@@ -7,6 +7,7 @@
 #include "EngineUtils.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "M1/FieldGameMode.h"
+#include "M2/M2BehaviorEvidence.h"
 #include "M2/M2CombatSimulation.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
@@ -66,6 +67,7 @@ FUnitEquipmentProfile MakeC3Equipment(float Damage, float Range)
     Equipment.Damage = Damage;
     Equipment.Range = Range;
     Equipment.Radius = 0.f;
+    Equipment.HitProbability = 1.f;
     return Equipment;
 }
 
@@ -90,6 +92,9 @@ struct FC3RunResult
     int32 RoleSwapSteps = 0;
     int32 DistinctMovers = 0;
     int32 DistinctSupporters = 0;
+    int32 FormationOverlapSteps = 0;
+    int32 MaxFormationOverlapPairs = 0;
+    int32 MaxDuplicateCoverClaims = 0;
     int32 DamageEvents = 0;
     int32 ProjectileEvents = 0;
     int32 RestrictedDiagnostics = 0;
@@ -218,6 +223,15 @@ private:
             Test.AddError(TEXT("C3 PIE missing scene, unit, simulation, tactical, combat, or coordination subsystem"));
             return false;
         }
+        // Disable the production fortification rows before the editor rebuilds navigation.
+        // This controlled C3 scenario owns its three fixture covers below; leaving the
+        // authored grid in the Recast bake makes this signal comparison depend on map art.
+        for (const TObjectPtr<AM2SceneCover>& Cover : SceneService->GetCovers())
+        {
+            if (IsValid(Cover)) SceneService->SetCoverAvailable(Cover->GetStableId(), false);
+        }
+        SceneService->RefreshScene();
+        NavigationSystem->Build();
         if (GameMode->GetM2MemberIds().IsEmpty() && !GameMode->InitializeM2ForcesForTest())
         {
             Test.AddError(TEXT("C3 PIE could not initialize the full M2 force"));
@@ -366,9 +380,14 @@ private:
                 return false;
             }
         }
-        for (const FGuid& CoverId : CoverIds)
+        // Keep this deterministic C3 fixture isolated from production authored
+        // fortification grids added to L_M2_Field. Only its three controlled covers
+        // participate in the enabled/disabled signal comparison.
+        for (const TObjectPtr<AM2SceneCover>& Cover : SceneService->GetCovers())
         {
-            SceneService->SetCoverAvailable(CoverId, true);
+            if (!IsValid(Cover)) continue;
+            const bool bFixtureCover = CoverIds.Contains(Cover->GetStableId());
+            SceneService->SetCoverAvailable(Cover->GetStableId(), bFixtureCover);
         }
         SceneService->RefreshScene();
         return true;
@@ -430,26 +449,45 @@ private:
         Combat->ResetRun();
         SetOrders();
         ActualLocationsByStep.Reset();
-        TMap<FGuid, FVector> InitialPairLocations;
-        for (const FGuid& MemberId : {FriendA, FriendB})
+        TMap<FGuid, FVector> StepStartLocations;
+        for (const FGuid& MemberId : MemberIds)
         {
             FUnitSimulationSnapshot Unit;
-            if (UnitModel->ReadSimulationUnit(MemberId, Unit))
-            {
-                InitialPairLocations.Add(MemberId, Unit.Location);
-            }
+            if (UnitModel->ReadSimulationUnit(MemberId, Unit)) StepStartLocations.Add(MemberId, Unit.Location);
         }
-        ActualLocationsByStep.Add(-1, InitialPairLocations);
-        Simulation->SetTestFixedStepObserver([this](int32 CompletedStep, TConstArrayView<FUnitSimulationSnapshot>)
+        ActualLocationsByStep.Add(-1, StepStartLocations);
+        RunOverlapSteps = 0;
+        MaxOverlapPairs = 0;
+        Simulation->SetTestFixedStepObserver([this, &Result](int32 CompletedStep,
+            TConstArrayView<FUnitSimulationSnapshot> Samples)
         {
             TMap<FGuid, FVector> Locations;
-            for (const FGuid& MemberId : {FriendA, FriendB})
+            for (const FUnitSimulationSnapshot& Unit : Samples) Locations.Add(Unit.MemberId, Unit.Location);
+            const float MinimumSpacing = 2.f * Navigation->GetConfiguration().AgentRadius +
+                Navigation->GetConfiguration().SeparationPadding;
+            int32 OverlapPairs = 0;
+            for (int32 Left = 0; Left < Samples.Num(); ++Left)
             {
-                FUnitSimulationSnapshot Unit;
-                if (UnitModel->ReadSimulationUnit(MemberId, Unit))
+                for (int32 Right = Left + 1; Right < Samples.Num(); ++Right)
                 {
-                    Locations.Add(MemberId, Unit.Location);
+                    if (Samples[Left].Team == Samples[Right].Team &&
+                        FVector::DistSquared2D(Samples[Left].Location, Samples[Right].Location) <
+                            FMath::Square(MinimumSpacing)) ++OverlapPairs;
                 }
+            }
+            if (OverlapPairs > 0) ++RunOverlapSteps;
+            MaxOverlapPairs = FMath::Max(MaxOverlapPairs, OverlapPairs);
+            TMap<FGuid, int32> CoverClaimCounts;
+            for (const FUnitSimulationSnapshot& Sample : Samples)
+            {
+                const FM2TacticalActionDecision* Decision = Tactical->GetDecision(Sample.MemberId);
+                if (Decision && Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid())
+                    ++CoverClaimCounts.FindOrAdd(Decision->CoverId);
+            }
+            for (const TPair<FGuid, int32>& Claim : CoverClaimCounts)
+            {
+                Result.MaxDuplicateCoverClaims = FMath::Max(Result.MaxDuplicateCoverClaims,
+                    FMath::Max(0, Claim.Value - 1));
             }
             ActualLocationsByStep.Add(CompletedStep - 1, MoveTemp(Locations));
         });
@@ -464,6 +502,20 @@ private:
         }
         Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
         Simulation->ClearTestFixedStepObserver();
+        Result.FormationOverlapSteps = RunOverlapSteps;
+        Result.MaxFormationOverlapPairs = MaxOverlapPairs;
+        TMap<FGuid, int32> CoverClaimCounts;
+        for (const FGuid& MemberId : MemberIds)
+        {
+            const FM2TacticalActionDecision* Decision = Tactical->GetDecision(MemberId);
+            if (Decision && Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid())
+                ++CoverClaimCounts.FindOrAdd(Decision->CoverId);
+        }
+        for (const TPair<FGuid, int32>& Claim : CoverClaimCounts)
+        {
+            Result.MaxDuplicateCoverClaims = FMath::Max(Result.MaxDuplicateCoverClaims,
+                FMath::Max(0, Claim.Value - 1));
+        }
 
         TSet<FGuid> Movers;
         TSet<FGuid> Supporters;
@@ -520,11 +572,19 @@ private:
         Result.CoordinationTranscript = Coordination->GetCoordinationTranscript();
         Result.TacticalTranscript = Tactical->GetDecisionTranscript();
         Result.CombatTranscript = Combat->GetCombatTranscript();
+        const FString Evidence = FString::Printf(TEXT("seed=%u\nshared_signals=%d\n"),
+            Seed, bSignalsEnabled ? 1 : 0) + Result.CoordinationTranscript +
+            TEXT("\n--TACTICAL--\n") + Result.TacticalTranscript +
+            TEXT("\n--COMBAT--\n") + Result.CombatTranscript;
+        Test.TestTrue(TEXT("C3 saves coordination, tactical, and fire-support events"),
+            M2BehaviorEvidence::SaveRun(FString::Printf(TEXT("C3_seed_%08X_signals_%d"),
+                Seed, bSignalsEnabled ? 1 : 0), Evidence));
         Test.AddInfo(FString::Printf(
-            TEXT("C3 seed=%u enabled=%d signals=%d pairComplete=%d validD1Pair=%d swaps=%d movers=%d supporters=%d dmg=%d proj=%d restricted=%d coord=%08X combat=%08X key=%08X terminal=%016llX"),
+            TEXT("C3 seed=%u enabled=%d signals=%d pairComplete=%d validD1Pair=%d swaps=%d movers=%d supporters=%d dmg=%d proj=%d overlapSteps=%d maxOverlapPairs=%d maxDuplicateCoverClaims=%d restricted=%d coord=%08X combat=%08X key=%08X terminal=%016llX"),
             Seed, bSignalsEnabled ? 1 : 0, Result.SignalCount, Result.PairCompleteSignals,
             Result.ValidD1CoverageSignals, Result.RoleSwapSteps, Result.DistinctMovers,
             Result.DistinctSupporters, Result.DamageEvents, Result.ProjectileEvents,
+            Result.FormationOverlapSteps, Result.MaxFormationOverlapPairs, Result.MaxDuplicateCoverClaims,
             Result.RestrictedDiagnostics, Result.CoordinationChecksum, Result.CombatChecksum,
             Result.KeyEventChecksum, Result.TerminalChecksum));
         return Result;
@@ -589,6 +649,8 @@ private:
     TMap<FGuid, FVector> InitialLocations;
     TMap<FGuid, FUnitEquipmentProfile> EquipmentByMember;
     TMap<int32, TMap<FGuid, FVector>> ActualLocationsByStep;
+    int32 RunOverlapSteps = 0;
+    int32 MaxOverlapPairs = 0;
     TArray<FGuid> CoverIds;
     TArray<AM2SceneCover*> Covers;
     FGuid FriendA;

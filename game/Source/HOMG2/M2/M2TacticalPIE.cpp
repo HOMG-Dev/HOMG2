@@ -9,6 +9,7 @@
 #include "Framework/Simulation/UnitModel.h"
 #include "M1/FieldGameMode.h"
 #include "M1/FieldMatchSession.h"
+#include "M2/M2BehaviorEvidence.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
 #include "M2/M2NavigationController.h"
@@ -91,6 +92,15 @@ struct FC2RunResult
     int32 ObservedEvents = 0;
     int32 PushEvents = 0;
     int32 CoverEvents = 0;
+    int32 MovedObservers = 0;
+    int32 FormationOverlapSteps = 0;
+    int32 MaxFormationOverlapPairs = 0;
+    int32 MaxDuplicateCoverClaims = 0;
+    int32 StallReplans = 0;
+    int32 BlockedNavigationDecisions = 0;
+    int32 WaitingNavigationDecisions = 0;
+    int32 ArrivalEvents = 0;
+    float MeanOrderProgressUU = 0.f;
     uint32 KeyEventChecksum = 0;
     uint64 TerminalChecksum = 0;
     FVector OrderTarget = FVector::ZeroVector;
@@ -317,6 +327,7 @@ public:
                 return false;
             }
 
+            RunOpenFieldComparison();
             RunTacticComparison();
             RunRetargetTest();
             RunCoverInvalidationTest();
@@ -327,7 +338,7 @@ public:
     }
 
 private:
-    bool RestoreInitialMass(float ObserverHealth)
+    bool RestoreInitialMass(float ObserverHealth, const bool bCoversAvailable = true)
     {
         for (const FGuid& MemberId : MemberIds)
         {
@@ -341,12 +352,15 @@ private:
                 return false;
             }
         }
-        for (const FGuid& CoverId : CoverIds)
+        // Toggle every authored and test cover. The map contains authored covers in
+        // addition to the three C2 fixture covers; leaving those enabled invalidates
+        // the open-ground control.
+        for (const TObjectPtr<AM2SceneCover>& Cover : SceneService->GetCovers())
         {
-            if (!SceneService->SetCoverAvailable(CoverId, true))
+            if (IsValid(Cover) && !SceneService->SetCoverAvailable(Cover->GetStableId(), bCoversAvailable))
             {
-                Test.AddError(FString::Printf(TEXT("Cannot restore C2 cover %s"),
-                    *CoverId.ToString(EGuidFormats::Short)));
+                Test.AddError(FString::Printf(TEXT("Cannot set C2 cover availability for %s"),
+                    *Cover->GetStableId().ToString(EGuidFormats::Short)));
                 return false;
             }
         }
@@ -439,17 +453,81 @@ private:
     }
 
     FC2RunResult RunOne(uint32 Seed, EM2TacticalPreference Tactic, const FVector& Target,
-        float ObserverHealth = 60.f)
+        float ObserverHealth = 60.f, const bool bCoversAvailable = true)
     {
         FC2RunResult Result;
         Result.Seed = Seed;
         Result.Tactic = Tactic;
-        if (!RestoreInitialMass(ObserverHealth) || !CommitTacticOrder(Tactic, Target) || !StartExplicitRun(Seed))
+        if (!RestoreInitialMass(ObserverHealth, bCoversAvailable) ||
+            !CommitTacticOrder(Tactic, Target) || !StartExplicitRun(Seed))
         {
             return Result;
         }
+        Simulation->SetTestFixedStepObserver([this, &Result](const int32,
+            const TConstArrayView<FUnitSimulationSnapshot> Samples)
+        {
+            int32 OverlapPairs = 0;
+            const float MinimumSpacing = 2.f * Navigation->GetConfiguration().AgentRadius +
+                Navigation->GetConfiguration().SeparationPadding;
+            for (int32 LeftIndex = 0; LeftIndex < Samples.Num(); ++LeftIndex)
+            {
+                for (int32 RightIndex = LeftIndex + 1; RightIndex < Samples.Num(); ++RightIndex)
+                {
+                    if (Samples[LeftIndex].Team == Samples[RightIndex].Team &&
+                        FVector::DistSquared2D(Samples[LeftIndex].Location, Samples[RightIndex].Location) <
+                            FMath::Square(MinimumSpacing))
+                    {
+                        ++OverlapPairs;
+                    }
+                }
+            }
+            if (OverlapPairs > 0) ++Result.FormationOverlapSteps;
+            Result.MaxFormationOverlapPairs = FMath::Max(Result.MaxFormationOverlapPairs, OverlapPairs);
+
+            TMap<FGuid, int32> CoverClaimCounts;
+            for (const FUnitSimulationSnapshot& Sample : Samples)
+            {
+                const FM2TacticalActionDecision* Decision = Tactical->GetDecision(Sample.MemberId);
+                if (Decision && Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid())
+                {
+                    ++CoverClaimCounts.FindOrAdd(Decision->CoverId);
+                }
+            }
+            for (const TPair<FGuid, int32>& Claim : CoverClaimCounts)
+            {
+                Result.MaxDuplicateCoverClaims = FMath::Max(Result.MaxDuplicateCoverClaims,
+                    FMath::Max(0, Claim.Value - 1));
+            }
+        });
         RunFixedSteps(C2StepCount);
+        Simulation->ClearTestFixedStepObserver();
         Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+
+        const FM2NavigationRunSummary& NavigationSummary = Navigation->GetRunSummary();
+        Result.StallReplans = NavigationSummary.StallReplanCount;
+        Result.BlockedNavigationDecisions = NavigationSummary.BlockedDecisionCount;
+        Result.WaitingNavigationDecisions = NavigationSummary.WaitingDecisionCount;
+        Result.ArrivalEvents = NavigationSummary.ArrivalCount;
+        float ProgressTotal = 0.f;
+        int32 ProgressSamples = 0;
+        for (const FGuid& ObserverId : ObserverIds)
+        {
+            const FVector* InitialLocation = InitialLocations.Find(ObserverId);
+            FUnitSimulationSnapshot FinalUnit;
+            const FM2TacticalActionDecision* Decision = Tactical->GetDecision(ObserverId);
+            if (InitialLocation && UnitModel->ReadSimulationUnit(ObserverId, FinalUnit))
+            {
+                Result.MovedObservers += FVector::DistSquared2D(*InitialLocation, FinalUnit.Location) > 1.f ? 1 : 0;
+                if (Decision && FMath::IsFinite(Decision->OrderTarget.X) &&
+                    FMath::IsFinite(Decision->OrderTarget.Y) && FMath::IsFinite(Decision->OrderTarget.Z))
+                {
+                    ProgressTotal += FVector::Dist2D(*InitialLocation, Decision->OrderTarget) -
+                        FVector::Dist2D(FinalUnit.Location, Decision->OrderTarget);
+                    ++ProgressSamples;
+                }
+            }
+        }
+        Result.MeanOrderProgressUU = ProgressSamples > 0 ? ProgressTotal / ProgressSamples : 0.f;
 
         for (const FM2TacticalDecisionEvent& Event : Tactical->GetDecisionEvents())
         {
@@ -470,7 +548,44 @@ private:
         Result.TacticalTranscript = Tactical->GetDecisionTranscript();
         Result.SimulationTranscript = Simulation->GetKeyEventTranscript();
         Result.NavigationTranscript = Navigation->GetEventTranscript();
+        const FString ScenarioLabel = bCoversAvailable ? TEXT("covered") : TEXT("open");
+        const FString Evidence = FString::Printf(
+            TEXT("seed=%u\ntactic=%d\nobserver_health=%d\ncover_available=%d\n"),
+            Seed, static_cast<int32>(Tactic), FMath::RoundToInt(ObserverHealth), bCoversAvailable ? 1 : 0) +
+            Result.TacticalTranscript + TEXT("\n--NAVIGATION--\n") + Result.NavigationTranscript +
+            TEXT("\n--FIXED_STEP--\n") + Result.SimulationTranscript;
+        Test.TestTrue(TEXT("C2 saves the deterministic action/navigation event record"),
+            M2BehaviorEvidence::SaveRun(FString::Printf(TEXT("C2_%s_seed_%08X_tactic_%d"),
+                *ScenarioLabel, Seed, static_cast<int32>(Tactic)), Evidence));
         return Result;
+    }
+
+    void RunOpenFieldComparison()
+    {
+        const uint32 Seeds[C2SeedCount] = {0xC200A001u, 0xC200A002u, 0xC200A003u};
+        const FVector CommandTarget(1800.f, -1200.f, 100.f);
+        int32 CoveredCoverActions = 0;
+        int32 OpenCoverActions = 0;
+        for (const uint32 Seed : Seeds)
+        {
+            const FC2RunResult Covered = RunOne(Seed, EM2TacticalPreference::Conservative,
+                CommandTarget, 60.f, true);
+            const FC2RunResult Open = RunOne(Seed, EM2TacticalPreference::Conservative,
+                CommandTarget, 60.f, false);
+            CoveredCoverActions += Covered.CoverEvents;
+            OpenCoverActions += Open.CoverEvents;
+            Test.TestEqual(FString::Printf(TEXT("Open-field seed %u has no available cover candidates"), Seed),
+                Open.CoverEvents, 0);
+            Test.TestTrue(FString::Printf(TEXT("Seed %u records cover use only in covered terrain"), Seed),
+                Covered.CoverEvents > Open.CoverEvents);
+            Test.TestEqual(FString::Printf(TEXT("Open-field seed %u stays deterministic"), Seed),
+                RunOne(Seed, EM2TacticalPreference::Conservative, CommandTarget, 60.f, false).KeyEventChecksum,
+                Open.KeyEventChecksum);
+        }
+        Test.TestTrue(TEXT("Paired terrain experiment changes cover use"),
+            CoveredCoverActions > OpenCoverActions);
+        Test.AddInfo(FString::Printf(TEXT("E1 open-ground vs covered approach: openCoverActions=%d coveredCoverActions=%d"),
+            OpenCoverActions, CoveredCoverActions));
     }
 
     void RunTacticComparison()
@@ -510,6 +625,18 @@ private:
         Test.AddInfo(FString::Printf(
             TEXT("C2 multi-seed action evidence: Aggressive push=%d cover=%d; Conservative push=%d cover=%d"),
             AggressivePush, AggressiveCover, ConservativePush, ConservativeCover));
+        for (int32 SeedIndex = 0; SeedIndex < C2SeedCount; ++SeedIndex)
+        {
+            for (int32 TacticIndex = 0; TacticIndex < 2; ++TacticIndex)
+            {
+                const FC2RunResult& Result = Results[SeedIndex][TacticIndex];
+                Test.AddInfo(FString::Printf(TEXT("E1 C2 seed=%u tactic=%d moved=%d progressUU=%.1f coverActions=%d overlapSteps=%d maxOverlapPairs=%d duplicateCoverClaims=%d stallReplans=%d blocked=%d waiting=%d arrivals=%d"),
+                    Result.Seed, static_cast<int32>(Result.Tactic), Result.MovedObservers,
+                    Result.MeanOrderProgressUU, Result.CoverEvents, Result.FormationOverlapSteps,
+                    Result.MaxFormationOverlapPairs, Result.MaxDuplicateCoverClaims, Result.StallReplans,
+                    Result.BlockedNavigationDecisions, Result.WaitingNavigationDecisions, Result.ArrivalEvents));
+            }
+        }
     }
 
     void RunRetargetTest()

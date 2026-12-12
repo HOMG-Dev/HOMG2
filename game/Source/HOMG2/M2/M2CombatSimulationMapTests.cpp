@@ -41,13 +41,16 @@ UWorld* FindD1PIEWorld()
     return nullptr;
 }
 
-FUnitEquipmentProfile MakeD1Equipment(EUnitEquipmentKind Kind, float Damage, float Range, float Radius)
+FUnitEquipmentProfile MakeD1Equipment(EUnitEquipmentKind Kind, float Damage, float Range, float Radius,
+    float DispersionRadius = 0.f)
 {
     FUnitEquipmentProfile Equipment;
     Equipment.Kind = Kind;
     Equipment.Damage = Damage;
     Equipment.Range = Range;
     Equipment.Radius = Radius;
+    Equipment.HitProbability = 1.f;
+    Equipment.DispersionRadius = DispersionRadius;
     return Equipment;
 }
 
@@ -540,6 +543,57 @@ private:
             Test.TestTrue(TEXT("D1 PIE reads area target health"), UnitModel->ReadSimulationUnit(Target, Health));
             Test.TestEqual(TEXT("D1 PIE area events leave Mass health unchanged"), Health.CurrentHealth, 100.f);
         }
+        Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+
+        FUnitEquipmentProfile DispersedAreaWeapon = MakeD1Equipment(
+            EUnitEquipmentKind::AreaEffect, 20.f, 1800.f, 350.f, 1000.f);
+        if (!Test.TestTrue(TEXT("D1 PIE equips area weapon with impact dispersion"),
+                UnitModel->SetUnitEquipment(Shooter, DispersedAreaWeapon)) ||
+            !StartD1Simulation(Seed + 0x100u))
+        {
+            return false;
+        }
+        AdvanceD1Steps(40);
+        const FString DispersedTranscript = Combat->GetCombatTranscript();
+        const uint32 DispersedChecksum = Combat->GetCombatChecksum();
+        int32 ScatteredImpacts = 0;
+        int32 NoDamageImpacts = 0;
+        for (const FM2CombatProjectileEvent& Event : Combat->GetProjectileEvents())
+        {
+            Test.TestTrue(TEXT("Area impact stays within authored scatter radius"),
+                FVector::Dist2D(Event.AimLocation, Event.ImpactLocation) <= Event.DispersionRadius + 0.1f);
+            ScatteredImpacts += FVector::DistSquared2D(Event.AimLocation, Event.ImpactLocation) > 1.f ? 1 : 0;
+            if (Event.Outcome == EM2CombatOutcome::NoDamage)
+            {
+                ++NoDamageImpacts;
+                Test.TestFalse(TEXT("Area miss appends no damage for its shell"),
+                    Combat->GetDamageEvents().ContainsByPredicate([&Event](const FM2CombatDamageEvent& Damage)
+                    {
+                        return Damage.ProjectileId == Event.ProjectileId;
+                    }));
+            }
+        }
+        Test.TestEqual(TEXT("Dispersed area volley emits 20 deterministic impacts"),
+            Combat->GetTotalProjectileEventsAppended(), static_cast<int64>(20));
+        Test.TestTrue(TEXT("Area rounds visibly land away from the aim point"), ScatteredImpacts > 0);
+        Test.TestTrue(TEXT("Area scatter can miss every eligible target"), NoDamageImpacts > 0);
+        Test.AddInfo(FString::Printf(TEXT("D1 area-dispersion evidence seed=%u shots=%lld scattered=%d noDamage=%d dispersion=%.1f"),
+            Seed + 0x100u, Combat->GetTotalProjectileEventsAppended(), ScatteredImpacts, NoDamageImpacts,
+            DispersedAreaWeapon.DispersionRadius));
+        Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+        if (!StartD1Simulation(Seed + 0x100u)) return false;
+        AdvanceD1Steps(40);
+        Test.TestEqual(TEXT("Area scatter replays exactly at the same seed"),
+            Combat->GetCombatChecksum(), DispersedChecksum);
+        Test.TestEqual(TEXT("Area scatter event transcript replays exactly"),
+            Combat->GetCombatTranscript(), DispersedTranscript);
+        Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
+        if (!StartD1Simulation(Seed + 0x101u)) return false;
+        AdvanceD1Steps(40);
+        Test.TestNotEqual(TEXT("Different seed changes the dispersed area impact transcript"),
+            Combat->GetCombatTranscript(), DispersedTranscript);
+        Test.TestNotEqual(TEXT("Different seed changes the dispersed area checksum"),
+            Combat->GetCombatChecksum(), DispersedChecksum);
         Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
         return true;
     }

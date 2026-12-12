@@ -153,6 +153,163 @@ bool FM2TacticalOrderToleranceTest::RunTest(const FString&)
     return true;
 }
 
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalOrderFormationSpacingTest,
+    "HOMG2.M2.TacticalOrderFormationSpacing",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalOrderFormationSpacingTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create formation-spacing world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    UM2TacticalDecisionSubsystem* Utility = Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Tactical decision subsystem exists"), Utility)) return false;
+    Utility->SetTestOrderPathOverride(true, 800.f);
+    FM2TacticalConfiguration Configuration;
+    Configuration.OrderFormationSpacingUU = 400.f;
+    if (!TestTrue(TEXT("Configure formation spacing"), Utility->Configure(Configuration))) return false;
+
+    const FGuid BattalionId = OrderingGuid(0xD3001002u);
+    TArray<FUnitSimulationSnapshot> Samples;
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    for (uint32 Index = 0; Index < 6; ++Index)
+    {
+        const FGuid MemberId = OrderingGuid(0xD3000100u + Index);
+        const FUnitSimulationSnapshot Sample = MakeOrderingSample(MemberId, BattalionId,
+            FVector(0.f, 0.f, 60.f));
+        Samples.Add(Sample);
+        Observations.Add(MemberId, MakeOrderingObservation(Sample));
+    }
+    FM2BattalionOrder FormationOrder = MakeOrderingOrder(BattalionId, FVector(2800.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative);
+    FormationOrder.bUseFormationLanes = true;
+    Utility->SetBattalionOrders({FormationOrder});
+    Utility->UpdateDecisions(1, 0xD3000003u, Samples, Observations);
+
+    TArray<FVector> AdvanceGoals;
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        const FM2TacticalActionDecision* Decision = Utility->GetDecision(Sample.MemberId);
+        if (!TestNotNull(TEXT("Member decision exists"), Decision)) return false;
+        const FM2TacticalActionEvaluation* Advance = FindOrderingAdvance(Decision->Evaluations);
+        if (!TestNotNull(TEXT("Order advance evaluation exists"), Advance)) return false;
+        AdvanceGoals.Add(Advance->GoalLocation);
+    }
+    AdvanceGoals.Sort([](const FVector& Left, const FVector& Right)
+    {
+        return Left.Y < Right.Y;
+    });
+    for (int32 Index = 1; Index < AdvanceGoals.Num(); ++Index)
+    {
+        TestTrue(TEXT("Members receive distinct parallel approach lanes"),
+            FVector::Dist2D(AdvanceGoals[Index - 1], AdvanceGoals[Index]) >= 399.f);
+    }
+    TestTrue(TEXT("Formation lanes remain centered around the order target"),
+        FMath::IsNearlyEqual((AdvanceGoals[0].Y + AdvanceGoals.Last().Y) * 0.5f, 0.f, 1.f));
+
+    TMap<FGuid, FM2LocalUnitObservation> ContactObservations;
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        FM2LocalUnitObservation Observation = MakeOrderingObservation(Sample);
+        FM2LocalObservedMember VisibleEnemy;
+        VisibleEnemy.MemberId = OrderingGuid(0xD3000200u);
+        VisibleEnemy.Team = EUnitTeam::Opposition;
+        VisibleEnemy.Location = FVector(1000.f, 0.f, 60.f);
+        VisibleEnemy.Distance = 1000.f;
+        Observation.VisibleEnemies.Add(VisibleEnemy);
+        ContactObservations.Add(Sample.MemberId, MoveTemp(Observation));
+    }
+    Utility->ResetRun();
+    Utility->UpdateDecisions(2, 0xD3000004u, Samples, ContactObservations);
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        const FM2TacticalActionDecision* Decision = Utility->GetDecision(Sample.MemberId);
+        if (!TestNotNull(TEXT("Contact decision exists"), Decision)) return false;
+        TestNull(TEXT("Members stop advancing inside standoff range"), FindOrderingAdvance(Decision->Evaluations));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalCoverPeekCycleTest,
+    "HOMG2.M2.TacticalCoverPeekCycle",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create cover-peek world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    UM2TacticalDecisionSubsystem* Utility = Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Tactical decision subsystem exists"), Utility)) return false;
+    Utility->SetTestOrderPathOverride(true, 300.f);
+    TestTrue(TEXT("Configure cover-peek tactical utility"), Utility->Configure(FM2TacticalConfiguration{}));
+
+    const FGuid BattalionId = OrderingGuid(0xD3001003u);
+    const FGuid MemberId = OrderingGuid(0xD3000103u);
+    const FGuid CoverId = OrderingGuid(0xD3000303u);
+    FUnitSimulationSnapshot Sample = MakeOrderingSample(MemberId, BattalionId, FVector(0.f, 0.f, 60.f));
+    TArray<FUnitSimulationSnapshot> Samples{Sample};
+    FM2BattalionOrder Order = MakeOrderingOrder(BattalionId, FVector(2800.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative);
+    Order.bUseFormationLanes = true;
+    Utility->SetBattalionOrders({Order});
+
+    auto MakeContactObservation = [&](const FVector& Location)
+    {
+        FM2LocalUnitObservation Observation = MakeOrderingObservation(Sample);
+        Observation.ObserverLocation = Location;
+        FM2LocalObservedMember Enemy;
+        Enemy.MemberId = OrderingGuid(0xD3000203u);
+        Enemy.Team = EUnitTeam::Opposition;
+        Enemy.Location = FVector(1000.f, 0.f, 60.f);
+        Enemy.Distance = FVector::Dist2D(Location, Enemy.Location);
+        Observation.VisibleEnemies.Add(Enemy);
+        FM2LocalCandidate Seek;
+        Seek.Kind = EM2LocalCandidateKind::SeekCover;
+        Seek.Location = FVector(0.f, 0.f, 60.f);
+        Seek.CoverId = CoverId;
+        Seek.bFeasible = true;
+        Seek.bNavigationProjected = true;
+        Seek.bCompletePath = true;
+        Observation.Candidates.Add(Seek);
+        FM2LocalCandidate Peek;
+        Peek.Kind = EM2LocalCandidateKind::PeekFromCover;
+        Peek.Location = FVector(0.f, 200.f, 60.f);
+        Peek.CoverId = CoverId;
+        Peek.RelatedMemberId = Enemy.MemberId;
+        Peek.bFeasible = true;
+        Peek.bNavigationProjected = true;
+        Peek.bCompletePath = true;
+        Observation.Candidates.Add(Peek);
+        return Observation;
+    };
+
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberId, MakeContactObservation(Sample.Location));
+    Utility->UpdateDecisions(1, 0xD3000301u, Samples, Observations);
+    const FM2TacticalActionDecision* First = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("First cover decision exists"), First)) return false;
+    for (const FM2TacticalActionEvaluation& Evaluation : First->Evaluations)
+    {
+        AddInfo(FString::Printf(TEXT("action=%s feasible=%d score=%.3f goal=(%.1f,%.1f) cover=%s"),
+            *UM2TacticalDecisionSubsystem::ActionKindText(Evaluation.Action), Evaluation.bFeasible ? 1 : 0,
+            Evaluation.Score, Evaluation.GoalLocation.X, Evaluation.GoalLocation.Y,
+            *Evaluation.CoverId.ToString(EGuidFormats::Short)));
+    }
+    TestEqual(TEXT("Covered unit briefly peeks to fire"), First->Action, EM2LocalCandidateKind::PeekFromCover);
+
+    Sample.Location = FVector(0.f, 200.f, 60.f);
+    Samples[0] = Sample;
+    Observations.Reset();
+    Observations.Add(MemberId, MakeContactObservation(Sample.Location));
+    Utility->UpdateDecisions(2, 0xD3000302u, Samples, Observations);
+    const FM2TacticalActionDecision* Second = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Return decision exists"), Second)) return false;
+    TestEqual(TEXT("One-step firing peek returns behind the same cover"),
+        Second->Action, EM2LocalCandidateKind::SeekCover);
+    TestEqual(TEXT("Return uses the leased cover"), Second->CoverId, CoverId);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalStrictSortTest, "HOMG2.M2.TacticalStrictSort",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

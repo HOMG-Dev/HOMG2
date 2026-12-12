@@ -10,7 +10,7 @@
 
 namespace
 {
-constexpr float CoverOccupancyRadius = 140.f;
+constexpr float CoverOccupancyRadius = 300.f;
 
 bool QueryNavigationSegment(UWorld* World, const FVector& Start, const FVector& End, FString& OutDiagnostic)
 {
@@ -595,6 +595,48 @@ bool AM2SceneService::QueryPotentialCoverCandidates(const FVector& ObserverLocat
         Candidate.CoverLocation = WorldCoverCenter;
         Candidate.ApproachLocation = ProjectedApproach.Location;
         Candidate.DistanceFromObserver = Diagnostic.DistanceFromObserver;
+
+        // Select a navigable firing peek just around either end of the same cover.
+        // The unit spends one fixed step exposed there, fires with validated LOS,
+        // then returns to the protected approach point on the next decision.
+        const FVector ToThreat = (ThreatLocation - WorldCoverCenter).GetSafeNormal2D();
+        const FVector Lateral(-ToThreat.Y, ToThreat.X, 0.f);
+        const FVector LocalLateral = CoverRotation.Inverse().RotateVector(Lateral);
+        const float LateralHalfExtent = FMath::Abs(LocalLateral.X) * ScaledCoverExtent.X +
+            FMath::Abs(LocalLateral.Y) * ScaledCoverExtent.Y +
+            FMath::Abs(LocalLateral.Z) * ScaledCoverExtent.Z;
+        float BestPeekPathLength = TNumericLimits<float>::Max();
+        for (const float Side : {-1.f, 1.f})
+        {
+            for (const float SidePadding : {ApproachPadding, 180.f, 320.f, 480.f})
+            {
+                FVector PeekLocation = WorldCoverCenter + AwayDirection * (ProjectedHalfExtent + ApproachPadding) +
+                    Lateral * Side * (LateralHalfExtent + SidePadding);
+                PeekLocation.Z = ObserverLocation.Z;
+                FNavLocation ProjectedPeek;
+                if (!NavigationSystem->ProjectPointToNavigation(PeekLocation, ProjectedPeek, ProjectionExtent) ||
+                    IsOccupied(ProjectedPeek.Location))
+                {
+                    continue;
+                }
+                FM2SceneLineOfSightResult PeekLos;
+                if (!QueryLineOfSight(ProjectedPeek.Location + FVector(0.f, 0.f, EyeOffset),
+                    ThreatLocation + FVector(0.f, 0.f, EyeOffset), PeekLos) || PeekLos.bBlocked)
+                {
+                    continue;
+                }
+                UNavigationPath* PeekPath = UNavigationSystemV1::FindPathToLocationSynchronously(
+                    World, ProjectedApproach.Location, ProjectedPeek.Location);
+                if (!PeekPath || !PeekPath->IsValid() || PeekPath->IsPartial()) continue;
+                const float PeekPathLength = PeekPath->GetPathLength();
+                if (PeekPathLength < BestPeekPathLength)
+                {
+                    BestPeekPathLength = PeekPathLength;
+                    Candidate.FiringLocation = ProjectedPeek.Location;
+                    Candidate.bHasFiringLocation = true;
+                }
+            }
+        }
         OutCandidates.Add(Candidate);
 
         Diagnostic.Status = EM2CoverCandidateStatus::Candidate;

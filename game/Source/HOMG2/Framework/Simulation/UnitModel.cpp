@@ -59,7 +59,10 @@ bool UUnitModel::IsValidEquipment(const FUnitEquipmentProfile& Equipment) const
     }
     return FMath::IsFinite(Equipment.Damage) && Equipment.Damage > 0.f &&
         FMath::IsFinite(Equipment.Range) && Equipment.Range > 0.f &&
-        FMath::IsFinite(Equipment.Radius) && Equipment.Radius >= 0.f;
+        FMath::IsFinite(Equipment.Radius) && Equipment.Radius >= 0.f &&
+        FMath::IsFinite(Equipment.HitProbability) && Equipment.HitProbability >= 0.f &&
+        Equipment.HitProbability <= 1.f && FMath::IsFinite(Equipment.DispersionRadius) &&
+        Equipment.DispersionRadius >= 0.f;
 }
 
 bool UUnitModel::IsValidDefinition(const FUnitSpawnDefinition& Definition) const
@@ -95,6 +98,8 @@ FGuid UUnitModel::CreateEntity(const FUnitSpawnDefinition& Definition)
     Equipment.Damage = Definition.Equipment.Damage;
     Equipment.Range = Definition.Equipment.Range;
     Equipment.Radius = Definition.Equipment.Radius;
+    Equipment.HitProbability = Definition.Equipment.HitProbability;
+    Equipment.DispersionRadius = Definition.Equipment.DispersionRadius;
     UnitTriggerTags.Add(Definition.MemberId, Definition.TriggerTags);
     Units.Add(Definition.MemberId, Entity);
     Changed.Broadcast(Definition.MemberId);
@@ -201,6 +206,8 @@ bool UUnitModel::SetUnitEquipment(FGuid Id, const FUnitEquipmentProfile& Equipme
     Data.Damage = Equipment.Damage;
     Data.Range = Equipment.Range;
     Data.Radius = Equipment.Radius;
+    Data.HitProbability = Equipment.HitProbability;
+    Data.DispersionRadius = Equipment.DispersionRadius;
     Changed.Broadcast(Id);
     return true;
 }
@@ -324,6 +331,8 @@ bool UUnitModel::ReadSimulationUnit(FGuid MemberId, FUnitSimulationSnapshot& Out
     Out.Equipment.Damage = Equipment.Damage;
     Out.Equipment.Range = Equipment.Range;
     Out.Equipment.Radius = Equipment.Radius;
+    Out.Equipment.HitProbability = Equipment.HitProbability;
+    Out.Equipment.DispersionRadius = Equipment.DispersionRadius;
     if (const FGameplayTagContainer* Tags = UnitTriggerTags.Find(MemberId))
     {
         Out.TriggerTags = *Tags;
