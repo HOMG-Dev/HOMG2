@@ -62,7 +62,7 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 	const FInputKeyEventArgs RefreshPress = FInputKeyEventArgs::CreateSimulated(EKeys::R, IE_Pressed, 1.0f);
 	TestTrue(TEXT("R press is handled"), ControllerA->InputKey(RefreshPress));
 	FFieldMatchSnapshot AfterKeyRefresh = SessionA->GetSnapshot();
-	TestEqual(TEXT("R press charges once"), AfterKeyRefresh.Gold, InitialA.Gold - UFieldMatchSession::EquipmentShopRefreshCost);
+	TestEqual(TEXT("R press charges once"), AfterKeyRefresh.Gold, InitialA.Gold - InitialA.RefreshCost);
 	TestEqual(TEXT("R press emits one notification"), ChangesA, 1);
 	TestEqual(TEXT("One input refresh changes only the shelf sequence"),
 		AfterKeyRefresh.EquipmentShopOffers[0].Kind, InitialA.EquipmentShopOffers[1].Kind);
@@ -87,14 +87,14 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 
 	TestTrue(TEXT("Second player refreshes through the shared controller operation"), ControllerB->RefreshEquipmentShop());
 	TestEqual(TEXT("Second player pays independently"), SessionB->GetSnapshot().Gold,
-		InitialB.Gold - UFieldMatchSession::EquipmentShopRefreshCost);
+		InitialB.Gold - InitialB.RefreshCost);
 	TestEqual(TEXT("First player shelf is unchanged by second player"),
 		SessionA->GetSnapshot().EquipmentShopOffers[0].Kind, AfterKeyRefresh.EquipmentShopOffers[0].Kind);
 
 	TestTrue(TEXT("Button operation refreshes through the same controller path"), ControllerA->RefreshEquipmentShop());
 	const FFieldMatchSnapshot AfterButtonRefresh = SessionA->GetSnapshot();
 	TestEqual(TEXT("Button refresh charges once"), AfterButtonRefresh.Gold,
-		AfterKeyRefresh.Gold - UFieldMatchSession::EquipmentShopRefreshCost);
+		AfterKeyRefresh.Gold - InitialA.RefreshCost);
 	TestEqual(TEXT("Button refresh advances this player's shelf"),
 		AfterButtonRefresh.EquipmentShopOffers[0].Kind, InitialA.EquipmentShopOffers[2].Kind);
 	TestEqual(TEXT("Second player's shelf remains independent"),
@@ -133,7 +133,7 @@ bool FFieldEquipmentShopTest::RunTest(const FString&)
 	TestTrue(TEXT("Insufficient balance shows a reason"), AfterUnaffordable.bEquipmentShopMessageIsError &&
 		!AfterUnaffordable.EquipmentShopMessage.IsEmpty());
 
-	TestTrue(TEXT("Set insufficient balance"), SessionA->SetGold(UFieldMatchSession::EquipmentShopRefreshCost - 1));
+	TestTrue(TEXT("Set insufficient balance"), SessionA->SetGold(InitialA.RefreshCost - 1));
 	const FFieldMatchSnapshot BeforeRejectedRefresh = SessionA->GetSnapshot();
 	const int32 BeforeRejectedNotifications = ChangesA;
 	const FFieldCommandResult Rejected = SessionA->RefreshEquipmentShop();

@@ -134,6 +134,8 @@ struct FFieldEquipmentSnapshot
 	UPROPERTY(BlueprintReadOnly) FName Kind;
 	UPROPERTY(BlueprintReadOnly) FName Specialization;
 	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
+	UPROPERTY(BlueprintReadOnly) int32 Level = 1;
+	UPROPERTY(BlueprintReadOnly) int32 UpgradeCost = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -161,6 +163,7 @@ struct FFieldBattalionSnapshot
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
 	UPROPERTY(BlueprintReadOnly) int32 Level = 1;
+	UPROPERTY(BlueprintReadOnly) int32 UpgradeCost = 0;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> Members;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> EnRouteMembers;
 	UPROPERTY(BlueprintReadOnly) FText Name;
@@ -178,6 +181,20 @@ struct FFieldEquipmentShopOfferSnapshot
 	UPROPERTY(BlueprintReadOnly) FName Specialization;
 	UPROPERTY(BlueprintReadOnly) int32 Price = 0;
 	UPROPERTY(BlueprintReadOnly) bool bSold = false;
+};
+
+enum class EFieldEconomyOutcome : uint8 { Neutral, Advantage, Disadvantage };
+
+struct FFieldEconomy
+{
+	TArray<FFieldEquipmentShopOfferSnapshot> Pool;
+	TArray<int32> BattalionCosts, EquipmentCosts;
+	int32 Slots = 0, Cursor = 0, StartingGold = 0, RefreshCost = 0;
+	int32 Neutral = 0, Advantage = 0, Disadvantage = 0, Step = 0, Cap = 0;
+	TOptional<EFieldEconomyOutcome> Pending;
+	bool Load(uint32 Seed);
+	void Deal(struct FFieldMatchSnapshot& Snapshot);
+	void Pay(struct FFieldMatchSnapshot& Snapshot);
 };
 
 USTRUCT(BlueprintType)
@@ -231,7 +248,10 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) FGuid SessionId;
 	UPROPERTY(BlueprintReadOnly) int32 Round = 1;
 	UPROPERTY(BlueprintReadOnly) EFieldMatchPhase Phase = EFieldMatchPhase::Deployment;
-	UPROPERTY(BlueprintReadOnly) int32 Gold = 100;
+	UPROPERTY(BlueprintReadOnly) int32 Gold = 0;
+	UPROPERTY(BlueprintReadOnly) int32 RefreshCost = 0;
+	UPROPERTY(BlueprintReadOnly) int32 LastIncome = 0;
+	UPROPERTY(BlueprintReadOnly) int32 LossBonus = 0;
 	UPROPERTY(BlueprintReadOnly) int32 SecondsRemaining = 45;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionSnapshot> Battalions;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> AvailableMembers;
@@ -263,8 +283,8 @@ class HOMG2_API UFieldMatchSession : public UObject
 {
 	GENERATED_BODY()
 public:
-	static constexpr int32 EquipmentShopRefreshCost = 10;
-	static constexpr int32 TestBattalionUpgradeCost = 25;
+	bool SubmitEconomyOutcome(int32 Round, EFieldEconomyOutcome Outcome);
+	FFieldCommandResult UpgradeEquipment(const FGuid& ItemId, int32 ExpectedLevel);
 
 	void InitializeFixture(bool bIncludeOpposingBattalion = false);
 
@@ -302,10 +322,11 @@ public:
 
 	// Shared phase gate for deployment operations; check before any mutation.
 	FFieldCommandResult ValidateDeploymentCommand() const;
-	UFUNCTION(BlueprintCallable, Category="M1|Match")
+#if WITH_DEV_AUTOMATION_TESTS
 	FFieldCommandResult SpendTestGold(int32 Amount);
+#endif
 	UFUNCTION(BlueprintCallable, Category="M1|Upgrade")
-	FFieldCommandResult UpgradeBattalionForTest(const FGuid& BattalionId);
+	FFieldCommandResult UpgradeBattalion(const FGuid& BattalionId);
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
 	FFieldCommandResult RefreshEquipmentShop();
 	UFUNCTION(BlueprintCallable, Category="M1|Shop")
@@ -368,7 +389,7 @@ private:
     bool bSimulationTimedSpectating = false;
 	bool bMatchComplete = false;
 	EFieldSkillType PendingSkill = EFieldSkillType::None;
-	int32 EquipmentShopRefreshIndex = 0;
+	FFieldEconomy Economy;
 	FFieldMatchSnapshot State;
 	FFieldMatchChanged Changed;
 };

@@ -255,7 +255,7 @@ TSharedRef<SWidget> EquipmentShopPanel(const FFieldMatchSnapshot& Snapshot, AFie
 			[Text(LOCTEXT("EquipmentShop", "EQUIPMENT SHOP"), 10, Accent, true)]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[FixtureButton(Text(FText::Format(LOCTEXT("RefreshShop", "Refresh  R  /  {0} G"),
-				FText::AsNumber(UFieldMatchSession::EquipmentShopRefreshCost)), 10, Ink, true), Selection,
+				FText::AsNumber(Snapshot.RefreshCost)), 10, Ink, true), Selection,
 				RefreshHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 8, 0, 0)[Offers]
@@ -360,8 +360,8 @@ TSharedRef<SWidget> EquipmentSlotControl(const FFieldMatchSnapshot& Snapshot, UF
 	const FText SlotLabel = bPrimary ? LOCTEXT("PrimarySpecializationSlot", "Primary specialization")
 		: LOCTEXT("SecondarySpecializationSlot", "Secondary specialization");
 	const FText EquippedLabel = bEquipped
-		? FText::Format(LOCTEXT("EquippedItemLabel", "{0} / {1}"), EquipmentShopOfferLabel(Equipped.Kind),
-			EquipmentSpecializationLabel(Equipped.Specialization))
+		? FText::Format(LOCTEXT("EquippedItemLabel", "{0} / {1} / Lv {2}"), EquipmentShopOfferLabel(Equipped.Kind),
+			EquipmentSpecializationLabel(Equipped.Specialization), FText::AsNumber(Equipped.Level))
 		: LOCTEXT("EmptyEquipmentSlot", "Empty");
 	const FGuid MemberId = Member.Id;
 	const FOnClicked UnequipHandler = FOnClicked::CreateLambda(
@@ -379,9 +379,9 @@ TSharedRef<SWidget> EquipmentSlotControl(const FFieldMatchSnapshot& Snapshot, UF
 			for (const FFieldEquipmentSnapshot& Item : Inventory)
 			{
 				const FGuid EquipmentId = Item.Id;
-				const FText Label = FText::Format(LOCTEXT("EquipmentInventoryOption", "{0} / {1} / {2} G"),
+				const FText Label = FText::Format(LOCTEXT("EquipmentInventoryOption", "{0} / {1} / {2} G / Lv {3}"),
 					EquipmentShopOfferLabel(Item.Kind), EquipmentSpecializationLabel(Item.Specialization),
-					FText::AsNumber(Item.Price));
+					FText::AsNumber(Item.Price), FText::AsNumber(Item.Level));
 				Options->AddSlot().Padding(0, 0, 0, 3)
 				[
 					SNew(SButton)
@@ -397,6 +397,17 @@ TSharedRef<SWidget> EquipmentSlotControl(const FFieldMatchSnapshot& Snapshot, UF
 					}))
 					[Surface(Text(Label, 11, Ink), Row, FMargin(8, 6))]
 				];
+				if (Item.UpgradeCost > 0)
+				{
+					Options->AddSlot().Padding(0, 0, 0, 6)
+					[FixtureButton(Text(FText::Format(LOCTEXT("ItemUpgrade", "Upgrade {0} -{1} G"),
+						EquipmentShopOfferLabel(Item.Kind), FText::AsNumber(Item.UpgradeCost)), 10, Ink), Selection,
+						FOnClicked::CreateLambda([WeakSession, EquipmentId, Level = Item.Level]
+						{
+							if (WeakSession.IsValid()) WeakSession->UpgradeEquipment(EquipmentId, Level);
+							return FReply::Handled();
+						}))];
+				}
 			}
 			if (Inventory.IsEmpty())
 			{
@@ -576,10 +587,10 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 			+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 			[Text(FText::Format(LOCTEXT("BattalionLevel", "LEVEL {0}"), FText::AsNumber(Battalion->Level)), 13, Accent, true)]
 			+ SHorizontalBox::Slot().AutoWidth()
-			[FixtureButton(Text(FText::Format(LOCTEXT("TestUpgradeCost", "Test upgrade -{0} G"),
-				FText::AsNumber(UFieldMatchSession::TestBattalionUpgradeCost)), 10, Ink, true), Selection,
+			[FixtureButton(Text(Battalion->UpgradeCost == 0 ? LOCTEXT("MaxLevel", "MAX") : FText::Format(LOCTEXT("UpgradeCost", "Upgrade -{0} G"),
+				FText::AsNumber(Battalion->UpgradeCost)), 10, Ink, true), Selection,
 				UpgradeHandler, Snapshot.Phase == EFieldMatchPhase::Deployment &&
-				Snapshot.Gold >= UFieldMatchSession::TestBattalionUpgradeCost)]
+				Battalion->UpgradeCost > 0 && Snapshot.Gold >= Battalion->UpgradeCost)]
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
@@ -1060,7 +1071,7 @@ FReply AFieldHud::HandleBattalionUpgradeClicked()
 {
 	if (MatchSession.IsValid() && FieldController.IsValid())
 	{
-		MatchSession->UpgradeBattalionForTest(FieldController->GetSelectedBattalionId());
+		MatchSession->UpgradeBattalion(FieldController->GetSelectedBattalionId());
 	}
 	return FReply::Handled();
 }
