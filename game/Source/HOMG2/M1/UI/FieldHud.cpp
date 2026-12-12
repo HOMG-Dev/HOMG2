@@ -819,9 +819,20 @@ void AFieldHud::DrawHUD()
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Accent : FLinearColor(0.55f, 0.62f, 0.68f, 0.75f);
 	const bool bShowFrontlineSample = Snapshot.Phase == EFieldMatchPhase::Deployment &&
-		!(GameMode && GameMode->IsSingleRoundMode());
+		Snapshot.bDetailsAuthorized && Snapshot.bSampleMap && !(GameMode && GameMode->IsSingleRoundMode());
+    if (Snapshot.bDetailsAuthorized && !Snapshot.bSampleMap)
+    {
+        for (int32 I = 1; I < Snapshot.OwnFrontEdges.Num(); I += 2)
+        {
+            FVector2D A, B;
+            if (Controller->ProjectWorldLocationToScreen(Snapshot.OwnFrontEdges[I-1], A) &&
+                Controller->ProjectWorldLocationToScreen(Snapshot.OwnFrontEdges[I], B))
+                DrawLine(A.X, A.Y, B.X, B.Y, Accent, 3.f);
+        }
+    }
 	if (bShowFrontlineSample)
 	{
+		DrawText(TEXT("SAMPLE FRONTLINE"), Accent, 32.f, 84.f);
 		for (int32 Index = 1; Index < Snapshot.Frontline.Num(); ++Index)
 		{
 			FVector2D Previous;
@@ -903,7 +914,8 @@ void AFieldHud::DrawHUD()
 		}
 	for (const FFieldBattalionOrderSnapshot& Committed : Snapshot.CommittedBattalionOrders)
 	{
-		FVector2D SavedScreen;
+		if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Committed.BattalionId))) continue;
+            FVector2D SavedScreen;
 		if (!Controller->ProjectWorldLocationToScreen(Committed.TargetLocation, SavedScreen))
 		{
 			continue;
@@ -920,7 +932,8 @@ void AFieldHud::DrawHUD()
 	}
 		for (const FFieldBattalionOrderSnapshot& Draft : Snapshot.DraftBattalionOrders)
 		{
-			FVector2D DraftScreen;
+			if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Draft.BattalionId))) continue;
+            FVector2D DraftScreen;
 			if (!Controller->ProjectWorldLocationToScreen(Draft.TargetLocation, DraftScreen))
 			{
 				continue;

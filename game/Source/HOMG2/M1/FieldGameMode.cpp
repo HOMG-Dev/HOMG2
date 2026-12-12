@@ -657,6 +657,7 @@ void AFieldGameMode::BeginPlay()
 			{
 				UE_LOG(LogTemp, Error, TEXT("M2 single-round default Mass forces failed to initialize"));
 			}
+			SampleM2Control();
 			const float DeploymentSeconds = 15.0f;
 			const float SpectatingSeconds = 95.0f;
 			const float SettlementSeconds = 10.0f;
@@ -1868,6 +1869,21 @@ FFieldRoundResultSnapshot AFieldGameMode::BuildM2RoundSummary() const
     return Summary;
 }
 
+void AFieldGameMode::SampleM2Control()
+{
+    const UUnitModel* Model = GetUnitModel();
+    if (!Model || !MatchSession) return;
+    TArray<FVector> Allies, Rivals;
+    for (const FGuid& Id : M2MemberIds)
+    {
+        FUnitSimulationSnapshot Unit;
+        if (!Model->CanParticipateInObjectiveContest(Id) || !Model->ReadSimulationUnit(Id, Unit)) continue;
+        if (Unit.Team == EUnitTeam::Vanguard) Allies.Add(Unit.Location);
+        if (Unit.Team == EUnitTeam::Opposition) Rivals.Add(Unit.Location);
+    }
+    MatchSession->SampleControl(Allies, Rivals);
+}
+
 void AFieldGameMode::HandleM2FixedStepCompleted()
 {
     if (!bSingleRoundMode || !bM2RoundResolutionEnabled || !MatchSession || MatchSession->HasRoundResult() ||
@@ -1876,6 +1892,7 @@ void AFieldGameMode::HandleM2FixedStepCompleted()
         return;
     }
     const UM2FixedStepSimulation* FixedStepSimulation = GetM2FixedStepSimulation();
+    if (FixedStepSimulation && FixedStepSimulation->GetStepIndex() % 10 == 0) SampleM2Control();
     if (MatchSession->IsSimulationTimedSpectating() && FixedStepSimulation)
     {
         const float StepSeconds = FixedStepSimulation->GetConfiguration().FixedStepSeconds;
@@ -2143,6 +2160,7 @@ void AFieldGameMode::HandleM2FixedStepCompleted()
         Summary.DirectHits, Summary.DirectMisses, Summary.VanguardIncapacitated, Summary.OppositionIncapacitated,
         Summary.VanguardSurvivors, Summary.OppositionSurvivors, Summary.VanguardOrderProgressUU,
         Summary.OppositionOrderProgressUU, *FString::Join(CaptureDiagnostics, TEXT("; ")));
+    if (FixedStepSimulation && FixedStepSimulation->GetStepIndex() % 10 != 0) SampleM2Control();
     if (!MatchSession->SetRoundResult(Winner, Reason, Summary))
     {
         UE_LOG(LogTemp, Error, TEXT("M2 fixed-step terminal result could not be committed (reason=%d)"),

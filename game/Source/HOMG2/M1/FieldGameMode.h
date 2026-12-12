@@ -113,6 +113,7 @@ private:
     void ClearM2Forces();
     void HandleMatchChanged();
     void HandleM2UnitChanged(FGuid MemberId);
+    void SampleM2Control();
     void HandleM2FixedStepCompleted();
     FFieldRoundResultSnapshot BuildM2RoundSummary() const;
     void SyncM2MemberConditions();
