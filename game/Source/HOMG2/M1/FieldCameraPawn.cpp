@@ -9,7 +9,9 @@
 AFieldCameraPawn::AFieldCameraPawn()
 {
 	PrimaryActorTick.bCanEverTick = true;
-	bReplicates = false;
+	bReplicates = true;
+	bOnlyRelevantToOwner = true;
+	SetReplicateMovement(false);
 	bUseControllerRotationPitch = false;
 	bUseControllerRotationYaw = false;
 	bUseControllerRotationRoll = false;

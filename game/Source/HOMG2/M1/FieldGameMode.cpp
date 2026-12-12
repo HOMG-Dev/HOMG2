@@ -604,8 +604,9 @@ void AFieldGameMode::InitGame(const FString& MapName, const FString& Options, FS
     {
         M2FixedStepConfiguration.Seed = RequestedM2Seed;
     }
-	// M1 is a local fixture, not a replicated multiplayer state source.
-	if (GetNetMode() == NM_Standalone && !MatchSession)
+	// Only the authority owns the simulation. Network play uses the M2 field.
+	if (GetNetMode() != NM_Standalone && MapName.Contains(TEXT("L_M2_Field"))) bSingleRoundMode = true;
+	if ((GetNetMode() == NM_Standalone || bSingleRoundMode) && !MatchSession)
 	{
 		MatchSession = NewObject<UFieldMatchSession>(this);
 		MatchSession->InitializeFixture(bSingleRoundMode);
@@ -667,7 +668,11 @@ void AFieldGameMode::BeginPlay()
 			const float DeploymentSeconds = 15.0f;
 			const float SpectatingSeconds = 95.0f;
 			const float SettlementSeconds = 10.0f;
-			if (!MatchSession->ConfigureAndStartClock(GetWorld(), DeploymentSeconds, SpectatingSeconds,
+			if (GetNetMode() != NM_Standalone)
+			{
+				GetWorldTimerManager().SetTimer(FieldPublishTimer, this, &ThisClass::PublishFieldViews, .1f, true);
+			}
+			else if (!MatchSession->ConfigureAndStartClock(GetWorld(), DeploymentSeconds, SpectatingSeconds,
                 SettlementSeconds, true, true))
 			{
 				UE_LOG(LogTemp, Error, TEXT("M2 single-round clock failed to start"));
@@ -2373,6 +2378,7 @@ void AFieldGameMode::HandleMatchChanged()
 
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	GetWorldTimerManager().ClearTimer(FieldPublishTimer);
 	if (UUnitModel* UnitModel = GetUnitModel())
 	{
 		UnitModel->OnChanged().Remove(M2UnitChangedHandle);
