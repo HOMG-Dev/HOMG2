@@ -38,7 +38,7 @@ Automation `HOMG2.M2.Combat.BallisticsProbabilityAndDispersion`：
 - 第二个 seed 1338 同样经过两进程验证：均为 1900 步、66 发、直射 0 命中 / 0 脱靶、1 人失能；12/12 曾选掩体、4/12 曾探身，间距违规 0 步；五份逐步证据哈希一致。两个 seed 结果不同，且每个 seed 复播一致，满足不同随机流产生差异与 seed 回放的基本机制检查。
 - 八个不同 seed（1337、1338、1339、1340、1342、1343、1349、1351）的同一 fixed-step 构建共 979 发、573 次直射判定、2 次命中、571 次脱靶、5 人次失能；8/8 局均 1900 steps、12/12 人曾寻掩体、分离阈值违规均为 0 步。曾探身人数均值 3.5、中位数 3.5。此批 direct-fire hit rate 为 0.35%；按逐发配置概率合计的期望命中数为 2.34。直射按距离 0–500/500–1000/1000–1400 UU 分别命中 2/105、0/93、0/375；移动状态和组织度分层见[seed 汇总](evidence/post-fixed-step-seed-batch.csv)和[命中分层](evidence/post-fixed-step-direct-fire-strata.csv)。只有 8 个 seed，且同局多发相关；这是实现和当前配置的描述性样本，不是现实武器校准，也不能据此套用独立同分布置信区间。
 - Win64 观战视频：seed 1337，95.04 秒、1440×956；第二段 seed 1338，94.96 秒、2048×1152。两段均由各自完整的 1900-step 自然回合录制，便于对照 seed 行为：[seed 1337](evidence/m2-e0-full-battle-seed-1337.mp4)、[seed 1338](evidence/m2-e0-full-battle-seed-1338.mp4)。
-- 直射命中率、目标姿势/暴露、部分掩体修正、实测装备参数与距离标尺仍待校准；掩体探身也未覆盖所有 12 人。因此 #106 仍未达到全部验收，不应关闭。下一阶段工作拆分见 [后续路线图](future-roadmap.md)。Win64 包与两段录像已具备；#84 的独立体验者观战验收尚待团队成员完成。
+- 2026-12-12 调整排期。#106 本轮按已验证的游戏机制、固定种子回放、统计与场景验收收尾。部分掩体暴露、姿势、全员行为和真实数据校准移至[下一阶段路线图](future-roadmap.md)，这些项目尚未验收。#84 的独立观战反馈仍待提交，见[验收清单及帧时间报告](../m2-e3/README.md)。
 
 `HOMG2.M2.TacticalCoverPeekCycle` 验证探身一 fixed step 后返回同一掩体；`HOMG2.M2.TacticalOrderFormationSpacing` 验证分离接近和接敌停止推进。当前 M2 自动化 42 项通过；Win64 Development build/cook/stage/package/archive 成功。
 ## 四组可复跑行为场景（#82）
