@@ -141,6 +141,7 @@ struct FFieldMemberSnapshot
 {
 	GENERATED_BODY()
 	UPROPERTY(BlueprintReadOnly) FGuid Id;
+	int32 TransitLane = 0;
 	UPROPERTY(BlueprintReadOnly) EFieldUnitCondition Condition = EFieldUnitCondition::Healthy;
 	UPROPERTY(BlueprintReadOnly) bool bHasPrimarySpecialization = false;
 	UPROPERTY(BlueprintReadOnly) FFieldEquipmentSnapshot PrimarySpecialization;
@@ -234,6 +235,7 @@ struct FFieldMatchSnapshot
 	UPROPERTY(BlueprintReadOnly) int32 SecondsRemaining = 45;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldBattalionSnapshot> Battalions;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> AvailableMembers;
+	UPROPERTY(BlueprintReadOnly) TArray<FFieldMemberSnapshot> EvacuatingMembers;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentSnapshot> Inventory;
 	UPROPERTY(BlueprintReadOnly) TArray<FFieldEquipmentShopOfferSnapshot> EquipmentShopOffers;
 	UPROPERTY(BlueprintReadOnly) FText EquipmentShopMessage;
@@ -342,8 +344,7 @@ public:
     void SampleControl(TConstArrayView<FVector> Allies, TConstArrayView<FVector> Rivals);
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")
 	FFieldCommandResult AddMemberToTransit(const FGuid& BattalionId, const FGuid& MemberId);
-	UFUNCTION(BlueprintCallable, Category="M1|Roster")
-	FFieldCommandResult ArriveEnRouteMember(const FGuid& BattalionId, const FGuid& MemberId);
+	const class AFieldTransport* FindTransport(FGuid MemberId) const;
 	UFUNCTION(BlueprintCallable, Category="M1|Roster")
 	FFieldCommandResult RemoveMemberFromBattalion(const FGuid& BattalionId, const FGuid& MemberId);
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
@@ -352,6 +353,9 @@ public:
 private:
 	FFieldControlGrid Control;
     void UpdateClock();
+    void AdvanceTransports();
+    void ClearTransports();
+    TMap<FGuid, TWeakObjectPtr<class AFieldTransport>> Transports;
 	void AdvancePhase();
 	float DurationForPhase() const;
 	TWeakObjectPtr<UWorld> ClockWorld;
