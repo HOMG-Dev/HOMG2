@@ -39,7 +39,7 @@ AFieldPlayerController::AFieldPlayerController()
 void AFieldPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
-	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>())
+	if (AFieldGameMode* GameMode = GetWorld()->GetAuthGameMode<AFieldGameMode>(); GameMode && GetNetMode() == NM_Standalone)
 	{
 		MatchSession = GameMode->GetMatchSession();
 		if (MatchSession.IsValid())
@@ -507,6 +507,16 @@ void AFieldPlayerController::HandleMatchChanged()
 
 bool AFieldPlayerController::InputKey(const FInputKeyEventArgs& Params)
 {
+	if (GetNetMode() != NM_Standalone)
+	{
+		if (Params.Event == IE_Pressed)
+		{
+			if (Params.Key == EKeys::One) { FieldSpeed(1); return true; }
+			if (Params.Key == EKeys::Two) { FieldSpeed(2); return true; }
+			if (Params.Key == EKeys::Zero) { FieldSpeed(0); return true; }
+		}
+		return Super::InputKey(Params);
+	}
 	AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
 	UFieldMatchSession* Session = GameMode ? GameMode->GetMatchSession() : nullptr;
 	if (Params.Key == EKeys::Escape && Params.Event == IE_Pressed)

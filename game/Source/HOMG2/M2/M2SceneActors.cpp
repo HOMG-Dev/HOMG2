@@ -112,6 +112,7 @@ void AM2SceneMarkerActor::SetMarkerLabel(const FString& InLabel)
 
 void AM2SceneMarkerActor::RefreshVisual()
 {
+    if (!MarkerMesh || !MarkerLabel || IsRunningDedicatedServer()) return;
     const FLinearColor Color = TeamColor(Team);
     MarkerMaterial = MarkerMesh->CreateAndSetMaterialInstanceDynamic(0);
     if (MarkerMaterial)
@@ -490,6 +491,7 @@ AM2SceneDebugMarker::AM2SceneDebugMarker()
 void AM2SceneDebugMarker::BeginPlay()
 {
     Super::BeginPlay();
+    if (!DebugLabel || IsRunningDedicatedServer()) return;
     DebugLabel->SetText(FText::FromString(DebugText));
     DebugLabel->SetTextRenderColor(DebugColor.ToFColor(true));
 }

@@ -747,7 +747,7 @@ void AFieldHud::BeginPlay()
 	APlayerController* Controller = GetOwningPlayerController();
 	ULocalPlayer* Player = Controller ? Controller->GetLocalPlayer() : nullptr;
 	UGameViewportClient* Viewport = Player ? Cast<UGameViewportClient>(Player->GetViewportClient()) : nullptr;
-	if (Viewport)
+	if (Viewport && GetNetMode() == NM_Standalone)
 	{
 		LocalPlayer = Player;
 		ViewportClient = Viewport;
@@ -800,6 +800,28 @@ void AFieldHud::DrawHUD()
 {
 	Super::DrawHUD();
 	APlayerController* Controller = GetOwningPlayerController();
+	if (Canvas && Controller && GetNetMode() != NM_Standalone)
+	{
+		const auto* PC = Cast<AFieldPlayerController>(Controller);
+		if (!PC) return;
+		const auto& V = PC->GetSeatView();
+		const FString Status = V.bStarted ? FString::Printf(TEXT("%s | %s | %ds | %dx"),
+			V.Side == 0 ? TEXT("Vanguard") : TEXT("Opposition"),
+			V.Phase == EFieldMatchPhase::Deployment ? TEXT("Deploy") : V.Phase == EFieldMatchPhase::Spectating ? TEXT("Live") : TEXT("Final"), V.Seconds, V.Speed)
+			: FString(TEXT("Waiting for both players"));
+		DrawText(Status, FLinearColor::White, 30, 30, nullptr, 1.4f);
+		DrawText(TEXT("Speed: 1 / 2 to propose or accept, 0 to decline"), FLinearColor::White, 30, 60);
+		if (V.Proposal) DrawText(FString::Printf(TEXT("%s requested %dx"), V.Proposer == V.Side ? TEXT("You") : TEXT("Opponent"), V.Proposal), FLinearColor::Yellow, 30, 82);
+		if (V.Result.bSummaryFinalized) DrawText(RoundWinnerLabel(V.Result.Winner).ToString(), FLinearColor::Yellow, 30, 110, nullptr, 1.5f);
+		auto Dot = [this, Controller](FVector Location, FLinearColor Color)
+		{
+			FVector2D Screen;
+			if (Controller->ProjectWorldLocationToScreen(Location, Screen)) DrawRect(Color, Screen.X-5, Screen.Y-5, 10, 10);
+		};
+		for (auto Pos : V.OwnPositions) Dot(Pos, FLinearColor(0.12f, .85f, 1.f));
+		for (auto Pos : V.Contacts) Dot(Pos, FLinearColor(1.f, .3f, .15f));
+		return;
+	}
 	if (!Canvas || !Controller || !MatchSession.IsValid())
 	{
 		return;

@@ -14,6 +14,7 @@
 #include "M2/M2SuppressionSimulation.h"
 #include "FieldGameMode.generated.h"
 
+class AFieldPlayerController;
 class UFieldMatchSession;
 struct FFieldMatchSnapshot;
 struct FFieldRoundResultSnapshot;
@@ -54,6 +55,9 @@ public:
     AFieldGameMode();
 
     virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
+    virtual void PostLogin(APlayerController* NewPlayer) override;
+    virtual void Logout(AController* Exiting) override;
+    void SubmitFieldSpeed(AFieldPlayerController* Voter, uint8 Speed);
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
@@ -107,6 +111,14 @@ public:
 #endif
 
 private:
+    void PublishFieldViews();
+    TWeakObjectPtr<AFieldPlayerController> FieldSeats[2];
+    FTimerHandle FieldPublishTimer;
+    uint8 ActiveSpeed = 1;
+    uint8 PendingSpeed = 0;
+    int32 Proposer = INDEX_NONE;
+    double VoteDeadline = 0;
+    bool bNetworkStarted = false;
     bool InitializeM2Forces();
     bool ConfigureM2FixedStepSimulation();
     bool StartM2FixedStepSimulation();
