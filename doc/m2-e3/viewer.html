@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HOMG2 · 独立观战记录</title>
+<style>
+*{box-sizing:border-box}body{background:#101823;color:#eef5ff;margin:3vh auto;width:min(96%,1440px);font:16px/1.55 system-ui}h1{font-size:1.5rem;margin:0}p,small{color:#b7c8d8}main{display:grid;grid-template-columns:2fr minmax(320px,1fr);gap:20px}section{min-width:0}button,select,textarea{font:inherit;background:#1c2c40;color:inherit;padding:.4rem .65rem;border:1px solid #49617d;border-radius:6px}button{cursor:pointer}button:hover,button:focus-visible{border-color:#76ebce}textarea{display:block;width:100%;margin:.45rem 0 1rem;resize:vertical}button.primary{background:#76ebce;color:#102433;font-weight:700}nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:.65rem 0}video{width:100%;display:block}#screen{overflow:hidden;background:#000}#screen.zoom video{transform:scale(1.66);transform-origin:50% 57%}input[type=range]{width:100%;accent-color:#76ebce}output{font-variant-numeric:tabular-nums;color:#76ebce}article{background:#142132;padding:16px;border-radius:10px}label{display:block}a{color:#76ebce}@media(max-width:880px){main{display:block}}
+</style>
+<header><small>HOMG2　/　M2 · E3　/　#84</small><h1>独立观战记录</h1><p>请先观看两段录像。看到相关动作时暂停并记下时间，描述画面区域和动作变化。没看到的项目请写“未观察到”并说明原因。</p></header>
+<main><section>
+<nav><select id="seed" aria-label="录像种子"><option>1337</option><option>1338</option></select><button id="play">播放</button><button id="back">回退 3 秒</button><select id="speed" aria-label="播放速度"><option value="1">原速</option><option value="0.5">半速</option><option value="0.25">四分之一速</option></select><button id="zoom">放大中央</button><output id="clock"></output></nav>
+<div id="screen"><video id="movie" muted playsinline preload="metadata"></video></div>
+<input id="seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="录像进度">
+<small id="info"></small><p>录像来自 f4e0b35。放大可能裁掉边缘，复核时可恢复全景。录像帧率低于游戏运行帧率。</p>
+</section><article><div id="notes"></div><button class="primary" id="export">生成反馈文本</button>
+<textarea readonly rows="7" aria-label="反馈文本" id="draft" placeholder="生成后可复制到 GitHub #84"></textarea>
+<small>页面不会自动提交或保存。关闭前请复制文本到 <a href="https://github.com/HOMG-Dev/HOMG2/issues/84" target="_blank" rel="noopener">#84</a>。</small></article></main>
+<script>
+const el = id => document.getElementById(id);
+const sources = {
+  1337: '../m2-e0/evidence/m2-e0-full-battle-seed-1337.mp4',
+  1338: '../m2-e0/evidence/m2-e0-full-battle-seed-1338.mp4'
+};
+const video = el('movie'), seed = el('seed'), seek = el('seek');
+function time(seconds) {
+  const ticks = Math.floor(seconds * 10);
+  return `${Math.floor(ticks/600)}:${String(Math.floor(ticks/10)%60).padStart(2,'0')}.${ticks%10}`;
+}
+function update() {
+  seek.value = video.currentTime;
+  el('clock').textContent = time(video.currentTime);
+}
+function load() {
+  video.pause();
+  seek.max = 0;
+  el('info').textContent = '正在加载';
+  video.src = sources[seed.value];
+  update();
+}
+video.onloadedmetadata = () => {
+  seek.max = video.duration;
+  video.playbackRate = Number(el('speed').value);
+  el('info').textContent = `${video.videoWidth} × ${video.videoHeight}　${video.duration.toFixed(2)} 秒`;
+};
+video.onerror = () => el('info').textContent = '录像无法读取，请检查文件或使用支持 H.264 的浏览器。';
+video.ontimeupdate = update;
+video.onplay = () => el('play').textContent = '暂停';
+video.onpause = () => el('play').textContent = '播放';
+seed.onchange = load;
+el('play').onclick = video.onclick = () => video.paused ? video.play() : video.pause();
+el('back').onclick = () => video.currentTime = Math.max(0, video.currentTime-3);
+el('zoom').onclick = () => el('zoom').textContent = el('screen').classList.toggle('zoom') ? '恢复全景' : '放大中央';
+el('speed').onchange = e => video.playbackRate = Number(e.target.value);
+seek.oninput = () => video.currentTime = Number(seek.value);
+const fields = ['借掩体','交替覆盖','撤退和重组'].map(title => {
+  const note = document.createElement('textarea'), stamp = document.createElement('button');
+  note.rows = 3;
+  note.setAttribute('aria-label', title);
+  stamp.textContent = `${title}　＋记下时间`;
+  stamp.onclick = () => {
+    if (video.readyState < 1) return;
+    video.pause();
+    note.value += (note.value ? '\n' : '') + `[${seed.value} · ${time(video.currentTime)}] `;
+    note.focus();
+    el('draft').value = '';
+  };
+  note.oninput = () => el('draft').value = '';
+  el('notes').append(stamp,note);
+  return {title,note};
+});
+el('export').onclick = () => {
+  const text = fields.map(({title,note}) => `**${title}**\n${note.value.trim() || '待反馈'}`);
+  el('draft').value = [`观战记录 · ${new Date().toLocaleDateString('zh-CN')} · f4e0b35`, ...text].join('\n\n');
+  el('draft').select();
+};
+load();
+</script></html>
