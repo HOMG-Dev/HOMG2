@@ -1069,6 +1069,7 @@ public:
         const FVector Start(-2750.f, SouthLane, 100.f);
         const FVector End(2600.f, SouthLane, 100.f);
         const FVector WireLocation(0.f, SouthLane, 0.f);
+        Session->SampleControl(TArray<FVector>{WireLocation, WireLocation + FVector(0.f, 200.f, 0.f)}, {});
 
         if (Stage == 1)
         {

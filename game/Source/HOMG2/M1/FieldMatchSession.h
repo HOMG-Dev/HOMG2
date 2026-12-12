@@ -215,6 +215,7 @@ struct FFieldSkillPreview
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
 	// Stable identity shared by materialized scene actors and HUD consumed state.
 	UPROPERTY(BlueprintReadOnly) FGuid StableId;
+	UPROPERTY(BlueprintReadOnly) bool bRemoved = false;
 };
 
 USTRUCT(BlueprintType)
@@ -349,6 +350,8 @@ public:
 	FFieldCommandResult CancelSkillSelection();
 	UFUNCTION(BlueprintCallable, Category="M1|Match")
 	FFieldCommandResult CommitSkillSelection(FVector Location);
+	bool CanManageSite(const FVector& Location, bool bEast) const;
+	bool DismantleSite(FGuid Id, bool bEast);
 	bool IsSkillSelectionActive() const { return PendingSkill != EFieldSkillType::None; }
 	UFUNCTION(BlueprintCallable, Category="M1|Orders")
 	FFieldCommandResult BeginBattalionTargetSelection(const FGuid& BattalionId);

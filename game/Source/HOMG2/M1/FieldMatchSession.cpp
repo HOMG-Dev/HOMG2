@@ -146,6 +146,11 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 	State.HistoricalIntel.Reset();
 	Control = {};
 	State.bSampleMap = !bIncludeOpposingBattalion;
+	if (State.bSampleMap)
+	{
+		for (int32 I = 0; I < FFieldControlGrid::Rows * FFieldControlGrid::Columns; ++I)
+			Control.Scores[I] = I % FFieldControlGrid::Columns < FFieldControlGrid::Columns / 2 ? FIntPoint(3,0) : FIntPoint(0,3);
+	}
 	if (State.bSampleMap) State.Frontline = {
 		FVector(-4200.0f, -850.0f, 35.0f), FVector(-1800.0f, -250.0f, 35.0f),
 		FVector(400.0f, -500.0f, 35.0f), FVector(2900.0f, 250.0f, 35.0f)
@@ -307,7 +312,7 @@ FFieldCommandResult UFieldMatchSession::BeginSkillSelection(const EFieldSkillTyp
 		Result.Reason = NSLOCTEXT("FieldMatch", "BattalionTargetSelectionActive", "请先完成或取消当前营目标选点。");
 		return Result;
 	}
-	if (Type == EFieldSkillType::None)
+	if (!State.bDetailsAuthorized || Type == EFieldSkillType::None || Type > EFieldSkillType::AirSupport)
 	{
 		Result.Code = EFieldCommandCode::InvalidTarget;
 		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidSkill", "技能类型无效。");
@@ -349,6 +354,25 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 		Result.Reason = NSLOCTEXT("FieldMatch", "InvalidSkillTarget", "技能目标超出战场范围。");
 		return Result;
 	}
+	const bool bAir = PendingSkill == EFieldSkillType::AirSupport;
+	const bool bDuplicate = State.SkillPreviews.ContainsByPredicate([&](const FFieldSkillPreview& Existing)
+	{
+		return !Existing.bRemoved && Existing.Type == PendingSkill && (bAir || FVector::DistSquared2D(Existing.Location, Location) < 10000.);
+	});
+	if (!State.bDetailsAuthorized || Location.ContainsNaN() || FMath::Abs(Location.Z) > 3000 || bDuplicate ||
+		(!bAir && !CanManageSite(Location, false)))
+	{
+		Result.Code = EFieldCommandCode::InvalidTarget;
+		Result.Reason = NSLOCTEXT("FieldMatch", "SiteDenied", "Check territory, overlap and round allowance.");
+		return Result;
+	}
+	if (bAir)
+	{
+		for (auto& Existing : State.SkillPreviews)
+		{
+			if (Existing.Type != EFieldSkillType::AirSupport && FVector::DistSquared2D(Existing.Location, Location) <= 250. * 250.) Existing.bRemoved = true;
+		}
+	}
 	const int32 PreviewOrdinal = State.SkillPreviews.Num();
 	const uint32 RoundSalt = static_cast<uint32>(State.Round * 2654435761u);
 	const uint32 LocationX = static_cast<uint32>(FMath::RoundToInt(Location.X * 10.0f));
@@ -362,6 +386,23 @@ FFieldCommandResult UFieldMatchSession::CommitSkillSelection(const FVector Locat
 	PendingSkill = EFieldSkillType::None;
 	Changed.Broadcast();
 	return Result;
+}
+
+bool UFieldMatchSession::CanManageSite(const FVector& Location, bool bEast) const
+{
+	const int32 Cell = Control.Cell(Location);
+	if (!State.bDetailsAuthorized || Cell == INDEX_NONE) return false;
+	return Control.Owns(Cell, bEast);
+}
+
+bool UFieldMatchSession::DismantleSite(FGuid Id, bool bEast)
+{
+	if (!ValidateDeploymentCommand().Succeeded() || !Id.IsValid()) return false;
+	auto* Site = State.SkillPreviews.FindByPredicate([Id](const auto& Entry){ return Entry.StableId == Id; });
+	if (!Site || Site->bRemoved || Site->Type == EFieldSkillType::AirSupport || !CanManageSite(Site->Location, bEast)) return false;
+	Site->bRemoved = true;
+	Changed.Broadcast();
+	return true;
 }
 
 EFieldBattalionOrderType UFieldMatchSession::ClassifyBattalionOrderTarget(const FVector& Location) const
@@ -679,6 +720,7 @@ bool UFieldMatchSession::SetTestMatchPhase(const EFieldMatchPhase Phase)
 	else if (bSingleRoundMode && Phase == EFieldMatchPhase::Deployment && PreviousPhase != EFieldMatchPhase::Deployment)
 	{
         State.RoundResult = FFieldRoundResultSnapshot{};
+		State.SkillPreviews.Reset();
 		State.VisibleIntel.Reset();
 		State.HistoricalIntel.Reset();
 	}
@@ -872,6 +914,7 @@ void UFieldMatchSession::AdvancePhase()
 	case EFieldMatchPhase::Settlement:
 		State.Phase = EFieldMatchPhase::Deployment;
 		++State.Round;
+		State.SkillPreviews.RemoveAll([](const auto& Site){ return Site.bRemoved || Site.Type == EFieldSkillType::AirSupport; });
 		if (!bSingleRoundMode && !Economy.Pool.IsEmpty())
 		{
 			Economy.Pay(State);

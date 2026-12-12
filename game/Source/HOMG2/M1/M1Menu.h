@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "M1Menu.generated.h"
 
+class UComboBoxString;
 class UButton;
 class UTextBlock;
 class UVerticalBox;
@@ -18,6 +19,8 @@ class HOMG2_API UM1MenuWidget : public UUserWidget
 public:
 	UButton* GetStartButton() const { return StartButton; }
 	UButton* GetExitButton() const { return ExitButton; }
+	int32 SelectedMap() const;
+	FString FactionOptions() const;
 	void SetTravelPending();
 	void ShowTravelFailure();
 
@@ -27,6 +30,9 @@ protected:
 		const FFocusEvent& FocusEvent) override;
 
 private:
+	UPROPERTY(Transient) TObjectPtr<UComboBoxString> MapChoice;
+	UPROPERTY(Transient) TObjectPtr<UComboBoxString> WestChoice;
+	UPROPERTY(Transient) TObjectPtr<UComboBoxString> EastChoice;
 	UButton* AddMenuButton(UVerticalBox* ButtonList, FName Name, const FText& Text);
 
 	UPROPERTY(Transient)

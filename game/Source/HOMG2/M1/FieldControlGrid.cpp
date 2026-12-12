@@ -72,8 +72,9 @@ TArray<FVector> FFieldControlGrid::ProjectEdges(bool bEast) const
 
 void UFieldMatchSession::SampleControl(TConstArrayView<FVector> Allies, TConstArrayView<FVector> Rivals)
 {
-    if (State.bSampleMap || State.Phase == EFieldMatchPhase::Settlement) return;
+    if (State.Phase == EFieldMatchPhase::Settlement) return;
     Control.Sample(Allies, Rivals);
+    if (State.bSampleMap) return;
     TArray<FVector> Edges;
     if (State.bDetailsAuthorized) Edges = Control.ProjectEdges(false);
     bool bDirty = Edges != State.OwnFrontEdges;
