@@ -5,6 +5,7 @@
 #include "EngineUtils.h"
 #include "M1/FieldCameraPawn.h"
 #include "M1/FieldBattalionMarker.h"
+#include "M1/FieldTransport.h"
 #include "M1/FieldPlayerController.h"
 #include "M1/FieldMatchSession.h"
 #include "M1/UI/FieldHud.h"
@@ -544,7 +545,12 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 		const FFieldMatchSnapshot Snapshot = Session->GetSnapshot();
 		if (Snapshot.Round == 2 && Snapshot.Phase == EFieldMatchPhase::Deployment)
 		{
-			UE_LOG(LogTemp, Display, TEXT("M1 final acceptance: reached round two deployment"));
+			if (Snapshot.Battalions[0].Members.Num() != 9 || !Snapshot.Battalions[0].EnRouteMembers.IsEmpty())
+            {
+                FailM1FinalAcceptance(GameMode, PlayerController, TEXT("recovered member did not return"));
+                return;
+            }
+            UE_LOG(LogTemp, Display, TEXT("M1 final acceptance: reached round two deployment"));
 			PlayerController->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Escape, IE_Pressed, 1.0f));
 			if (!PlayerController->IsPauseMenuOpen() || !PlayerController->ReturnToMainMenu())
 			{
@@ -555,7 +561,7 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 			return;
 		}
 
-		if (FramesWaited >= 120)
+		if (FramesWaited >= 10000)
 		{
 			FailM1FinalAcceptance(GameMode, PlayerController, TEXT("clock did not reach round two in time"));
 			return;
@@ -913,24 +919,17 @@ void AFieldGameMode::BeginPlay()
 					return;
 				}
 				const FGuid MemberId = Snapshot.AvailableMembers[0].Id;
-				if (!MatchSession->AddMemberToTransit(BattalionId, MemberId).Succeeded() ||
-					!MatchSession->ArriveEnRouteMember(BattalionId, MemberId).Succeeded())
+				if (!MatchSession->AddMemberToTransit(BattalionId, MemberId).Succeeded())
 				{
 					FailM1FinalAcceptance(this, PlayerController, TEXT("could not add a reinforcement to the roster"));
 					return;
 				}
 			}
 			Snapshot = MatchSession->GetSnapshot();
-			if (Snapshot.Battalions[0].Members.Num() != 8 || Snapshot.AvailableMembers.Num() != 1 || Snapshot.Battalions[0].EnRouteMembers.Num() != 1 ||
+			if (Snapshot.Battalions[0].Members.Num() != 3 || Snapshot.AvailableMembers.Num() != 1 || Snapshot.Battalions[0].EnRouteMembers.Num() != 6 ||
 				MatchSession->AddMemberToTransit(BattalionId, Snapshot.AvailableMembers[0].Id).Code != EFieldCommandCode::CapacityExceeded)
 			{
 				FailM1FinalAcceptance(this, PlayerController, TEXT("full-capacity reinforcement was not rejected"));
-				return;
-			}
-			const FGuid CourierId = Snapshot.Battalions[0].EnRouteMembers[0].Id;
-			if (!MatchSession->ArriveEnRouteMember(BattalionId, CourierId).Succeeded())
-			{
-				FailM1FinalAcceptance(this, PlayerController, TEXT("final en-route member could not arrive"));
 				return;
 			}
 			const FGuid RemovedMemberId = MatchSession->GetSnapshot().Battalions[0].Members[2].Id;
@@ -942,8 +941,8 @@ void AFieldGameMode::BeginPlay()
 			Snapshot = MatchSession->GetSnapshot();
 			const FGuid ReplacementMemberId = Snapshot.AvailableMembers[0].Id;
 			if (!MatchSession->AddMemberToTransit(BattalionId, ReplacementMemberId).Succeeded() ||
-				!MatchSession->ArriveEnRouteMember(BattalionId, ReplacementMemberId).Succeeded() ||
-				MatchSession->GetSnapshot().Battalions[0].Members.Num() != 9)
+				MatchSession->GetSnapshot().Battalions[0].Members.Num() != 2 ||
+				MatchSession->GetSnapshot().Battalions[0].EnRouteMembers.Num() != 7)
 			{
 				FailM1FinalAcceptance(this, PlayerController, TEXT("roster replacement did not preserve full capacity"));
 				return;
@@ -980,16 +979,36 @@ void AFieldGameMode::BeginPlay()
 			IFileManager::Get().MakeDirectory(*EvidenceDirectory, true);
 			FScreenshotRequest::RequestScreenshot(FPaths::Combine(EvidenceDirectory, TEXT("Deployment.png")), true, false);
 			UE_LOG(LogTemp, Display, TEXT("M1 final acceptance: deployment screenshot requested"));
-			GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this,
-				[this, WeakPlayerController = TWeakObjectPtr<AFieldPlayerController>(PlayerController), EvidenceDirectory]
+            if (!GetUnitModel() || !GetUnitModel()->SetHealth(FirstMemberId, 0.f))
+            {
+                FailM1FinalAcceptance(this, PlayerController, TEXT("could not initiate recovery"));
+                return;
+            }
+			FTimerHandle ArrivalCheck;
+            GetWorld()->GetTimerManager().SetTimer(ArrivalCheck, FTimerDelegate::CreateWeakLambda(this,
+                [this, WeakPlayerController = TWeakObjectPtr<AFieldPlayerController>(PlayerController), EvidenceDirectory, FirstMemberId, InitialEquipmentId, Secondary = PurchasedEquipmentIds[0]]
 				{
 					if (!MatchSession || !WeakPlayerController.IsValid())
 					{
 						FailM1FinalAcceptance(this, WeakPlayerController.Get(), TEXT("lost match objects before entering spectating"));
 						return;
 					}
-					MatchSession->StopClock();
-					if (!MatchSession->ConfigureAndStartClock(GetWorld(), 0.3f, 0.3f, 0.1f) || !MatchSession->Ready() ||
+                    const auto Recovered = MatchSession->GetSnapshot();
+                    UE_LOG(LogTemp, Display, TEXT("Roster status: present=%d inbound=%d evacuating=%d available=%d"),
+                        Recovered.Battalions[0].Members.Num(), Recovered.Battalions[0].EnRouteMembers.Num(), Recovered.EvacuatingMembers.Num(), Recovered.AvailableMembers.Num());
+                    const auto* Patient = Recovered.AvailableMembers.FindByPredicate(
+                        [FirstMemberId](const auto& M){ return M.Id == FirstMemberId; });
+                    if (!Patient || Patient->PrimarySpecialization.Id != InitialEquipmentId ||
+                        Patient->SecondarySpecialization.Id != Secondary || Patient->Condition != EFieldUnitCondition::Healthy ||
+                        Recovered.Battalions[0].Members.Num() != 8 || !Recovered.Battalions[0].EnRouteMembers.IsEmpty() ||
+                        !MatchSession->AddMemberToTransit(Recovered.Battalions[0].Id, FirstMemberId).Succeeded())
+                    {
+                        FailM1FinalAcceptance(this, WeakPlayerController.Get(), TEXT("hospital or physical arrivals failed"));
+                        return;
+                    }
+                    UE_LOG(LogTemp, Display, TEXT("M1 final acceptance: hospital preserved identity and equipment"));
+                    MatchSession->StopClock();
+                    if (!MatchSession->ConfigureAndStartClock(GetWorld(), 0.3f, 4.5f, 0.1f) || !MatchSession->Ready() ||
 						MatchSession->GetSnapshot().Phase != EFieldMatchPhase::Spectating)
 					{
 						FailM1FinalAcceptance(this, WeakPlayerController.Get(), TEXT("could not enter the spectating phase"));
@@ -998,7 +1017,7 @@ void AFieldGameMode::BeginPlay()
 					FScreenshotRequest::RequestScreenshot(FPaths::Combine(EvidenceDirectory, TEXT("Spectating.png")), true, false);
 					UE_LOG(LogTemp, Display, TEXT("M1 final acceptance: spectating phase reached and screenshot requested"));
 					WaitForM1FinalAcceptanceNextRound(this, WeakPlayerController, 0);
-				}));
+				}), 6.5f, false);
 		}));
 	}
 	else if (!UE_BUILD_SHIPPING && FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest")))
@@ -1702,7 +1721,8 @@ void AFieldGameMode::ClearM2ForcesForTest()
 
 void AFieldGameMode::HandleM2UnitChanged(FGuid MemberId)
 {
-	if (!bM2ConditionsReady || !MatchSession || !M2MemberIds.Contains(MemberId)) return;
+	if (!MatchSession || (!RosterEntities.Contains(MemberId) &&
+        (!bM2ConditionsReady || !M2MemberIds.Contains(MemberId)))) return;
 	UUnitModel* UnitModel = GetUnitModel();
 	FUnitSnapshot Snapshot;
 	if (!UnitModel || !UnitModel->ReadUnit(MemberId, Snapshot)) return;
@@ -2168,6 +2188,37 @@ void AFieldGameMode::HandleM2FixedStepCompleted()
     }
 }
 
+void AFieldGameMode::SyncRosterEntities(const FFieldMatchSnapshot& Snapshot)
+{
+    UUnitModel* Model = GetUnitModel();
+    if (!Model) return;
+    TSet<FGuid> Needed;
+    if (Snapshot.bSampleMap)
+    {
+        for (const auto& Battalion : Snapshot.Battalions)
+        {
+            auto Register = [&](const FFieldMemberSnapshot& Member, FVector Location)
+            {
+                Needed.Add(Member.Id);
+                if (RosterEntities.Contains(Member.Id)) return;
+                FUnitSpawnDefinition Definition;
+                Definition.MemberId = Member.Id;
+                Definition.BattalionId = Battalion.Id;
+                Definition.Location = Location;
+                Definition.Team = EUnitTeam::Vanguard;
+                Definition.Equipment = M2DefaultForces.VanguardEquipment;
+                if (Model->CreateUnit(Definition).IsValid()) RosterEntities.Add(Member.Id);
+            };
+            for (const auto& Member : Battalion.Members) Register(Member, Battalion.Location);
+            for (const auto& Member : Battalion.EnRouteMembers) Register(Member, AFieldTransport::Rear() + FVector(0, Member.TransitLane * 110, 0));
+        }
+    }
+    for (const FGuid& Id : RosterEntities.Difference(Needed))
+    {
+        if (Model->DestroyUnit(Id) || !Model->HasUnit(Id)) RosterEntities.Remove(Id);
+    }
+}
+
 void AFieldGameMode::HandleMatchChanged()
 {
 	if (!MatchSession)
@@ -2175,6 +2226,7 @@ void AFieldGameMode::HandleMatchChanged()
 		return;
 	}
 	const FFieldMatchSnapshot Snapshot = MatchSession->GetSnapshot();
+	if (!bSingleRoundMode) SyncRosterEntities(Snapshot);
 	if (bSingleRoundMode)
 	{
 		SyncM2BattalionOrders(Snapshot);
@@ -2316,6 +2368,8 @@ void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UUnitModel* UnitModel = GetUnitModel())
 	{
 		UnitModel->OnChanged().Remove(M2UnitChangedHandle);
+        for (const FGuid& Id : RosterEntities) UnitModel->DestroyUnit(Id);
+        RosterEntities.Reset();
 	}
 	M2UnitChangedHandle.Reset();
 	ClearM2Forces();

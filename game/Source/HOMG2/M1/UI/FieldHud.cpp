@@ -540,18 +540,14 @@ TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const 
 	}
 	for (int32 Index = 0; Index < Battalion->EnRouteMembers.Num(); ++Index)
 	{
-		const FGuid MemberId = Battalion->EnRouteMembers[Index].Id;
-		const FOnClicked ArrivalHandler = FOnClicked::CreateLambda(
-			[WeakSession = TWeakObjectPtr<UFieldMatchSession>(Session), BattalionId, MemberId]
-			{
-				if (WeakSession.IsValid()) WeakSession->ArriveEnRouteMember(BattalionId, MemberId);
-				return FReply::Handled();
-			});
 		Members->AddSlot().Padding(0, 0, 5, 0)
-		[
-			MemberCard(LOCTEXT("EnRouteCourier", "Reinforcement"), LOCTEXT("EnRouteMember", "En route"),
-				LOCTEXT("SimulateArrival", "Arrive"), ArrivalHandler, Snapshot.Phase == EFieldMatchPhase::Deployment)
-		];
+		[Text(LOCTEXT("TransitAuto", "Reinforcement / En route"), 10, Accent)];
+	}
+	if (!Snapshot.EvacuatingMembers.IsEmpty())
+	{
+		Members->AddSlot().Padding(0, 0, 5, 0)
+		[Text(FText::Format(LOCTEXT("HospitalTransit", "To hospital: {0}"),
+			FText::AsNumber(Snapshot.EvacuatingMembers.Num())), 10, Accent)];
 	}
 	for (int32 Index = 0; Index < Snapshot.AvailableMembers.Num(); ++Index)
 	{

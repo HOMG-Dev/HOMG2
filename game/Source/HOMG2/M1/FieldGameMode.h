@@ -112,6 +112,8 @@ private:
     bool StartM2FixedStepSimulation();
     void ClearM2Forces();
     void HandleMatchChanged();
+    TSet<FGuid> RosterEntities;
+    void SyncRosterEntities(const FFieldMatchSnapshot& Snapshot);
     void HandleM2UnitChanged(FGuid MemberId);
     void SampleM2Control();
     void HandleM2FixedStepCompleted();
