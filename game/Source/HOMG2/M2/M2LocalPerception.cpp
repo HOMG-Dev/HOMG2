@@ -298,10 +298,36 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
             }
             for (const FM2CoverApproachCandidateSnapshot& Candidate : CoverCandidates)
             {
+                ++Observation.PotentialCoverCount;
+                Observation.FiringPositionCount += Candidate.bHasFiringLocation ? 1 : 0;
                 AddCandidate(Observation, EM2LocalCandidateKind::SeekCover, Candidate.ApproachLocation, true,
                     FString::Printf(TEXT("seek-cover:blocks-expected-threat:%s"),
                         *Candidate.CoverId.ToString(EGuidFormats::Short)), FGuid(), Candidate.CoverId,
                     true, true, TEXT("cover-path+los-valid-from-command-direction"), Candidate.DistanceFromObserver);
+
+                const FUnitSimulationSnapshot* ObserverSample = Samples.FindByPredicate(
+                    [&Observation](const FUnitSimulationSnapshot& Sample)
+                    {
+                        return Sample.MemberId == Observation.ObserverId;
+                    });
+                const bool bAtProtectedApproach = FVector::Dist2D(
+                    Observation.ObserverLocation, Candidate.ApproachLocation) <= 160.f;
+                const bool bPeekInWeaponRange = ObserverSample && Candidate.bHasFiringLocation &&
+                    ObserverSample->Equipment.Range > 0.f &&
+                    FVector::Dist2D(Candidate.FiringLocation, Observation.ExpectedThreatLocation) <=
+                        ObserverSample->Equipment.Range;
+                Observation.AtProtectedApproachCount += bAtProtectedApproach ? 1 : 0;
+                Observation.FiringPositionInRangeCount += bPeekInWeaponRange ? 1 : 0;
+                if (bAtProtectedApproach && bPeekInWeaponRange)
+                {
+                    AddCandidate(Observation, EM2LocalCandidateKind::PeekFromCover,
+                        Candidate.FiringLocation, true,
+                        FString::Printf(TEXT("peek-from-cover:expected-threat:%s"),
+                            *Candidate.CoverId.ToString(EGuidFormats::Short)),
+                        FGuid(), Candidate.CoverId, true, true,
+                        TEXT("one-step-firing-peek-reacquires-occluded-threat"),
+                        FVector::Dist2D(Observation.ObserverLocation, Candidate.FiringLocation));
+                }
             }
         }
         AddCandidate(Observation, EM2LocalCandidateKind::Advance, Observation.ObserverLocation, false,

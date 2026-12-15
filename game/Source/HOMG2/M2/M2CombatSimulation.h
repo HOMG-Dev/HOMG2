@@ -280,6 +280,11 @@ public:
     {
         return ResolveProjectile(Projectile, Samples);
     }
+
+    void AppendProjectileForTest(const FM2CombatProjectileEvent& Projectile)
+    {
+        AppendProjectileEvent(Projectile);
+    }
 #endif
 
     static float ComputeHitProbability(float BaseProbability, float Distance, float Range,

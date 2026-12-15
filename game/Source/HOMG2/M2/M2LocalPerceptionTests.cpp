@@ -15,6 +15,7 @@
 #include "M1/FieldPlayerController.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
+#include "M2/M2TacticalDecision.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
 #include "M2/M2UnitPresentation.h"
@@ -784,6 +785,92 @@ public:
             Blocker->Destroy();
             Blocker = nullptr;
             SceneService->RefreshScene();
+
+            // When the selected cover fully occludes contact, C1 must still expose
+            // a validated one-step firing peek from that protected approach.
+            UM2TacticalDecisionSubsystem* Tactical =
+                World->GetSubsystem<UM2TacticalDecisionSubsystem>();
+            FUnitSimulationSnapshot ObserverSample;
+            if (!Test.TestNotNull(TEXT("Occluded-peek tactical subsystem"), Tactical) ||
+                !Test.TestTrue(TEXT("Read occluded-peek observer"),
+                    UnitModel->ReadSimulationUnit(ObserverId, ObserverSample)))
+            {
+                return true;
+            }
+            for (const FGuid& MemberId : MemberIds)
+            {
+                if (MemberId != ObserverId && MemberId != ThreatId)
+                {
+                    UnitModel->SetUnitLocation(MemberId, FVector(-5000.f, -5000.f, 100.f));
+                }
+            }
+            FM2BattalionOrder OccludedOrder;
+            OccludedOrder.BattalionId = ObserverSample.BattalionId;
+            OccludedOrder.TargetLocation = FVector(-1200.f, -1200.f, 100.f);
+            OccludedOrder.Type = EM2BattalionOrderType::Attack;
+            OccludedOrder.Tactic = EM2TacticalPreference::Conservative;
+            OccludedOrder.bUseFormationLanes = true;
+            Tactical->SetBattalionOrders({OccludedOrder});
+
+            TArray<FVector> OccludedOccupants;
+            TArray<FM2CoverApproachCandidateSnapshot> OccludedCoverCandidates;
+            TArray<FM2CoverCandidateDiagnosticSnapshot> OccludedDiagnostics;
+            SceneService->QueryPotentialCoverCandidates(ObserverSample.Location,
+                OccludedOrder.TargetLocation, OccludedOccupants, 3000.f,
+                OccludedCoverCandidates, OccludedDiagnostics);
+            const FM2CoverApproachCandidateSnapshot* FiringCover = OccludedCoverCandidates.FindByPredicate(
+                [&ObserverSample, &OccludedOrder](const FM2CoverApproachCandidateSnapshot& Candidate)
+                {
+                    return Candidate.bHasFiringLocation &&
+                        FVector::Dist2D(Candidate.FiringLocation, OccludedOrder.TargetLocation) <=
+                            ObserverSample.Equipment.Range;
+                });
+            if (!Test.TestNotNull(TEXT("Occluded expected threat has a reachable firing cover"), FiringCover))
+            {
+                return true;
+            }
+            const FGuid FiringCoverId = FiringCover->CoverId;
+            const FVector ProtectedApproach = FiringCover->ApproachLocation;
+            Test.TestTrue(TEXT("Place observer at the selected protected approach"),
+                UnitModel->SetUnitLocation(ObserverId, ProtectedApproach));
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            if (!Test.TestNotNull(TEXT("Observer has a protected occluded-threat observation"), Observer))
+            {
+                return true;
+            }
+            Test.TestTrue(TEXT("Threat is known but occluded from protected approach"),
+                Observer->bHasExpectedThreatDirection && Observer->bHasLocalOccludedThreat &&
+                !HasVisibleEnemy(*Observer, ThreatId));
+            const FM2LocalCandidate* ExpectedThreatPeek =
+                FindLocalCandidate(*Observer, EM2LocalCandidateKind::PeekFromCover);
+            FString CandidateSummary;
+            for (const FM2LocalCandidate& Candidate : Observer->Candidates)
+            {
+                CandidateSummary += FString::Printf(TEXT("kind=%d cover=%s feasible=%d goal=(%.0f,%.0f);"),
+                    static_cast<int32>(Candidate.Kind), *Candidate.CoverId.ToString(EGuidFormats::Short),
+                    Candidate.bFeasible ? 1 : 0, Candidate.Location.X, Candidate.Location.Y);
+            }
+            const FM2LocalCoverDiagnostic* SelectedCoverDiagnostic =
+                FindLocalCoverDiagnostic(*Observer, FiringCoverId);
+            const FString SelectedCoverReason = SelectedCoverDiagnostic
+                ? SelectedCoverDiagnostic->Reason : TEXT("missing-diagnostic");
+            Test.TestTrue(FString::Printf(
+                TEXT("Occluded contact creates a feasible firing peek: expected=%d occluded=%d at=(%.0f,%.0f) selectedApproach=(%.0f,%.0f) target=(%.0f,%.0f) cover=%s diagnostic=%s positions=%d/%d/%d candidates=%s"),
+                Observer->bHasExpectedThreatDirection ? 1 : 0, Observer->bHasLocalOccludedThreat ? 1 : 0,
+                Observer->ObserverLocation.X, Observer->ObserverLocation.Y, ProtectedApproach.X,
+                ProtectedApproach.Y, Observer->ExpectedThreatLocation.X, Observer->ExpectedThreatLocation.Y,
+                *FiringCoverId.ToString(EGuidFormats::Short), *SelectedCoverReason, Observer->PotentialCoverCount,
+                Observer->FiringPositionCount, Observer->FiringPositionInRangeCount, *CandidateSummary),
+                ExpectedThreatPeek && ExpectedThreatPeek->bFeasible &&
+                ExpectedThreatPeek->CoverId == FiringCoverId);
+            Test.TestTrue(FString::Printf(
+                TEXT("Occluded firing-position telemetry is populated: positions=%d inRange=%d atApproach=%d"),
+                Observer->FiringPositionCount, Observer->FiringPositionInRangeCount,
+                Observer->AtProtectedApproachCount),
+                Observer->FiringPositionCount > 0 && Observer->FiringPositionInRangeCount > 0 &&
+                Observer->AtProtectedApproachCount > 0);
+
             NavigationSystem->Build();
             BuildStart = FPlatformTime::Seconds();
             Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);

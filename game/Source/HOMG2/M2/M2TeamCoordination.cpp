@@ -407,8 +407,8 @@ void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const 
             FGuid ProjectileId;
             FGuid DamageEventId;
             FGuid FireTargetId;
-            const bool bSupportActuallyFired = CoveredTargets && FindPreviousStepDamage(
-                Combat, StepIndex - 1, SupportId, *CoveredTargets, ProjectileId, DamageEventId, FireTargetId);
+            const bool bSupportActuallyFired = CoveredTargets && FindPreviousStepFire(
+                Combat, StepIndex - 1, SupportId, *CoveredTargets, ProjectileId, FireTargetId);
             const bool bPairComplete = bMoverActuallyMoved && bSupportActuallyFired;
 
             FStepPairEvidence MoverEvidence;
@@ -477,26 +477,26 @@ bool UM2TeamCoordinationSubsystem::IsLocalAlly(const FM2LocalUnitObservation& Ob
     return false;
 }
 
-bool UM2TeamCoordinationSubsystem::FindPreviousStepDamage(const UM2CombatSimulationSubsystem* Combat,
+bool UM2TeamCoordinationSubsystem::FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat,
     const int32 EvidenceStep, const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
-    FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const
+    FGuid& OutProjectileId, FGuid& OutTargetId) const
 {
     OutProjectileId = FGuid();
-    OutDamageEventId = FGuid();
     OutTargetId = FGuid();
     if (!Combat || CoveredTargets.IsEmpty())
     {
         return false;
     }
 
-    for (const FM2CombatDamageEvent& Damage : Combat->GetDamageEvents())
+    for (const FM2CombatProjectileEvent& Projectile : Combat->GetProjectileEvents())
     {
-        if (Damage.StepIndex == EvidenceStep && Damage.ShooterId == ShooterId &&
-            Damage.DamageEventId.IsValid() && CoveredTargets.Contains(Damage.TargetId))
+        if (Projectile.StepIndex == EvidenceStep && Projectile.ShooterId == ShooterId &&
+            Projectile.ProjectileId.IsValid() && Projectile.Outcome != EM2CombatOutcome::Blocked &&
+            CoveredTargets.Contains(Projectile.PrimaryTargetId))
         {
-            OutProjectileId = Damage.ProjectileId;
-            OutDamageEventId = Damage.DamageEventId;
-            OutTargetId = Damage.TargetId;
+            // A suppressive round is support even when a low-probability shot misses.
+            OutProjectileId = Projectile.ProjectileId;
+            OutTargetId = Projectile.PrimaryTargetId;
             return true;
         }
     }

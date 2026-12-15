@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/World.h"
 #include "Framework/Simulation/UnitModel.h"
+#include "M2/M2CombatSimulation.h"
 #include "M2/M2TeamCoordination.h"
 #include "M2/M2TacticalDecision.h"
 #include "Tests/AutomationCommon.h"
@@ -229,6 +230,96 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     TestEqual(TEXT("Coordination replay transcript is deterministic"), Coordination->GetCoordinationTranscript(), FirstTranscript);
     TestEqual(TEXT("C2 decisions with local signals replay deterministically"),
         Tactical->GetDecisionChecksum(), FirstDecisionChecksum);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2CoordinationMissedShotCompletesCoverPairTest,
+    "HOMG2.M2.Coordination.MissedShotCompletesCoverPair",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2CoordinationMissedShotCompletesCoverPairTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create missed-shot coordination world"), Wrapper.CreateTestWorld(EWorldType::Game)))
+    {
+        return false;
+    }
+
+    UWorld* World = Wrapper.GetTestWorld();
+    UM2TeamCoordinationSubsystem* Coordination = World->GetSubsystem<UM2TeamCoordinationSubsystem>();
+    UM2TacticalDecisionSubsystem* Tactical = World->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    UM2CombatSimulationSubsystem* Combat = World->GetSubsystem<UM2CombatSimulationSubsystem>();
+    FM2TeamCoordinationConfiguration CoordinationConfig;
+    CoordinationConfig.MinimumRoleSteps = 1;
+    CoordinationConfig.MaximumRoleSteps = 2;
+    if (!TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
+        !TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
+        !TestNotNull(TEXT("Combat subsystem exists"), Combat) ||
+        !TestTrue(TEXT("Configure coordination"), Coordination->Configure(CoordinationConfig)) ||
+        !TestTrue(TEXT("Configure tactical scorer"), Tactical->Configure(FM2TacticalConfiguration{})))
+    {
+        return false;
+    }
+
+    const FGuid BattalionId = CoordinationGuid(CoordinationTestBattalion);
+    const FGuid MemberAId = CoordinationGuid(CoordinationTestMemberA);
+    const FGuid MemberBId = CoordinationGuid(CoordinationTestMemberB);
+    const FGuid EnemyId = CoordinationGuid(0xC3000003u);
+    const FGuid CoverId = CoordinationGuid(0xC3005001u);
+    TArray<FUnitSimulationSnapshot> Samples{
+        MakeCoordinationSample(MemberAId, BattalionId, FVector(0.f, 0.f, 60.f)),
+        MakeCoordinationSample(MemberBId, BattalionId, FVector(250.f, 120.f, 60.f)),
+        MakeCoordinationSample(EnemyId, CoordinationGuid(0xC3001002u), FVector(1200.f, 0.f, 60.f))};
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberAId, MakeCoordinationObservation(Samples[0], Samples[1], Samples[2], CoverId));
+    Observations.Add(MemberBId, MakeCoordinationObservation(Samples[1], Samples[0], Samples[2], CoverId));
+    Tactical->SetCoordinationSubsystem(Coordination);
+    Tactical->SetTestOrderPathOverride(true, 750.f);
+    Tactical->SetBattalionOrders({MakeCoordinationOrder(
+        BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
+
+    Coordination->UpdateCoordination(0, CoordinationTestStepSeed, Samples, Observations, Tactical, Combat);
+    Tactical->UpdateDecisions(0, CoordinationTestStepSeed, Samples, Observations);
+    const FGuid InitialMover = Coordination->GetRole(MemberAId) == EM2CoordinationRole::Mover
+        ? MemberAId : MemberBId;
+    const FGuid InitialSupport = InitialMover == MemberAId ? MemberBId : MemberAId;
+
+    FM2CombatProjectileEvent MissedShot;
+    MissedShot.ProjectileId = CoordinationGuid(0xC3006001u);
+    MissedShot.StepIndex = 0;
+    MissedShot.ShooterId = InitialSupport;
+    MissedShot.PrimaryTargetId = EnemyId;
+    MissedShot.Outcome = EM2CombatOutcome::Missed;
+    Combat->AppendProjectileForTest(MissedShot);
+    TestTrue(TEXT("Fixture contains a miss without damage"), Combat->GetDamageEvents().IsEmpty());
+
+    for (FUnitSimulationSnapshot& Sample : Samples)
+    {
+        if (Sample.MemberId == InitialMover)
+        {
+            Sample.Location += FVector(100.f, 0.f, 0.f);
+        }
+    }
+    Coordination->UpdateCoordination(1, CoordinationTestStepSeed + 1u, Samples, Observations, Tactical, Combat);
+
+    TestEqual(TEXT("Actual movement plus a supporting miss completes the pair"),
+        Coordination->GetRole(InitialMover), EM2CoordinationRole::FireSupport);
+    TestEqual(TEXT("The former supporter takes the next mover role"),
+        Coordination->GetRole(InitialSupport), EM2CoordinationRole::Mover);
+    const FM2TeamCoordinationSignal* SupportEvidence = Coordination->FindLocalSignal(InitialMover, InitialSupport);
+    TestNotNull(TEXT("Pair evidence reaches the local ally signal"), SupportEvidence);
+    if (SupportEvidence)
+    {
+        TestTrue(TEXT("Fire support records a projectile even when it misses"),
+            SupportEvidence->bActualFireSupportPreviousStep);
+        TestTrue(TEXT("The movement/fire pair is marked complete"),
+            SupportEvidence->bPairCompletePreviousStep);
+        TestTrue(TEXT("Role swap is tied to completed movement and fire"), SupportEvidence->bRoleSwap);
+        TestEqual(TEXT("Missed support projectile is preserved in the signal"),
+            SupportEvidence->D1ProjectileId, MissedShot.ProjectileId);
+        TestEqual(TEXT("A miss does not fabricate a damage event"),
+            SupportEvidence->D1DamageEventId, FGuid());
+    }
     return true;
 }
 

@@ -643,18 +643,28 @@ void UM2TacticalDecisionSubsystem::AddOrderAdvanceIfNeeded(const FM2ParticipantD
         return;
     }
     TArray<FGuid> BattalionMembers;
+    FVector BattalionCenter = FVector::ZeroVector;
     for (const FUnitSimulationSnapshot& Sample : Input.SampledParticipants)
     {
         if (Sample.BattalionId == Input.Current.BattalionId && Sample.CurrentHealth > 0.f)
         {
             BattalionMembers.Add(Sample.MemberId);
+            BattalionCenter += Sample.Location;
         }
     }
     BattalionMembers.Sort();
     const int32 MemberSlot = BattalionMembers.IndexOfByKey(Input.Current.MemberId);
     if (BattalionMembers.Num() > 1 && MemberSlot != INDEX_NONE)
     {
-        const FVector Direction = (Order.TargetLocation - Input.Current.Location).GetSafeNormal2D();
+        BattalionCenter /= static_cast<double>(BattalionMembers.Num());
+        FVector Direction = (Order.TargetLocation - BattalionCenter).GetSafeNormal2D();
+        if (Direction.IsNearlyZero())
+        {
+            const FGuid& AnchorId = BattalionMembers[0];
+            const FUnitSimulationSnapshot* Anchor = Input.SampledParticipants.FindByPredicate(
+                [&AnchorId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == AnchorId; });
+            Direction = Anchor ? (Order.TargetLocation - Anchor->Location).GetSafeNormal2D() : FVector::ForwardVector;
+        }
         const FVector Lateral(-Direction.Y, Direction.X, 0.f);
         const float CenteredSlot = static_cast<float>(MemberSlot) -
             (static_cast<float>(BattalionMembers.Num()) - 1.f) * 0.5f;
@@ -825,7 +835,14 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
         PushPreferenceRaw = -1.f;
         CoverPreferenceRaw = 1.f;
         OrderFit = Order.Type == EM2BattalionOrderType::Attack ? -0.02f : 0.14f;
-        OrderProgress = 0.f;
+        if (Order.Type == EM2BattalionOrderType::Attack)
+        {
+            const float GoalDistance = FVector::Dist2D(Goal, Order.TargetLocation);
+            const float ProgressDistance = OrderDistance - GoalDistance;
+            const float CandidatePathCost = FMath::Max(Evaluation.EstimatedPathCost,
+                FVector::Dist2D(Input.Current.Location, Goal));
+            OrderProgress = FMath::Clamp(ProgressDistance / FMath::Max(1.f, CandidatePathCost), -1.f, 1.f);
+        }
         ThreatPressure = NearestThreat
             ? 0.20f + FMath::Clamp(1.f - ThreatDistance / FMath::Max(EquipmentRange + 600.f, 1.f), 0.f, 1.f) * 0.65f
             : 0.f;
@@ -897,7 +914,10 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
     AddComponent(TEXT("order"), OrderFit, 0.78f,
         Order.Type == EM2BattalionOrderType::Attack ? TEXT("attack order affinity") : TEXT("defend order affinity"));
     AddComponent(TEXT("progress"), OrderProgress, OrderProgressWeight,
-        FString::Printf(TEXT("target-distance=%.1f"), OrderDistance));
+        Action == EM2LocalCandidateKind::SeekCover
+            ? FString::Printf(TEXT("target-distance=%.1f cover-progress-per-path=%.3f"),
+                OrderDistance, OrderProgress)
+            : FString::Printf(TEXT("target-distance=%.1f"), OrderDistance));
     AddComponent(TEXT("path"), PathCostRaw, 0.62f,
         FString::Printf(TEXT("estimated-path-cost=%.1f"), PathCost));
     AddComponent(TEXT("threat"), ThreatPressure, TacticThreatWeight,

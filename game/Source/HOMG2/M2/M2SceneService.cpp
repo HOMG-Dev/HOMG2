@@ -443,6 +443,7 @@ bool AM2SceneService::QueryPotentialCoverCandidates(const FVector& ObserverLocat
 
     constexpr float ApproachPadding = 70.f;
     constexpr float EyeOffset = 60.f;
+    constexpr float PathStartAtApproachTolerance = 25.f;
     const FVector ProjectionExtent(260.f, 260.f, 500.f);
     UWorld* World = GetWorld();
     UNavigationSystemV1* NavigationSystem = World
@@ -580,21 +581,28 @@ bool AM2SceneService::QueryPotentialCoverCandidates(const FVector& ObserverLocat
             continue;
         }
 
-        UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(
-            World, ProjectedObserver.Location, ProjectedApproach.Location);
-        if (!Path || !Path->IsValid() || Path->IsPartial())
+        float CoverPathLength = FVector::Dist2D(ProjectedObserver.Location, ProjectedApproach.Location);
+        if (CoverPathLength > PathStartAtApproachTolerance)
         {
-            Diagnostic.Status = EM2CoverCandidateStatus::PathFailed;
-            Diagnostic.Reason = Path && Path->IsPartial() ? TEXT("recast-path-partial") : TEXT("recast-path-unavailable");
-            OutDiagnostics.Add(Diagnostic);
-            continue;
+            UNavigationPath* Path = UNavigationSystemV1::FindPathToLocationSynchronously(
+                World, ProjectedObserver.Location, ProjectedApproach.Location);
+            if (!Path || !Path->IsValid() || Path->IsPartial())
+            {
+                Diagnostic.Status = EM2CoverCandidateStatus::PathFailed;
+                Diagnostic.Reason = Path && Path->IsPartial()
+                    ? TEXT("recast-path-partial") : TEXT("recast-path-unavailable");
+                OutDiagnostics.Add(Diagnostic);
+                continue;
+            }
+            CoverPathLength = Path->GetPathLength();
         }
+        Diagnostic.DistanceFromObserver = CoverPathLength;
 
         FM2CoverApproachCandidateSnapshot Candidate;
         Candidate.CoverId = Cover->GetStableId();
         Candidate.CoverLocation = WorldCoverCenter;
         Candidate.ApproachLocation = ProjectedApproach.Location;
-        Candidate.DistanceFromObserver = Diagnostic.DistanceFromObserver;
+        Candidate.DistanceFromObserver = CoverPathLength;
 
         // Select a navigable firing peek just around either end of the same cover.
         // The unit spends one fixed step exposed there, fires with validated LOS,
@@ -640,7 +648,7 @@ bool AM2SceneService::QueryPotentialCoverCandidates(const FVector& ObserverLocat
         OutCandidates.Add(Candidate);
 
         Diagnostic.Status = EM2CoverCandidateStatus::Candidate;
-        Diagnostic.Reason = FString::Printf(TEXT("cover-blocks-threat path=%.1f"), Path->GetPathLength());
+        Diagnostic.Reason = FString::Printf(TEXT("cover-blocks-threat path=%.1f"), CoverPathLength);
         OutDiagnostics.Add(Diagnostic);
     }
 

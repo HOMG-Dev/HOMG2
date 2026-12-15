@@ -275,10 +275,14 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         EM2LocalCandidateKind::SeekCover);
     TestTrue(TEXT("Conservative cover belongs to a local feasible candidate"),
         Conservative->CoverId == CoverA || Conservative->CoverId == CoverB);
+    TestEqual(TEXT("Conservative advances to the cover that makes more order progress"),
+        Conservative->CoverId, CoverB);
     const FM2TacticalActionEvaluation* ConservativeAdvance =
         FindEvaluation(*Conservative, EM2LocalCandidateKind::Advance);
     const FM2TacticalActionEvaluation* ConservativeCover =
         FindEvaluation(*Conservative, EM2LocalCandidateKind::SeekCover, CoverA);
+    const FM2TacticalActionEvaluation* ConservativeForwardCover =
+        FindEvaluation(*Conservative, EM2LocalCandidateKind::SeekCover, CoverB);
     const FM2TacticalScoreComponent* ConservativeAdvancePush = nullptr;
     const FM2TacticalScoreComponent* ConservativeCoverPush = nullptr;
     const FM2TacticalScoreComponent* ConservativeCoverAffinity = nullptr;
@@ -293,6 +297,22 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         ConservativeCoverAffinity = FindComponent(*ConservativeCover, TEXT("cover_preference"));
         TestNotNull(TEXT("Conservative SeekCover push-preference component exists"), ConservativeCoverPush);
         TestNotNull(TEXT("Conservative SeekCover cover-affinity component exists"), ConservativeCoverAffinity);
+    }
+    if (TestNotNull(TEXT("Forward cover is evaluated"), ConservativeForwardCover) && ConservativeCover)
+    {
+        const FM2TacticalScoreComponent* NearCoverProgress =
+            FindComponent(*ConservativeCover, TEXT("progress"));
+        const FM2TacticalScoreComponent* ForwardCoverProgress =
+            FindComponent(*ConservativeForwardCover, TEXT("progress"));
+        TestNotNull(TEXT("Near cover records order-progress score"), NearCoverProgress);
+        TestNotNull(TEXT("Forward cover records order-progress score"), ForwardCoverProgress);
+        if (NearCoverProgress && ForwardCoverProgress)
+        {
+            TestTrue(TEXT("Cover progress favors the route closer to the battalion objective"),
+                ForwardCoverProgress->RawValue > NearCoverProgress->RawValue);
+            TestTrue(TEXT("Forward progress offsets the small extra travel cost"),
+                ConservativeForwardCover->Score > ConservativeCover->Score);
+        }
     }
 
     if (bHasAggressiveAdvancePush && ConservativeAdvancePush)

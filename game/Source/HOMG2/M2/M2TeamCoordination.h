@@ -180,9 +180,9 @@ private:
         const UM2CombatSimulationSubsystem* Combat);
     bool IsLocalAlly(const FM2LocalUnitObservation& Observation, const FGuid& AllyId,
         const FGuid& ObserverId) const;
-    bool FindPreviousStepDamage(const UM2CombatSimulationSubsystem* Combat, int32 EvidenceStep,
+    bool FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat, int32 EvidenceStep,
         const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
-        FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const;
+        FGuid& OutProjectileId, FGuid& OutTargetId) const;
     void RefreshCoverLeases(int32 StepIndex, const UM2TacticalDecisionSubsystem* Tactical);
     FGuid GetCoverLeaseOwner(const FGuid& CoverId, int32 StepIndex) const;
     void AppendSignal(FM2TeamCoordinationSignal&& Signal);
