@@ -217,6 +217,22 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
                 GameMode->GetM2UniqueCoverParticipants(), GameMode->GetM2UniquePeekParticipants(),
                 GameMode->GetM2MinimumObservedAllySpacing(), GameMode->GetM2SpacingViolationSteps(),
                 GameMode->GetM2MaxVisibleContactsPerStep(), GameMode->GetM2MinimumEnemyDistance());
+            if (Cycle == 2)
+            {
+                const float RequiredSeparation =
+                    GameMode->GetM2NavigationConfiguration().AgentRadius * 2.f +
+                    GameMode->GetM2NavigationConfiguration().SeparationPadding;
+                if (GameMode->GetM2SpacingViolationSteps() != 0 ||
+                    GameMode->GetM2MinimumObservedAllySpacing() + KINDA_SMALL_NUMBER < RequiredSeparation)
+                {
+                    FailM2SingleRoundSmoke(GameMode, PlayerController,
+                        TEXT("second M2 smoke cycle violated the tactical minimum ally separation"));
+                    return;
+                }
+                UE_LOG(LogTemp, Display,
+                    TEXT("M2 single-round smoke: minimum tactical ally spacing verified at %.1f uu"),
+                    RequiredSeparation);
+            }
             UE_LOG(LogTemp, Display,
                 TEXT("M2 single-round smoke: final settlement retained; completion=%d winner=%d reason=%d steps=%d shots=%d directHits=%d directMisses=%d incap=%d/%d"),
                 M2SingleRoundCompletionCount, static_cast<int32>(Snapshot.RoundResult.Winner),
@@ -429,7 +445,11 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 					? OppositionObjective : VanguardObjective;
 				if (EnemyObjective && FVector::DistSquared2D(Unit.Location, EnemyObjective->GetActorLocation()) <= FMath::Square(250.f))
 				{
-					OutFailure = TEXT("default units spawned inside the enemy headquarters capture radius");
+					OutFailure = FString::Printf(TEXT("default unit %s team=%d at=(%.1f,%.1f) entered enemy objective=(%.1f,%.1f) radius=250; origin spacing lateral=%.1f rank=%.1f"),
+						*MemberId.ToString(EGuidFormats::Short), static_cast<int32>(Unit.Team),
+						Unit.Location.X, Unit.Location.Y, EnemyObjective->GetActorLocation().X,
+						EnemyObjective->GetActorLocation().Y, Defaults.DeploymentMemberSpacing,
+						Defaults.DeploymentRankSpacing);
 					return false;
 				}
 			}
@@ -1347,7 +1367,9 @@ bool AFieldGameMode::InitializeM2Forces()
 	}
 	if (!FMath::IsFinite(M2DefaultForces.MaximumHealth) || M2DefaultForces.MaximumHealth <= 0.f ||
 		!FMath::IsFinite(M2DefaultForces.MemberSpacing) || M2DefaultForces.MemberSpacing <= 0.f ||
-		!FMath::IsFinite(M2DefaultForces.RankSpacing) || M2DefaultForces.RankSpacing <= 0.f)
+		!FMath::IsFinite(M2DefaultForces.RankSpacing) || M2DefaultForces.RankSpacing <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.DeploymentMemberSpacing) || M2DefaultForces.DeploymentMemberSpacing <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.DeploymentRankSpacing) || M2DefaultForces.DeploymentRankSpacing <= 0.f)
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 default force formation configuration is invalid"));
 		return false;
@@ -1390,8 +1412,9 @@ bool AFieldGameMode::InitializeM2Forces()
 		for (int32 MemberIndex = 0; MemberIndex < Battalion.Members.Num(); ++MemberIndex)
 		{
 			const int32 Rank = MemberIndex / 2;
-			const float Lateral = (MemberIndex % 2 == 0 ? -0.5f : 0.5f) * M2DefaultForces.MemberSpacing;
-			const FVector FormationOffset(-TowardCenter * Rank * M2DefaultForces.RankSpacing, Lateral, 60.f);
+			const float Lateral = (MemberIndex % 2 == 0 ? -0.5f : 0.5f) * M2DefaultForces.DeploymentMemberSpacing;
+			const FVector FormationOffset(
+				-TowardCenter * Rank * M2DefaultForces.DeploymentRankSpacing, Lateral, 60.f);
 			FUnitSpawnDefinition Definition;
 			Definition.MemberId = Battalion.Members[MemberIndex].Id;
 			Definition.BattalionId = Battalion.Id;
@@ -1564,7 +1587,8 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 			return false;
 		}
 		Simulation->SetMineSimulationSubsystem(MineSimulation);
-		if (!GIsAutomationTesting) M2NavigationConfiguration.SeparationPadding = 150.f;
+		// Keep several meters between autonomous infantry once field navigation is active.
+		if (!GIsAutomationTesting) M2NavigationConfiguration.SeparationPadding = 250.f;
 		if (UM2NavigationController* NavigationController = GetM2NavigationController();
 			NavigationController && NavigationController->Configure(
 				SceneService, M2NavigationConfiguration, M2FixedStepConfiguration.FixedStepSeconds))

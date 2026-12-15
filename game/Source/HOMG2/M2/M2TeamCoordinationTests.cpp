@@ -194,6 +194,13 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     TestEqual(TEXT("Exactly one participant is fire eligible"), Coordination->GetFireEligibility().Num(), 1);
     TestTrue(TEXT("Fire eligibility names the assigned supporter"),
         Coordination->IsFireEligible(RoleA == EM2CoordinationRole::FireSupport ? MemberAId : MemberBId));
+    const FGuid SupportId = RoleA == EM2CoordinationRole::FireSupport ? MemberAId : MemberBId;
+    const FGuid* PreferredTarget = Coordination->GetPreferredFireTargets().Find(SupportId);
+    TestNotNull(TEXT("Fire supporter receives a target shared with its mover"), PreferredTarget);
+    if (PreferredTarget)
+    {
+        TestEqual(TEXT("Fire supporter is directed at the mover's visible enemy"), *PreferredTarget, EnemyId);
+    }
     TestNotNull(TEXT("Mover receives local ally signal"), Coordination->FindLocalSignal(MemberAId, MemberBId));
     TestNotNull(TEXT("Supporter receives local ally signal"), Coordination->FindLocalSignal(MemberBId, MemberAId));
 

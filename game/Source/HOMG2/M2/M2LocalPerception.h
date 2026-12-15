@@ -123,6 +123,12 @@ public:
 #endif
 
 private:
+    struct FLastKnownEnemyContact
+    {
+        FVector Location = FVector::ZeroVector;
+        int32 LastSeenStep = INDEX_NONE;
+    };
+
     void BuildCandidates(FM2LocalUnitObservation& Observation,
         TConstArrayView<FUnitSimulationSnapshot> Samples) const;
     bool QueryNavigationCoverage(const FVector& Start, const FVector& End, FVector& OutProjectedEnd,
@@ -135,6 +141,7 @@ private:
 
     TWeakObjectPtr<AM2SceneService> SceneService;
     TMap<FGuid, FM2LocalUnitObservation> Observations;
+    TMap<FGuid, TMap<FGuid, FLastKnownEnemyContact>> LastKnownContactsByObserver;
     float ObservationRadius = 3500.f;
     float MaxCoverSearchDistance = 3000.f;
     float AdvanceDistance = 500.f;

@@ -130,6 +130,7 @@ public:
 
     EM2CoordinationRole GetRole(const FGuid& MemberId) const;
     const TMap<FGuid, bool>& GetFireEligibility() const { return FireEligibility; }
+    const TMap<FGuid, FGuid>& GetPreferredFireTargets() const { return PreferredFireTargets; }
     bool IsFireEligible(const FGuid& MemberId) const;
 
     const FM2TeamCoordinationSignal* FindLocalSignal(const FGuid& ObserverId,
@@ -182,7 +183,7 @@ private:
         const FGuid& ObserverId) const;
     bool FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat, int32 EvidenceStep,
         const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
-        FGuid& OutProjectileId, FGuid& OutTargetId) const;
+        FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const;
     void RefreshCoverLeases(int32 StepIndex, const UM2TacticalDecisionSubsystem* Tactical);
     FGuid GetCoverLeaseOwner(const FGuid& CoverId, int32 StepIndex) const;
     void AppendSignal(FM2TeamCoordinationSignal&& Signal);
@@ -200,6 +201,7 @@ private:
     TMap<FGuid, TSet<FGuid>> PreviousVisibleEnemyIds;
     TMap<FGuid, FCoverLeaseState> CoverLeases;
     TMap<FGuid, bool> FireEligibility;
+    TMap<FGuid, FGuid> PreferredFireTargets;
     TMap<FGuid, FStepPairEvidence> StepEvidence;
     TSet<FGuid> RoleSwapMembers;
     TArray<FM2TeamCoordinationSignal> Signals;

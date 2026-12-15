@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "M2/M2TacticalDecision.h"
+#include "M2/M2TeamCoordination.h"
 #include "Tests/AutomationCommon.h"
 
 namespace
@@ -381,6 +382,112 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     Utility->UpdateDecisions(0, 0xC2000001u, Samples, Observations);
     TestEqual(TEXT("Repeated utility replay checksum is deterministic"), Utility->GetDecisionChecksum(), FirstChecksum);
     TestEqual(TEXT("Repeated utility replay transcript is deterministic"), Utility->GetDecisionTranscript(), FirstTranscript);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalFireSupportPeekTest,
+    "HOMG2.M2.TacticalFireSupportPrefersPeek",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalFireSupportPeekTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create fire-support scoring world"), Wrapper.CreateTestWorld(EWorldType::Game)))
+    {
+        return false;
+    }
+
+    UM2TacticalDecisionSubsystem* Tactical =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    UM2TeamCoordinationSubsystem* Coordination =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TeamCoordinationSubsystem>();
+    if (!TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
+        !TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
+        !TestTrue(TEXT("Configure tactical subsystem"), Tactical->Configure(FM2TacticalConfiguration{})) ||
+        !TestTrue(TEXT("Configure coordination subsystem"),
+            Coordination->Configure(FM2TeamCoordinationConfiguration{})))
+    {
+        return false;
+    }
+
+    const FGuid BattalionId = TestGuid(UtilityTestBattalion);
+    const FGuid MemberA = TestGuid(UtilityTestMemberA);
+    const FGuid MemberB = TestGuid(0xC2000003u);
+    const FGuid CoverId = TestGuid(0xC2005001u);
+    const FVector LocationA(0.f, 0.f, 60.f);
+    const FVector LocationB(350.f, 100.f, 60.f);
+    const FUnitSimulationSnapshot SampleA = MakeUtilitySample(
+        MemberA, BattalionId, EUnitTeam::Vanguard, LocationA);
+    const FUnitSimulationSnapshot SampleB = MakeUtilitySample(
+        MemberB, BattalionId, EUnitTeam::Vanguard, LocationB);
+    TArray<FUnitSimulationSnapshot> Samples{SampleA, SampleB};
+
+    FM2LocalUnitObservation ObservationA = MakeUtilityObservation(SampleA, CoverId, FGuid(), true, false);
+    FM2LocalUnitObservation ObservationB = MakeUtilityObservation(SampleB, CoverId, FGuid(), true, false);
+    ObservationB.Allies.Reset();
+    FM2LocalObservedMember AllyA;
+    AllyA.MemberId = MemberA;
+    AllyA.BattalionId = BattalionId;
+    AllyA.Team = EUnitTeam::Vanguard;
+    AllyA.Location = LocationA;
+    AllyA.Distance = FVector::Dist2D(LocationA, LocationB);
+    ObservationB.Allies.Add(AllyA);
+    ObservationA.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::PeekFromCover,
+        LocationA + FVector(100.f, 250.f, 0.f), 270.f, CoverId, TestGuid(UtilityTestMemberB)));
+    ObservationB.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::PeekFromCover,
+        LocationB + FVector(100.f, 250.f, 0.f), 270.f, CoverId, TestGuid(UtilityTestMemberB)));
+
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberA, ObservationA);
+    Observations.Add(MemberB, ObservationB);
+    Tactical->SetCoordinationSubsystem(Coordination);
+    Tactical->SetBattalionOrders({MakeOrder(BattalionId, FVector(1800.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative)});
+    Coordination->SetTestSharedSignalsEnabled(true);
+
+    uint32 RoleSeed = 0;
+    for (; RoleSeed < 32; ++RoleSeed)
+    {
+        Coordination->ResetRun();
+        Coordination->SetTestSharedSignalsEnabled(true);
+        Coordination->UpdateCoordination(0, 0xF1A00000u + RoleSeed,
+            Samples, Observations, Tactical, nullptr);
+        if (Coordination->GetRole(MemberA) == EM2CoordinationRole::FireSupport)
+        {
+            break;
+        }
+    }
+    if (!TestTrue(TEXT("Fixture assigns a fire-support role"), RoleSeed < 32))
+    {
+        return false;
+    }
+
+    Tactical->UpdateDecisions(0, 0xF1A0C0DEu, Samples, Observations);
+    const FM2TacticalActionDecision* Decision = Tactical->GetDecision(MemberA);
+    if (!TestNotNull(TEXT("Fire-support decision exists"), Decision))
+    {
+        return false;
+    }
+    const FM2TacticalActionEvaluation* Peek = FindEvaluation(
+        *Decision, EM2LocalCandidateKind::PeekFromCover, CoverId);
+    const FM2TacticalActionEvaluation* Hold = FindEvaluation(*Decision, EM2LocalCandidateKind::Hold);
+    if (!TestNotNull(TEXT("Feasible firing peek is evaluated"), Peek) ||
+        !TestNotNull(TEXT("Protected hold is evaluated"), Hold))
+    {
+        return false;
+    }
+    const FM2TacticalScoreComponent* PeekRole = FindComponent(*Peek, TEXT("team_role"));
+    const FM2TacticalScoreComponent* HoldRole = FindComponent(*Hold, TEXT("team_role"));
+    TestNotNull(TEXT("Peek has a team-role score"), PeekRole);
+    TestNotNull(TEXT("Hold has a team-role score"), HoldRole);
+    if (PeekRole && HoldRole)
+    {
+        TestEqual(TEXT("Fire support positively values the firing peek"), PeekRole->RawValue, 1.f);
+        TestEqual(TEXT("Fire support does not penalize remaining in cover"), HoldRole->RawValue, 1.f);
+    }
+    TestTrue(TEXT("Fire support scores a firing peek above passive holding"), Peek->Score > Hold->Score);
+    TestEqual(TEXT("Fire support selects the firing peek"),
+        Decision->Action, EM2LocalCandidateKind::PeekFromCover);
     return true;
 }
 

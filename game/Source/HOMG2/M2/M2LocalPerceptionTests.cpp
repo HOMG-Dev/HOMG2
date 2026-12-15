@@ -778,9 +778,38 @@ public:
                 Test.TestEqual(TEXT("Occluded enemy records the inserted blocker actor name"),
                     Occluded->BlockingActorName, BlockerActorName);
             }
-            const FM2LocalCandidate* SeekCover = FindLocalCandidate(*Observer, EM2LocalCandidateKind::SeekCover);
+
+            const FVector LastVisibleThreatLocation(-1200.f, -1200.f, 100.f);
+            Test.TestTrue(TEXT("Move the occluded threat behind the same blocker"),
+                UnitModel->SetUnitLocation(ThreatId, FVector(-900.f, -1200.f, 100.f)));
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            const FM2LocalEnemyObservation* LastKnown = Observer
+                ? Observer->EnemyObservations.FindByPredicate([this](const FM2LocalEnemyObservation& Enemy)
+                    { return Enemy.Member.MemberId == ThreatId; }) : nullptr;
+            Test.TestTrue(TEXT("Occluded contact retains its last seen position instead of tracking through cover"),
+                LastKnown && !LastKnown->bVisible &&
+                LastKnown->Member.Location.Equals(LastVisibleThreatLocation, 1.f));
+            Test.TestTrue(TEXT("Restore the occluded threat fixture location"),
+                UnitModel->SetUnitLocation(ThreatId, LastVisibleThreatLocation));
+            const FM2LocalCandidate* NoVisibleThreatSeekCover = Observer
+                ? Observer->Candidates.FindByPredicate([](const FM2LocalCandidate& Candidate)
+                    {
+                        return Candidate.Kind == EM2LocalCandidateKind::SeekCover &&
+                            Candidate.Reason.Contains(TEXT("no-visible-threat"));
+                    })
+                : nullptr;
             Test.TestTrue(TEXT("No-visible-threat SeekCover is explicitly infeasible"),
-                SeekCover && !SeekCover->bFeasible && SeekCover->Reason.Contains(TEXT("no-visible-threat")));
+                NoVisibleThreatSeekCover && !NoVisibleThreatSeekCover->bFeasible);
+            const FM2LocalCandidate* LastKnownThreatSeekCover = Observer
+                ? Observer->Candidates.FindByPredicate([](const FM2LocalCandidate& Candidate)
+                    {
+                        return Candidate.Kind == EM2LocalCandidateKind::SeekCover &&
+                            Candidate.Reason.Contains(TEXT("blocks-expected-threat"));
+                    })
+                : nullptr;
+            Test.TestTrue(TEXT("Remembered occluded threat can still guide cover selection"),
+                LastKnownThreatSeekCover && LastKnownThreatSeekCover->bFeasible);
 
             Blocker->Destroy();
             Blocker = nullptr;

@@ -952,7 +952,8 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
             }
             else
             {
-                RoleFit = Action == EM2LocalCandidateKind::Hold ? 1.f :
+                RoleFit = Action == EM2LocalCandidateKind::PeekFromCover ||
+                    Action == EM2LocalCandidateKind::Hold ? 1.f :
                     (Action == EM2LocalCandidateKind::SeekCover ? -0.45f : -1.f);
             }
             AddComponent(TEXT("team_role"), RoleFit, CoordinationSubsystem->GetConfiguration().RoleScoreWeight,
@@ -978,7 +979,8 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
 
         if (Role == EM2CoordinationRole::FireSupport && LocallyReadMovingAllies > 0)
         {
-            const float CoverSignalFit = Action == EM2LocalCandidateKind::Hold ? 1.f :
+            const float CoverSignalFit = Action == EM2LocalCandidateKind::PeekFromCover ||
+                Action == EM2LocalCandidateKind::Hold ? 1.f :
                 (Action == EM2LocalCandidateKind::SeekCover ? -0.25f : -0.75f);
             AddComponent(TEXT("ally_signal"), CoverSignalFit, 0.24f,
                 FString::Printf(TEXT("locally-observed-movers=%d"), LocallyReadMovingAllies));

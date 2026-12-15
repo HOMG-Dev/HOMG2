@@ -50,6 +50,7 @@ void UM2TeamCoordinationSubsystem::ResetRun()
     PreviousVisibleEnemyIds.Reset();
     CoverLeases.Reset();
     FireEligibility.Reset();
+    PreferredFireTargets.Reset();
     StepEvidence.Reset();
     RoleSwapMembers.Reset();
     Signals.Reset();
@@ -70,6 +71,7 @@ void UM2TeamCoordinationSubsystem::SetSharedSignalsEnabledInternal(const bool bE
         RoleCycles.Reset();
         CoverLeases.Reset();
         FireEligibility.Reset();
+        PreferredFireTargets.Reset();
         StepEvidence.Reset();
         RoleSwapMembers.Reset();
         Signals.Reset();
@@ -132,6 +134,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     RefreshCoverLeases(StepIndex, Tactical);
 
     FireEligibility.Reset();
+    PreferredFireTargets.Reset();
     TArray<FGuid> RoleMembers;
     for (const TPair<FGuid, EM2CoordinationRole>& Pair : Roles)
     {
@@ -144,6 +147,46 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
             RoleMembers.Add(Pair.Key);
         }
     }
+    // A fire-support member focuses the nearest threat its mover can also see.
+    // This makes its round actual cover for the mover instead of unrelated fire.
+    for (const TPair<FGuid, EM2CoordinationRole>& RolePair : Roles)
+    {
+        if (RolePair.Value != EM2CoordinationRole::FireSupport)
+        {
+            continue;
+        }
+        const FGuid SupportId = RolePair.Key;
+        const FGuid MoverId = Partners.FindRef(SupportId);
+        const FM2LocalUnitObservation* MoverObservation = Observations.Find(MoverId);
+        const FM2LocalUnitObservation* SupportObservation = Observations.Find(SupportId);
+        const FUnitSimulationSnapshot* SupportSample = Samples.FindByPredicate(
+            [&SupportId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == SupportId; });
+        if (!MoverId.IsValid() || !MoverObservation || !SupportObservation || !SupportSample ||
+            !FMath::IsFinite(SupportSample->Equipment.Range) || SupportSample->Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+
+        for (const FM2LocalObservedMember& MoverThreat : MoverObservation->VisibleEnemies)
+        {
+            if (!MoverThreat.MemberId.IsValid())
+            {
+                continue;
+            }
+            const FM2LocalObservedMember* SharedThreat = SupportObservation->VisibleEnemies.FindByPredicate(
+                [&MoverThreat](const FM2LocalObservedMember& Threat)
+                {
+                    return Threat.MemberId == MoverThreat.MemberId;
+                });
+            if (!SharedThreat || SharedThreat->Distance > SupportSample->Equipment.Range)
+            {
+                continue;
+            }
+            PreferredFireTargets.Add(SupportId, MoverThreat.MemberId);
+            break;
+        }
+    }
+
     RoleMembers.Sort([](const FGuid& Left, const FGuid& Right) { return Left < Right; });
 
     // Emit only directed signals whose source is present in the observer's C1 ally view.
@@ -259,6 +302,7 @@ void UM2TeamCoordinationSubsystem::ApplyAuthoritativeAvailability(
         RoleStartSteps.Remove(MemberId);
         RoleCycles.Remove(MemberId);
         FireEligibility.Remove(MemberId);
+        PreferredFireTargets.Remove(MemberId);
         CurrentPositions.Remove(MemberId);
         PreviousPositions.Remove(MemberId);
         StepEvidence.Remove(MemberId);
@@ -408,7 +452,7 @@ void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const 
             FGuid DamageEventId;
             FGuid FireTargetId;
             const bool bSupportActuallyFired = CoveredTargets && FindPreviousStepFire(
-                Combat, StepIndex - 1, SupportId, *CoveredTargets, ProjectileId, FireTargetId);
+                Combat, StepIndex - 1, SupportId, *CoveredTargets, ProjectileId, DamageEventId, FireTargetId);
             const bool bPairComplete = bMoverActuallyMoved && bSupportActuallyFired;
 
             FStepPairEvidence MoverEvidence;
@@ -479,9 +523,10 @@ bool UM2TeamCoordinationSubsystem::IsLocalAlly(const FM2LocalUnitObservation& Ob
 
 bool UM2TeamCoordinationSubsystem::FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat,
     const int32 EvidenceStep, const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
-    FGuid& OutProjectileId, FGuid& OutTargetId) const
+    FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const
 {
     OutProjectileId = FGuid();
+    OutDamageEventId = FGuid();
     OutTargetId = FGuid();
     if (!Combat || CoveredTargets.IsEmpty())
     {
@@ -497,6 +542,16 @@ bool UM2TeamCoordinationSubsystem::FindPreviousStepFire(const UM2CombatSimulatio
             // A suppressive round is support even when a low-probability shot misses.
             OutProjectileId = Projectile.ProjectileId;
             OutTargetId = Projectile.PrimaryTargetId;
+            for (const FM2CombatDamageEvent& Damage : Combat->GetDamageEvents())
+            {
+                if (Damage.StepIndex == EvidenceStep && Damage.ShooterId == ShooterId &&
+                    Damage.ProjectileId == Projectile.ProjectileId && Damage.TargetId == Projectile.PrimaryTargetId &&
+                    Damage.DamageEventId.IsValid())
+                {
+                    OutDamageEventId = Damage.DamageEventId;
+                    break;
+                }
+            }
             return true;
         }
     }

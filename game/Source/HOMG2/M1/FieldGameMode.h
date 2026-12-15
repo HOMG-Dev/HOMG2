@@ -39,6 +39,12 @@ struct HOMG2_API FM2DefaultForceConfiguration
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
     float RankSpacing = 350.f;
 
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
+    float DeploymentMemberSpacing = 650.f;
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces", meta = (ClampMin = "1.0"))
+    float DeploymentRankSpacing = 350.f;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "M2|Forces")
     FUnitEquipmentProfile VanguardEquipment;
 
@@ -76,6 +82,7 @@ public:
     UM2UnitStateResolverSubsystem* GetM2UnitStateResolverSubsystem() const;
     UM2SuppressionSimulationSubsystem* GetM2SuppressionSimulationSubsystem() const;
     AM2UnitPresentation* GetM2UnitPresentation() const { return M2UnitPresentation; }
+    const FM2NavigationConfiguration& GetM2NavigationConfiguration() const { return M2NavigationConfiguration; }
     const FM2SuppressionConfiguration& GetM2SuppressionConfiguration() const { return M2SuppressionConfiguration; }
     const FM2DefaultForceConfiguration& GetM2DefaultForceConfiguration() const { return M2DefaultForces; }
     const TArray<TObjectPtr<AM2UnitMarker>>& GetM2UnitMarkers() const { return M2UnitMarkers; }

@@ -278,7 +278,8 @@ void UM2CombatSimulationSubsystem::BuildOrderedSamples(
 bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
     TConstArrayView<FUnitSimulationSnapshot> Samples,
     const TMap<FGuid, FM2LocalUnitObservation>& Observations,
-    const TMap<FGuid, bool>* FireEligibility)
+    const TMap<FGuid, bool>* FireEligibility,
+    const TMap<FGuid, FGuid>* PreferredFireTargets)
 {
     LastProcessedStepIndex = StepIndex;
     if (!IsConfigured())
@@ -374,10 +375,13 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
 
         TArray<FTargetCandidate> Candidates;
         TSet<FGuid> SeenVisibleIds;
+        const FGuid* PreferredTargetId = PreferredFireTargets
+            ? PreferredFireTargets->Find(Shooter->MemberId) : nullptr;
         const float RangeSquared = FMath::Square(Equipment.Range);
         for (const FM2LocalObservedMember& Visible : Observation->VisibleEnemies)
         {
-            if (!Visible.MemberId.IsValid() || SeenVisibleIds.Contains(Visible.MemberId))
+            if (!Visible.MemberId.IsValid() || SeenVisibleIds.Contains(Visible.MemberId) ||
+                (PreferredTargetId && Visible.MemberId != *PreferredTargetId))
             {
                 continue;
             }

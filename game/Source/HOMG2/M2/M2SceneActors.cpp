@@ -37,14 +37,15 @@ UMaterialInterface* FindBasicShapeMaterial()
     return LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 }
 
-void ConfigureWireVisual(UStaticMeshComponent* Mesh, USceneComponent* Parent, const TCHAR* MeshPath)
+void ConfigureWireVisual(UStaticMeshComponent* Mesh, USceneComponent* Parent, const TCHAR* MeshPath,
+    const EComponentMobility::Type Mobility = EComponentMobility::Static)
 {
     if (!Mesh)
     {
         return;
     }
     Mesh->SetupAttachment(Parent);
-    Mesh->SetMobility(EComponentMobility::Static);
+    Mesh->SetMobility(Mobility);
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Mesh->SetCanEverAffectNavigation(false);
     Mesh->SetCastShadow(true);
@@ -195,7 +196,9 @@ AM2SceneWire::AM2SceneWire()
 
     WireFootprint = CreateDefaultSubobject<UBoxComponent>(TEXT("WireFootprint"));
     SetRootComponent(WireFootprint);
-    WireFootprint->SetMobility(EComponentMobility::Static);
+    // Wire visuals are repositioned and resized after spawning as the tactical
+    // scene service materializes a wire from its snapshot.
+    WireFootprint->SetMobility(EComponentMobility::Movable);
     WireFootprint->SetBoxExtent(WireFootprintExtent, false);
     WireFootprint->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
     WireFootprint->SetCollisionObjectType(ECC_WorldDynamic);
@@ -219,11 +222,16 @@ AM2SceneWire::AM2SceneWire()
     WireBandMiddle = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WireBandMiddle"));
     WireBandHigh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("WireBandHigh"));
 
-    ConfigureWireVisual(WirePostLeft.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-    ConfigureWireVisual(WirePostRight.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
-    ConfigureWireVisual(WireBandLow.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
-    ConfigureWireVisual(WireBandMiddle.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
-    ConfigureWireVisual(WireBandHigh.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"));
+    ConfigureWireVisual(WirePostLeft.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"),
+        EComponentMobility::Movable);
+    ConfigureWireVisual(WirePostRight.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"),
+        EComponentMobility::Movable);
+    ConfigureWireVisual(WireBandLow.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"),
+        EComponentMobility::Movable);
+    ConfigureWireVisual(WireBandMiddle.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"),
+        EComponentMobility::Movable);
+    ConfigureWireVisual(WireBandHigh.Get(), WireFootprint.Get(), TEXT("/Engine/BasicShapes/Cube.Cube"),
+        EComponentMobility::Movable);
 
     RefreshVisualTransforms();
     SetWireAvailable(true);

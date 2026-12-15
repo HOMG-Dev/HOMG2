@@ -247,7 +247,8 @@ public:
     bool ProcessFire(int32 StepIndex, uint32 StepSeed,
         TConstArrayView<FUnitSimulationSnapshot> Samples,
         const TMap<FGuid, FM2LocalUnitObservation>& Observations,
-        const TMap<FGuid, bool>* FireEligibility = nullptr);
+        const TMap<FGuid, bool>* FireEligibility = nullptr,
+        const TMap<FGuid, FGuid>* PreferredFireTargets = nullptr);
 
     void ResetRun();
 

@@ -10,6 +10,8 @@
 
 namespace
 {
+constexpr int32 LastKnownContactMemorySteps = 80;
+
 FColor CandidateColor(const EM2LocalCandidateKind Kind, const bool bFeasible)
 {
     if (!bFeasible)
@@ -117,6 +119,10 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
     {
         return;
     }
+    if (StepIndex == 0)
+    {
+        LastKnownContactsByObserver.Reset();
+    }
 
     const float RadiusSquared = FMath::Square(ObservationRadius);
     const FVector TraceOffset(0.f, 0.f, 60.f);
@@ -136,6 +142,8 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
         Observation.ObserverLocation = Observer.Location;
         Observation.ObservationRadius = ObservationRadius;
         Observation.bSceneBacked = true;
+        TMap<FGuid, FLastKnownEnemyContact>& LastKnownContacts =
+            LastKnownContactsByObserver.FindOrAdd(Observer.MemberId);
         if (const UM2TacticalDecisionSubsystem* Tactical = GetWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>())
         {
             if (const FM2BattalionOrder* Order = Tactical->FindBattalionOrder(Observer.BattalionId);
@@ -175,29 +183,51 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
             }
 
             FM2LocalEnemyObservation Enemy;
-            Enemy.Member = Observed;
             FM2SceneLineOfSightResult LineOfSight;
             if (!SceneService->QueryLineOfSight(Observer.Location + TraceOffset, Candidate.Location + TraceOffset,
                 LineOfSight))
             {
-                Enemy.Reason = TEXT("los-query-failed");
-                Observation.EnemyObservations.Add(MoveTemp(Enemy));
+                // A failed trace is not evidence of a live enemy at its authoritative location.
+                if (const FLastKnownEnemyContact* LastKnown = LastKnownContacts.Find(Candidate.MemberId);
+                    LastKnown && StepIndex - LastKnown->LastSeenStep <= LastKnownContactMemorySteps)
+                {
+                    Enemy.Member = Observed;
+                    Enemy.Member.Location = LastKnown->Location;
+                    Enemy.Member.Distance = FVector::Dist2D(Observer.Location, LastKnown->Location);
+                    Enemy.Reason = TEXT("los-query-failed:using-last-known-contact");
+                    Observation.EnemyObservations.Add(MoveTemp(Enemy));
+                }
                 continue;
             }
 
             Enemy.bVisible = !LineOfSight.bBlocked;
             if (Enemy.bVisible)
             {
+                Enemy.Member = Observed;
+                FLastKnownEnemyContact& LastKnown = LastKnownContacts.FindOrAdd(Candidate.MemberId);
+                LastKnown.Location = Candidate.Location;
+                LastKnown.LastSeenStep = StepIndex;
                 Enemy.Reason = TEXT("visible-clear-line-of-sight");
                 Observation.VisibleEnemies.Add(Observed);
             }
             else
             {
+                const FLastKnownEnemyContact* LastKnown = LastKnownContacts.Find(Candidate.MemberId);
+                if (!LastKnown || StepIndex - LastKnown->LastSeenStep > LastKnownContactMemorySteps)
+                {
+                    // Do not reveal newly occluded units or track their through-wall movement.
+                    continue;
+                }
+                Enemy.Member = Observed;
+                Enemy.Member.Location = LastKnown->Location;
+                Enemy.Member.Distance = FVector::Dist2D(Observer.Location, LastKnown->Location);
                 Enemy.BlockingSceneId = LineOfSight.BlockingSceneId;
                 Enemy.BlockingActorName = LineOfSight.BlockingActorName;
                 Enemy.Reason = LineOfSight.BlockingSceneId.IsValid()
-                    ? FString::Printf(TEXT("occluded-by-scene:%s"), *LineOfSight.BlockingSceneId.ToString(EGuidFormats::Short))
-                    : FString::Printf(TEXT("occluded-by-world:%s"), *LineOfSight.BlockingActorName);
+                    ? FString::Printf(TEXT("last-known-occluded-by-scene:%s age=%d"),
+                        *LineOfSight.BlockingSceneId.ToString(EGuidFormats::Short), StepIndex - LastKnown->LastSeenStep)
+                    : FString::Printf(TEXT("last-known-occluded-by-world:%s age=%d"),
+                        *LineOfSight.BlockingActorName, StepIndex - LastKnown->LastSeenStep);
             }
             Observation.EnemyObservations.Add(MoveTemp(Enemy));
         }
@@ -211,8 +241,8 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
             }
             return Left.Member.MemberId < Right.Member.MemberId;
         });
-        Observation.bHasLocalOccludedThreat = !Observation.EnemyObservations.IsEmpty() &&
-            Observation.VisibleEnemies.IsEmpty();
+        Observation.bHasLocalOccludedThreat = Observation.EnemyObservations.ContainsByPredicate(
+            [](const FM2LocalEnemyObservation& Enemy) { return !Enemy.bVisible; });
         Observation.VisibleEnemies.Sort([](const FM2LocalObservedMember& Left, const FM2LocalObservedMember& Right)
         {
             if (!FMath::IsNearlyEqual(Left.Distance, Right.Distance, 0.01f))
@@ -269,8 +299,11 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
 
     if (Observation.VisibleEnemies.IsEmpty())
     {
-        if (Observation.bHasExpectedThreatDirection && Observation.bHasLocalOccludedThreat)
+        const FM2LocalEnemyObservation* LastKnownOccludedThreat = Observation.EnemyObservations.FindByPredicate(
+            [](const FM2LocalEnemyObservation& Enemy) { return !Enemy.bVisible; });
+        if (LastKnownOccludedThreat)
         {
+            const FVector ThreatLocation = LastKnownOccludedThreat->Member.Location;
             TArray<FVector> OccupiedLocations;
             OccupiedLocations.Reserve(Samples.Num() - 1);
             for (const FUnitSimulationSnapshot& Sample : Samples)
@@ -283,7 +316,7 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
             if (const AM2SceneService* Scene = SceneService.Get())
             {
                 Scene->QueryPotentialCoverCandidates(Observation.ObserverLocation,
-                    Observation.ExpectedThreatLocation, OccupiedLocations, MaxCoverSearchDistance,
+                    ThreatLocation, OccupiedLocations, MaxCoverSearchDistance,
                     CoverCandidates, CoverDiagnostics);
             }
             for (const FM2CoverCandidateDiagnosticSnapshot& Source : CoverDiagnostics)
@@ -312,20 +345,19 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
                     });
                 const bool bAtProtectedApproach = FVector::Dist2D(
                     Observation.ObserverLocation, Candidate.ApproachLocation) <= 160.f;
-                const bool bPeekInWeaponRange = ObserverSample && Candidate.bHasFiringLocation &&
+                const bool bPeekWithinLastKnownRange = ObserverSample && Candidate.bHasFiringLocation &&
                     ObserverSample->Equipment.Range > 0.f &&
-                    FVector::Dist2D(Candidate.FiringLocation, Observation.ExpectedThreatLocation) <=
-                        ObserverSample->Equipment.Range;
+                    FVector::Dist2D(Candidate.FiringLocation, ThreatLocation) <= ObserverSample->Equipment.Range;
                 Observation.AtProtectedApproachCount += bAtProtectedApproach ? 1 : 0;
-                Observation.FiringPositionInRangeCount += bPeekInWeaponRange ? 1 : 0;
-                if (bAtProtectedApproach && bPeekInWeaponRange)
+                Observation.FiringPositionInRangeCount += bPeekWithinLastKnownRange ? 1 : 0;
+                if (bAtProtectedApproach && bPeekWithinLastKnownRange)
                 {
                     AddCandidate(Observation, EM2LocalCandidateKind::PeekFromCover,
                         Candidate.FiringLocation, true,
-                        FString::Printf(TEXT("peek-from-cover:expected-threat:%s"),
+                        FString::Printf(TEXT("peek-from-cover:last-known-threat:%s"),
                             *Candidate.CoverId.ToString(EGuidFormats::Short)),
-                        FGuid(), Candidate.CoverId, true, true,
-                        TEXT("one-step-firing-peek-reacquires-occluded-threat"),
+                        LastKnownOccludedThreat->Member.MemberId, Candidate.CoverId, true, true,
+                        TEXT("one-step-firing-peek-reacquires-last-known-contact"),
                         FVector::Dist2D(Observation.ObserverLocation, Candidate.FiringLocation));
                 }
             }
