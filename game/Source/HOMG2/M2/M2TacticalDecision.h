@@ -172,7 +172,7 @@ private:
     };
 
     void BuildEvaluations(const FM2ParticipantDecisionInput& Input, const FM2BattalionOrder& Order,
-        FEvaluationBuildResult& OutResult) const;
+        const TMap<FGuid, FGuid>& ReservedCoverOwners, FEvaluationBuildResult& OutResult) const;
     void AddOrderAdvanceIfNeeded(const FM2ParticipantDecisionInput& Input, const FM2BattalionOrder& Order,
         TArray<FM2TacticalActionEvaluation>& OutEvaluations) const;
     bool QueryCommandTargetPath(const FVector& Start, const FVector& Goal, float& OutPathCost,

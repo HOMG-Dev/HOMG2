@@ -52,6 +52,13 @@ float DeterministicNoise(uint32 StepSeed, const FGuid& MemberId, int32 Revision,
     return (static_cast<float>((Hash >> 8) & 0xFFFFu) / 65535.f) * 2.f - 1.f;
 }
 
+uint32 CoverReservationPriority(uint32 StepSeed, const FUnitSimulationSnapshot& Sample)
+{
+    uint32 Hash = UtilityMix32(UtilityFnv32Offset, StepSeed);
+    Hash = UtilityMix32(Hash, static_cast<uint32>(Sample.Team));
+    return GuidMix(Hash, Sample.MemberId);
+}
+
 bool SameAction(const FM2TacticalActionEvaluation& Left, const FM2TacticalActionEvaluation& Right)
 {
     return Left.Action == Right.Action && Left.CoverId == Right.CoverId &&
@@ -275,8 +282,54 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
     }
 
     FRandomStream UnusedRandom(static_cast<int32>(StepSeed));
+    TArray<const FUnitSimulationSnapshot*> DecisionOrder;
+    DecisionOrder.Reserve(Samples.Num());
     for (const FUnitSimulationSnapshot& Sample : Samples)
     {
+        DecisionOrder.Add(&Sample);
+    }
+    DecisionOrder.Sort([StepSeed](const FUnitSimulationSnapshot& Left, const FUnitSimulationSnapshot& Right)
+    {
+        const uint32 LeftPriority = CoverReservationPriority(StepSeed, Left);
+        const uint32 RightPriority = CoverReservationPriority(StepSeed, Right);
+        return LeftPriority != RightPriority ? LeftPriority < RightPriority : Left.MemberId < Right.MemberId;
+    });
+
+    // Preserve valid claims from the prior step before making new choices. Samples are
+    // ordered by a seed-derived rotating priority, so legacy duplicate claims are resolved
+    // reproducibly without giving the same GUID permanent first choice.
+    TMap<EUnitTeam, TMap<FGuid, FGuid>> CoverOwnersByTeam;
+    for (const FUnitSimulationSnapshot* SamplePtr : DecisionOrder)
+    {
+        const FUnitSimulationSnapshot& Sample = *SamplePtr;
+        const FM2TacticalParticipantState* State = ParticipantStates.Find(Sample.MemberId);
+        if (Sample.CurrentHealth <= 0.f || !State || !State->Current.bValid ||
+            (State->Current.Action != EM2LocalCandidateKind::SeekCover &&
+                State->Current.Action != EM2LocalCandidateKind::PeekFromCover) ||
+            !State->Current.CoverId.IsValid())
+        {
+            continue;
+        }
+        const FM2LocalUnitObservation* Observation = Observations.Find(Sample.MemberId);
+        const bool bCoverStillFeasible = Observation && Observation->Candidates.ContainsByPredicate(
+            [&State](const FM2LocalCandidate& Candidate)
+            {
+                return Candidate.Kind == EM2LocalCandidateKind::SeekCover && Candidate.bFeasible &&
+                    Candidate.CoverId == State->Current.CoverId;
+            });
+        if (bCoverStillFeasible)
+        {
+            auto& TeamOwners = CoverOwnersByTeam.FindOrAdd(Sample.Team);
+            if (!TeamOwners.Contains(State->Current.CoverId))
+            {
+                TeamOwners.Add(State->Current.CoverId, Sample.MemberId);
+            }
+        }
+    }
+
+    for (const FUnitSimulationSnapshot* SamplePtr : DecisionOrder)
+    {
+        const FUnitSimulationSnapshot& Sample = *SamplePtr;
         if (Sample.CurrentHealth <= 0.f)
         {
             ParticipantStates.Remove(Sample.MemberId);
@@ -308,8 +361,9 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
             StepIndex, StepIndex * 0.0, StepSeed, Samples, Sample, Observation, UnusedRandom
         };
 
+        const auto& TeamOwners = CoverOwnersByTeam.FindOrAdd(Sample.Team);
         FEvaluationBuildResult Build;
-        BuildEvaluations(Input, *Order, Build);
+        BuildEvaluations(Input, *Order, TeamOwners, Build);
         if (Input.Observation->VisibleEnemies.IsEmpty() && State.LastPeekStep != INDEX_NONE &&
             StepIndex - State.LastPeekStep < 20)
         {
@@ -405,6 +459,21 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         State.Current.RejectedEvaluations = Build.RejectedEvaluations;
         State.bRequiresReselection = false;
 
+        auto& UpdatedTeamOwners = CoverOwnersByTeam.FindOrAdd(Sample.Team);
+        for (auto It = UpdatedTeamOwners.CreateIterator(); It; ++It)
+        {
+            if (It.Value() == Sample.MemberId && It.Key() != Selected.CoverId)
+            {
+                It.RemoveCurrent();
+            }
+        }
+        if ((Selected.Action == EM2LocalCandidateKind::SeekCover ||
+            Selected.Action == EM2LocalCandidateKind::PeekFromCover) && Selected.CoverId.IsValid() &&
+            !UpdatedTeamOwners.Contains(Selected.CoverId))
+        {
+            UpdatedTeamOwners.Add(Selected.CoverId, Sample.MemberId);
+        }
+
         FM2TacticalDecisionEvent Event;
         Event.StepIndex = StepIndex;
         Event.StepSeed = StepSeed;
@@ -435,7 +504,8 @@ const FM2TacticalActionDecision* UM2TacticalDecisionSubsystem::GetDecision(const
 }
 
 void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecisionInput& Input,
-    const FM2BattalionOrder& Order, FEvaluationBuildResult& OutResult) const
+    const FM2BattalionOrder& Order, const TMap<FGuid, FGuid>& ReservedCoverOwners,
+    FEvaluationBuildResult& OutResult) const
 {
     OutResult = {};
     const FM2LocalUnitObservation* Observation = Input.Observation;
@@ -494,8 +564,19 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
         }
 
         const FVector Goal = Candidate.Location;
-        OutResult.Evaluations.Add(EvaluateAction(Input, Order, Candidate.Kind, Goal, &Candidate,
-            Candidate.RelatedMemberId, Candidate.CoverId, true));
+        FM2TacticalActionEvaluation Evaluation = EvaluateAction(Input, Order, Candidate.Kind, Goal, &Candidate,
+            Candidate.RelatedMemberId, Candidate.CoverId, true);
+        if (Candidate.Kind == EM2LocalCandidateKind::SeekCover && Candidate.CoverId.IsValid())
+        {
+            if (const FGuid* Owner = ReservedCoverOwners.Find(Candidate.CoverId);
+                Owner && *Owner != Input.Current.MemberId)
+            {
+                Evaluation.bFeasible = false;
+                Evaluation.CandidateReason = FString::Printf(TEXT("cover-reserved-by:%s"),
+                    *Owner->ToString(EGuidFormats::Short));
+            }
+        }
+        OutResult.Evaluations.Add(MoveTemp(Evaluation));
     }
 
     AddOrderAdvanceIfNeeded(Input, Order, OutResult.Evaluations);
