@@ -305,12 +305,12 @@ void AM2UnitPresentation::ConsumeAppliedDamageEvents()
 
 bool AM2UnitPresentation::IsProjectileAuthorizedForObserver(const FM2CombatProjectileEvent& Event) const
 {
-    return bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Event.ShooterId);
+    return true;
 }
 
 bool AM2UnitPresentation::IsDamageTargetAuthorized(const FGuid& MemberId) const
 {
-    return bFullMapDebugEnabled || AuthorizedMemberIds.Contains(MemberId);
+    return true;
 }
 
 void AM2UnitPresentation::SetFullMapDebugEnabled(const bool bEnabled)
@@ -485,52 +485,22 @@ void AM2UnitPresentation::RefreshObserverProjection()
         return;
     }
 
-    TSet<FGuid> CurrentlyVisibleEnemyIds;
-    if (Perception.IsValid())
-    {
-        for (const TPair<FGuid, FM2LocalUnitObservation>& Pair : Perception->GetObservations())
-        {
-            const FM2LocalUnitObservation& Observation = Pair.Value;
-            if (Observation.Team != EUnitTeam::Vanguard)
-            {
-                continue;
-            }
-            for (const FM2LocalObservedMember& Enemy : Observation.VisibleEnemies)
-            {
-                const TWeakObjectPtr<AM2UnitMarker>* MarkerRef = MarkersByMember.Find(Enemy.MemberId);
-                AM2UnitMarker* Marker = MarkerRef ? MarkerRef->Get() : nullptr;
-                if (!Marker || Marker->GetTeam() != EUnitTeam::Opposition ||
-                    !FMath::IsFinite(Enemy.Location.X) || !FMath::IsFinite(Enemy.Location.Y) ||
-                    !FMath::IsFinite(Enemy.Location.Z))
-                {
-                    continue;
-                }
-                CurrentlyVisibleEnemyIds.Add(Enemy.MemberId);
-                LastKnownEnemyLocations.Add(Enemy.MemberId, Enemy.Location);
-            }
-        }
-    }
-
-    const FFieldMatchSnapshot MatchSnapshot = Session->GetSnapshot();
     AuthorizedMemberIds.Reset();
-    if (MatchSnapshot.bDetailsAuthorized)
+    TArray<FGuid> KnownEnemyIds;
+    for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
     {
-        for (const TPair<FGuid, TWeakObjectPtr<AM2UnitMarker>>& Pair : MarkersByMember)
-        {
-            const AM2UnitMarker* Marker = Pair.Value.Get();
-            if (Marker && Marker->GetTeam() == EUnitTeam::Vanguard)
-            {
-                AuthorizedMemberIds.Add(Pair.Key);
-            }
-        }
-    }
-    for (const FGuid& EnemyId : CurrentlyVisibleEnemyIds)
-    {
-        AuthorizedMemberIds.Add(EnemyId);
+        const AM2UnitMarker* Marker = Pair.Value.Get();
+        if (!Marker) continue;
+        AuthorizedMemberIds.Add(Pair.Key);
+        if (Marker->GetTeam() != EUnitTeam::Opposition) continue;
+        FUnitSimulationSnapshot Unit;
+        if (!Model.IsValid() || !Model->ReadSimulationUnit(Pair.Key, Unit) ||
+            !FMath::IsFinite(Unit.Location.X) || !FMath::IsFinite(Unit.Location.Y) ||
+            !FMath::IsFinite(Unit.Location.Z)) continue;
+        LastKnownEnemyLocations.Add(Pair.Key, Unit.Location);
+        KnownEnemyIds.Add(Pair.Key);
     }
 
-    TArray<FGuid> KnownEnemyIds;
-    LastKnownEnemyLocations.GetKeys(KnownEnemyIds);
     KnownEnemyIds.Sort([](const FGuid& Left, const FGuid& Right)
     {
         return Left.ToString(EGuidFormats::DigitsWithHyphens) < Right.ToString(EGuidFormats::DigitsWithHyphens);
@@ -547,7 +517,7 @@ void AM2UnitPresentation::RefreshObserverProjection()
         FFieldIntelSnapshot& Contact = Intel.AddDefaulted_GetRef();
         Contact.SubjectId = EnemyId;
         Contact.Location = *Location;
-        Contact.bLastKnown = !CurrentlyVisibleEnemyIds.Contains(EnemyId);
+        Contact.bLastKnown = false;
         const FString SubjectTag = FString::Printf(TEXT("O %s"),
             *EnemyId.ToString(EGuidFormats::DigitsWithHyphens).Left(8));
         FString ConditionTag;
@@ -570,7 +540,7 @@ void AM2UnitPresentation::RefreshObserverProjection()
     {
         if (AM2UnitMarker* Marker = Pair.Value.Get())
         {
-            Marker->SetObserverAuthorizedVisible(bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Pair.Key));
+            Marker->SetObserverAuthorizedVisible(true);
         }
     }
 }
@@ -582,7 +552,7 @@ void AM2UnitPresentation::RefreshMarkerPresentationMode()
         if (AM2UnitMarker* Marker = Pair.Value.Get())
         {
             Marker->SetPresentationEnabled(bPresentationEnabled);
-            Marker->SetObserverAuthorizedVisible(bFullMapDebugEnabled || AuthorizedMemberIds.Contains(Pair.Key));
+            Marker->SetObserverAuthorizedVisible(true);
         }
     }
 }

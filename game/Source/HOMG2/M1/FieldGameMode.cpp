@@ -2508,7 +2508,7 @@ void AFieldGameMode::HandleMatchChanged()
 	for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It)
 	{
 		const FGuid MarkerId = It->GetBattalionId();
-		const bool bVisible = Snapshot.bDetailsAuthorized && Snapshot.Battalions.ContainsByPredicate(
+        const bool bVisible = (Snapshot.bDetailsAuthorized || bSingleRoundMode) && Snapshot.Battalions.ContainsByPredicate(
 			[MarkerId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == MarkerId; });
 		It->SetSelectable(bVisible);
 	}
@@ -2569,12 +2569,11 @@ bool AFieldGameMode::IsBattalionVisibleToObserver(const FGuid& BattalionId) cons
     {
         return false;
     }
-    if (bSingleRoundMode && !bM2FullMapDebugEnabled)
+    if (bSingleRoundMode)
     {
-        return Snapshot.bDetailsAuthorized && !Snapshot.Battalions.IsEmpty() &&
-            Snapshot.Battalions[0].Id == BattalionId;
+        return true;
     }
-    return Snapshot.bDetailsAuthorized || bM2FullMapDebugEnabled;
+    return bSingleRoundMode || Snapshot.bDetailsAuthorized || bM2FullMapDebugEnabled;
 }
 
 void AFieldGameMode::SetM2PresentationEnabled(const bool bEnabled)

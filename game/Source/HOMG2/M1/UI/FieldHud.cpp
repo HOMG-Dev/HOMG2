@@ -299,7 +299,7 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 				}))
 		]
 	];
-	if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled())) ||
+	if ((!Snapshot.bDetailsAuthorized && !(GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode()))) ||
         Snapshot.Battalions.IsEmpty())
 	{
 		List->AddSlot().AutoHeight()[Text(LOCTEXT("NoVisibleBattalions", "No visible battalions"), 11, Muted)];
@@ -467,7 +467,7 @@ FText ConditionLabel(const EFieldUnitCondition Condition)
 TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
 	UFieldMatchSession* Session, const FOnClicked& UpgradeHandler, const AFieldGameMode* GameMode)
 {
-	if (!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled()))
+	if (!Snapshot.bDetailsAuthorized && !(GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode())))
 	{
 		return Surface(Text(LOCTEXT("DetailsRevoked", "Unit details unavailable"), 14, Muted, true), Panel, FMargin(12));
 	}
@@ -838,11 +838,6 @@ void AFieldHud::DrawHUD()
         DrawText(ReasonLine, FLinearColor(0.92f, 0.93f, 0.95f, 1.f), 32.f, 65.f, nullptr, 1.0f);
     }
     const AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
-    if (GameMode && GameMode->IsM2FullMapDebugEnabled())
-    {
-        DrawText(TEXT("FULL MAP DEBUG - UNFILTERED"), FLinearColor(1.f, 0.12f, 0.08f, 1.f),
-            FMath::Max(24.f, Canvas->ClipX - 420.f), 24.f, nullptr, 1.15f);
-    }
 	const TArray<FFieldIntelSnapshot>& Markers = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
@@ -884,7 +879,7 @@ void AFieldHud::DrawHUD()
 			DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
 		}
 	}
-	if (Snapshot.bDetailsAuthorized || (GameMode && GameMode->IsM2FullMapDebugEnabled()))
+	if (Snapshot.bDetailsAuthorized || (GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode())))
 	{
 		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
 		{
@@ -943,7 +938,8 @@ void AFieldHud::DrawHUD()
 		}
 	for (const FFieldBattalionOrderSnapshot& Committed : Snapshot.CommittedBattalionOrders)
 	{
-		if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Committed.BattalionId))) continue;
+		if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode())) ||
+			(GameMode && !GameMode->IsBattalionVisibleToObserver(Committed.BattalionId))) continue;
             FVector2D SavedScreen;
 		if (!Controller->ProjectWorldLocationToScreen(Committed.TargetLocation, SavedScreen))
 		{
@@ -961,7 +957,8 @@ void AFieldHud::DrawHUD()
 	}
 		for (const FFieldBattalionOrderSnapshot& Draft : Snapshot.DraftBattalionOrders)
 		{
-			if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Draft.BattalionId))) continue;
+			if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode())) ||
+				(GameMode && !GameMode->IsBattalionVisibleToObserver(Draft.BattalionId))) continue;
             FVector2D DraftScreen;
 			if (!Controller->ProjectWorldLocationToScreen(Draft.TargetLocation, DraftScreen))
 			{
@@ -981,7 +978,7 @@ void AFieldHud::DrawHUD()
 	}
 	for (const FFieldSkillPreview& Preview : Snapshot.SkillPreviews)
 	{
-		if (Preview.bRemoved || !Snapshot.bDetailsAuthorized) continue;
+		if (Preview.bRemoved || (!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode()))) continue;
 		FVector2D Screen;
 		if (Controller->ProjectWorldLocationToScreen(Preview.Location, Screen))
 		{

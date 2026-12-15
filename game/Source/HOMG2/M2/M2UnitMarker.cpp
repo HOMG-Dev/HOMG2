@@ -345,6 +345,10 @@ void AM2UnitMarker::SetPresentationEnabled(const bool bEnabled)
 
 void AM2UnitMarker::SetObserverAuthorizedVisible(const bool bVisible)
 {
+    if (bObserverAuthorizedVisible == bVisible)
+    {
+        return;
+    }
     bObserverAuthorizedVisible = bVisible;
     if (Model.IsValid())
     {
