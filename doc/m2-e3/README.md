@@ -1,6 +1,6 @@
 # Win64 单回合观战验收
 
-2026-12-16，UE 5.8.4 Development，基于 PR #116 当前工作树重建。归档包位于本地 F 盘 `m2-nav-f-drive/Artifacts/HOMG2-Win64-Dev-SharedIntel-SingleResponder/Windows/HOMG2.exe`；打包目录不提交 Git。当前代码在营内共享实时敌情，由协调器优先给不同可见威胁各分配一名射手；射手仍须有自己的清晰枪线，其他队员根据共享敌位找掩体和射击位置。
+2026-12-16，UE 5.8.4 Development，代码基线 `bafaf50`（PR #116）。归档包位于本地 F 盘 `m2-nav-f-drive/Artifacts/HOMG2-Win64-Dev-SharedIntel-SingleResponder/Windows/HOMG2.exe`；打包目录不提交 Git。当前代码在营内共享实时敌情，由协调器优先给不同可见威胁各分配一名射手；射手仍须有自己的清晰枪线，其他队员根据共享敌位找掩体和射击位置。
 
 ## 独立观战清单
 
