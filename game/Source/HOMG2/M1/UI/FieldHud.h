@@ -4,6 +4,7 @@
 #include "FieldHud.generated.h"
 
 class SWidget;
+class STextBlock;
 class UGameViewportClient;
 class ULocalPlayer;
 class UFieldMatchSession;
@@ -26,6 +27,7 @@ protected:
 
 private:
 	void HandleMatchChanged();
+	void HandleClockChanged();
 	void HandleBattalionSelectionChanged(FGuid BattalionId);
 	void RemoveLayout();
 	FReply HandleReadyClicked();
@@ -39,10 +41,12 @@ private:
 	FReply HandleBattalionUpgradeClicked();
 
 	TSharedPtr<SWidget> Layout;
+	TSharedPtr<STextBlock> ClockText;
 	TWeakObjectPtr<UGameViewportClient> ViewportClient;
 	TWeakObjectPtr<ULocalPlayer> LocalPlayer;
 	TWeakObjectPtr<AFieldPlayerController> FieldController;
 	TWeakObjectPtr<UFieldMatchSession> MatchSession;
 	FDelegateHandle MatchChangedHandle;
+	FDelegateHandle ClockChangedHandle;
 	FDelegateHandle BattalionSelectionChangedHandle;
 };

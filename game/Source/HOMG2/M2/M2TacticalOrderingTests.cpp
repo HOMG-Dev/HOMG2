@@ -307,6 +307,37 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
     TestEqual(TEXT("One-step firing peek returns behind the same cover"),
         Second->Action, EM2LocalCandidateKind::SeekCover);
     TestEqual(TEXT("Return uses the leased cover"), Second->CoverId, CoverId);
+
+    // A transiently different approach point for the same cover must not reverse the
+    // route mid-step, and a one-step visibility/candidate gap must retain the commitment.
+    Observations.Reset();
+    FM2LocalUnitObservation Retargeted = MakeContactObservation(Sample.Location);
+    for (FM2LocalCandidate& Candidate : Retargeted.Candidates)
+    {
+        if (Candidate.Kind == EM2LocalCandidateKind::SeekCover)
+        {
+            Candidate.Location = FVector(800.f, 0.f, 60.f);
+        }
+    }
+    Observations.Add(MemberId, Retargeted);
+    Utility->UpdateDecisions(3, 0xD3000303u, Samples, Observations);
+    const FM2TacticalActionDecision* Third = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Committed cover decision survives retargeting"), Third)) return false;
+    TestEqual(TEXT("Transient approach change keeps the committed cover action"),
+        Third->Action, EM2LocalCandidateKind::SeekCover);
+    TestTrue(TEXT("Transient approach change keeps the original committed goal"),
+        FVector::DistSquared2D(Third->GoalLocation, FVector(0.f, 0.f, 60.f)) < FMath::Square(1.f));
+
+    FM2LocalUnitObservation BriefGap = MakeOrderingObservation(Sample);
+    BriefGap.ObserverLocation = Sample.Location;
+    Observations.Reset();
+    Observations.Add(MemberId, BriefGap);
+    Utility->UpdateDecisions(4, 0xD3000304u, Samples, Observations);
+    const FM2TacticalActionDecision* Fourth = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Committed cover survives a brief candidate gap"), Fourth)) return false;
+    TestEqual(TEXT("Brief candidate gap does not switch a moving unit to Hold"),
+        Fourth->Action, EM2LocalCandidateKind::SeekCover);
+    TestEqual(TEXT("Brief candidate gap retains the committed cover id"), Fourth->CoverId, CoverId);
     return true;
 }
 

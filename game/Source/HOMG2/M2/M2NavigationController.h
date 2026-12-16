@@ -78,6 +78,10 @@ struct FM2NavigationParticipantState
     uint32 PathFingerprint = 0;
     int32 LastPlannedStep = INDEX_NONE;
     int32 NoProgressSteps = 0;
+    FVector LastMoveDirection = FVector::ZeroVector;
+    int32 LastMoveStep = INDEX_NONE;
+    int32 ReverseStartStep = INDEX_NONE;
+    int32 ReverseLastStep = INDEX_NONE;
     int32 BlockedSteps = 0;
     int32 ReplanCount = 0;
     float BestDistanceToWaypoint = 0.f;

@@ -13,6 +13,10 @@ constexpr float MovementEvidenceThreshold = 1.f;
 bool UM2TeamCoordinationSubsystem::Configure(const FM2TeamCoordinationConfiguration& InConfiguration)
 {
     if (!FMath::IsFinite(InConfiguration.SupportRadius) || InConfiguration.SupportRadius <= 0.f ||
+        !FMath::IsFinite(InConfiguration.UncoveredThreatSelfDefenseRange) ||
+        InConfiguration.UncoveredThreatSelfDefenseRange <= 0.f ||
+        !FMath::IsFinite(InConfiguration.UncoveredMoverSelfDefenseRange) ||
+        InConfiguration.UncoveredMoverSelfDefenseRange <= 0.f ||
         InConfiguration.MinimumRoleSteps <= 0 || InConfiguration.MaximumRoleSteps < InConfiguration.MinimumRoleSteps ||
         InConfiguration.CoverLeaseSteps <= 0 || InConfiguration.EventRingCapacity <= 0 ||
         !FMath::IsFinite(InConfiguration.RoleScoreWeight) || InConfiguration.RoleScoreWeight < 0.f ||
@@ -33,6 +37,10 @@ bool UM2TeamCoordinationSubsystem::IsConfigured() const
 {
     return bConfigured &&
         FMath::IsFinite(Configuration.SupportRadius) && Configuration.SupportRadius > 0.f &&
+        FMath::IsFinite(Configuration.UncoveredThreatSelfDefenseRange) &&
+        Configuration.UncoveredThreatSelfDefenseRange > 0.f &&
+        FMath::IsFinite(Configuration.UncoveredMoverSelfDefenseRange) &&
+        Configuration.UncoveredMoverSelfDefenseRange > 0.f &&
         Configuration.MinimumRoleSteps > 0 &&
         Configuration.MaximumRoleSteps >= Configuration.MinimumRoleSteps &&
         Configuration.CoverLeaseSteps > 0 &&
@@ -140,7 +148,12 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     {
         if (Pair.Value == EM2CoordinationRole::FireSupport)
         {
-            FireEligibility.Add(Pair.Key, true);
+            const auto* Decision = Tactical ? Tactical->GetDecision(Pair.Key) : nullptr;
+            const auto* Observation = Observations.Find(Pair.Key);
+            const bool bMovingToCover = Decision && Decision->bValid && Observation &&
+                Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid() &&
+                FVector::DistSquared2D(Observation->ObserverLocation, Decision->GoalLocation) > FMath::Square(100.f);
+            FireEligibility.Add(Pair.Key, !bMovingToCover);
         }
         if (Pair.Value != EM2CoordinationRole::None)
         {
@@ -151,7 +164,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     // This makes its round actual cover for the mover instead of unrelated fire.
     for (const TPair<FGuid, EM2CoordinationRole>& RolePair : Roles)
     {
-        if (RolePair.Value != EM2CoordinationRole::FireSupport)
+        if (RolePair.Value != EM2CoordinationRole::FireSupport || !FireEligibility.FindRef(RolePair.Key))
         {
             continue;
         }
@@ -184,6 +197,96 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
             }
             PreferredFireTargets.Add(SupportId, MoverThreat.MemberId);
             break;
+        }
+    }
+
+    // The mover normally stays off the firing schedule while its partner covers it.
+    // If the mover sees a threat that the assigned supporter cannot engage, allow
+    // the mover to defend itself instead of silently ignoring an uncovered flank.
+    for (const TPair<FGuid, EM2CoordinationRole>& RolePair : Roles)
+    {
+        if (RolePair.Value != EM2CoordinationRole::Mover)
+        {
+            continue;
+        }
+
+        const FGuid MoverId = RolePair.Key;
+        const FGuid SupportId = Partners.FindRef(MoverId);
+        const FM2LocalUnitObservation* MoverObservation = Observations.Find(MoverId);
+        const FM2LocalUnitObservation* SupportObservation = Observations.Find(SupportId);
+        const FUnitSimulationSnapshot* MoverSample = Samples.FindByPredicate(
+            [&MoverId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == MoverId; });
+        const FUnitSimulationSnapshot* SupportSample = Samples.FindByPredicate(
+            [&SupportId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == SupportId; });
+        if (!SupportId.IsValid() || !MoverObservation || !SupportObservation || !MoverSample || !SupportSample ||
+            !FMath::IsFinite(MoverSample->Equipment.Range) || MoverSample->Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+
+        for (const FM2LocalObservedMember& Threat : MoverObservation->VisibleEnemies)
+        {
+            const float SelfDefenseRange = FMath::Min(MoverSample->Equipment.Range,
+                Configuration.UncoveredMoverSelfDefenseRange);
+            if (!Threat.MemberId.IsValid() || Threat.Distance > SelfDefenseRange)
+            {
+                continue;
+            }
+
+            const FVector ExpectedForward =
+                (MoverObservation->ExpectedThreatLocation - MoverSample->Location).GetSafeNormal2D();
+            const FVector ThreatDirection = (Threat.Location - MoverSample->Location).GetSafeNormal2D();
+            if (!MoverObservation->bHasExpectedThreatDirection || ExpectedForward.IsNearlyZero() ||
+                FVector::DotProduct(ExpectedForward, ThreatDirection) >= 0.f)
+            {
+                // Extended-range self-defense is reserved for a threat behind the
+                // member's current attack direction. Frontal engagements stay on
+                // their established support schedule.
+                continue;
+            }
+
+            const FM2LocalObservedMember* SupportThreat = SupportObservation->VisibleEnemies.FindByPredicate(
+                [&Threat](const FM2LocalObservedMember& Candidate)
+                {
+                    return Candidate.MemberId == Threat.MemberId;
+                });
+            if (SupportThreat && SupportThreat->Distance <= SupportSample->Equipment.Range)
+            {
+                continue;
+            }
+
+            FireEligibility.Add(MoverId, true);
+            PreferredFireTargets.Add(MoverId, Threat.MemberId);
+            break;
+        }
+    }
+
+    // A member outside every local support pair still needs close-range self-defense;
+    // this narrower exception preserves the established C3 fire schedule.
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        if (!Sample.MemberId.IsValid() || Sample.CurrentHealth <= 0.f ||
+            Roles.Contains(Sample.MemberId) || !FMath::IsFinite(Sample.Equipment.Range) ||
+            Sample.Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+
+        const FM2LocalUnitObservation* Observation = Observations.Find(Sample.MemberId);
+        if (!Observation)
+        {
+            continue;
+        }
+        const float SelfDefenseRange = FMath::Min(Sample.Equipment.Range,
+            Configuration.UncoveredThreatSelfDefenseRange);
+        for (const FM2LocalObservedMember& Threat : Observation->VisibleEnemies)
+        {
+            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange)
+            {
+                FireEligibility.Add(Sample.MemberId, true);
+                PreferredFireTargets.Add(Sample.MemberId, Threat.MemberId);
+                break;
+            }
         }
     }
 

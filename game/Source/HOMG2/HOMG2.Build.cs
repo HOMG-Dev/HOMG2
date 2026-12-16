@@ -25,9 +25,7 @@ public class HOMG2 : ModuleRules
 			"UMG",
 			"Slate"
 		});
-		PrivateDependencyModuleNames.Add("SlateCore");
-
-		PrivateDependencyModuleNames.Add("SlateCore");
+		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore", "MovieSceneCapture", "ImageWriteQueue", "RHI", "RenderCore" });
 
 		if (Target.bBuildEditor)
 		{

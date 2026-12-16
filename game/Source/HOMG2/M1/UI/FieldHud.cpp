@@ -24,7 +24,7 @@
 
 namespace
 {
-const FLinearColor Panel(0.019f, 0.031f, 0.046f, 0.97f);
+const FLinearColor Panel(0.019f, 0.031f, 0.046f, 1.0f);
 const FLinearColor Row(0.038f, 0.058f, 0.077f);
 const FLinearColor Selection(0.046f, 0.118f, 0.120f);
 const FLinearColor Ink(0.91f, 0.95f, 0.98f);
@@ -66,6 +66,13 @@ TSharedRef<SWidget> Stat(const FText& Label, const FText& Value, const FLinearCo
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[Text(Label, 10, Muted, true)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)[Text(Value, 15, Color, true)];
+}
+
+TSharedRef<SWidget> StatWidget(const FText& Label, const TSharedRef<STextBlock>& Value)
+{
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[Text(Label, 10, Muted, true)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)[Value];
 }
 
 FText RoundWinnerLabel(const EFieldRoundWinner Winner)
@@ -173,8 +180,15 @@ FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire
 	}
 }
 
-TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot)
+TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot, TSharedPtr<STextBlock>* OutClockText)
 {
+	const FText ClockValue = FText::FromString(FString::Printf(TEXT("%02d:%02d"),
+		Snapshot.SecondsRemaining / 60, Snapshot.SecondsRemaining % 60));
+	TSharedRef<STextBlock> ClockValueText = Text(ClockValue, 15, Ink, true);
+	if (OutClockText)
+	{
+		*OutClockText = ClockValueText;
+	}
 	return Surface(SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 		[Text(LOCTEXT("Sector", "Training grounds"), 20, Ink, true)]
@@ -183,7 +197,7 @@ TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot)
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 26, 0)
 		[Stat(LOCTEXT("Phase", "PHASE"), PhaseLabel(Snapshot.Phase), Accent)]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 26, 0)
-		[Stat(LOCTEXT("Time", "TIME LEFT"), FText::FromString(FString::Printf(TEXT("%02d:%02d"), Snapshot.SecondsRemaining / 60, Snapshot.SecondsRemaining % 60)))]
+		[StatWidget(LOCTEXT("Time", "TIME LEFT"), ClockValueText)]
 		+ SHorizontalBox::Slot().AutoWidth()
 		[Stat(LOCTEXT("Gold", "GOLD"), FText::AsNumber(Snapshot.Gold))], Panel, FMargin(16, 10));
 }
@@ -696,7 +710,8 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 	const FOnClicked& RefreshShopHandler,
 	const FOnClicked& UpgradeHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
-	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
+	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler,
+	TSharedPtr<STextBlock>* OutClockText)
 {
     const AFieldGameMode* GameMode = Controller && Controller->GetWorld()
         ? Controller->GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
@@ -704,7 +719,7 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 		+ SOverlay::Slot().Padding(12)
 		[
 			SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot().AutoHeight()[StatusBar(Snapshot)]
+			+ SVerticalBox::Slot().AutoHeight()[StatusBar(Snapshot, OutClockText)]
 			+ SVerticalBox::Slot().FillHeight(1).Padding(0, 8)
 			[
 				SNew(SHorizontalBox).Visibility(EVisibility::SelfHitTestInvisible)
@@ -763,6 +778,7 @@ void AFieldHud::BeginPlay()
 			if (MatchSession.IsValid())
 			{
 				MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
+				ClockChangedHandle = MatchSession->OnClockChanged().AddUObject(this, &ThisClass::HandleClockChanged);
 			}
 		}
 
@@ -775,7 +791,7 @@ void AFieldHud::BeginPlay()
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiTankMineClicked),
-			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked));
+			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked), &ClockText);
 		Viewport->AddViewportWidgetForPlayer(Player, Layout.ToSharedRef(), 0);
 	}
 }
@@ -785,6 +801,7 @@ void AFieldHud::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (MatchSession.IsValid())
 	{
 		MatchSession->OnChanged().Remove(MatchChangedHandle);
+		MatchSession->OnClockChanged().Remove(ClockChangedHandle);
 	}
 	if (FieldController.IsValid())
 	{
@@ -869,14 +886,17 @@ void AFieldHud::DrawHUD()
 			}
 		}
 	}
-	for (const FFieldIntelSnapshot& Marker : Markers)
+	if (!GameMode || !GameMode->IsSingleRoundMode())
 	{
-		FVector2D Screen;
-		if (Controller->ProjectWorldLocationToScreen(Marker.Location, Screen))
+		for (const FFieldIntelSnapshot& Marker : Markers)
 		{
-            const FLinearColor ContactColor = Marker.bLastKnown
-                ? FLinearColor(0.55f, 0.62f, 0.68f, 0.75f) : MarkerColor;
-			DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
+			FVector2D Screen;
+			if (Controller->ProjectWorldLocationToScreen(Marker.Location, Screen))
+			{
+				const FLinearColor ContactColor = Marker.bLastKnown
+					? FLinearColor(0.55f, 0.62f, 0.68f, 0.75f) : MarkerColor;
+				DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
+			}
 		}
 	}
 	if (Snapshot.bDetailsAuthorized || (GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode())))
@@ -1022,9 +1042,20 @@ void AFieldHud::HandleMatchChanged()
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiTankMineClicked),
-			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked));
+			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked), &ClockText);
 		ViewportClient->AddViewportWidgetForPlayer(LocalPlayer.Get(), Layout.ToSharedRef(), 0);
 	}
+}
+
+void AFieldHud::HandleClockChanged()
+{
+	if (!ClockText.IsValid() || !MatchSession.IsValid())
+	{
+		return;
+	}
+	const int32 SecondsRemaining = MatchSession->GetSnapshot().SecondsRemaining;
+	ClockText->SetText(FText::FromString(FString::Printf(TEXT("%02d:%02d"),
+		SecondsRemaining / 60, SecondsRemaining % 60)));
 }
 
 void AFieldHud::HandleBattalionSelectionChanged(const FGuid BattalionId)
@@ -1103,6 +1134,7 @@ void AFieldHud::RemoveLayout()
 		ViewportClient->RemoveViewportWidgetForPlayer(LocalPlayer.Get(), Layout.ToSharedRef());
 	}
 	Layout.Reset();
+	ClockText.Reset();
 }
 
 #undef LOCTEXT_NAMESPACE

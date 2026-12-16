@@ -639,6 +639,43 @@ public:
                     !Contact.Location.Equals(FVector(900.f, 450.f, 30.f), 0.1f));
             }
 
+            Test.TestTrue(TEXT("Move relay source to a clear firing lane"),
+                UnitModel->SetUnitLocation(ObserverId, FVector(-2200.f, -1800.f, 100.f)));
+            Test.TestTrue(TEXT("Place relay recipient behind the blocker"),
+                UnitModel->SetUnitLocation(AllyId, FVector(-2500.f, -1200.f, 100.f)));
+            RelayBlocker = SpawnPerceptionBlocker(World, FVector(-1850.f, -1200.f, 200.f),
+                FVector(0.35f, 3.f, 2.5f));
+            if (!Test.TestNotNull(TEXT("Spawn contact relay occlusion blocker"), RelayBlocker))
+            {
+                return true;
+            }
+            SceneService->RefreshScene();
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            const FM2LocalUnitObservation* RelayRecipient = Perception->GetObservation(AllyId);
+            Test.TestTrue(TEXT("Contact reporter retains its own direct sighting"),
+                Observer && HasVisibleEnemy(*Observer, ThreatId));
+            Test.TestFalse(TEXT("Relay recipient does not gain line of sight through the blocker"),
+                RelayRecipient && HasVisibleEnemy(*RelayRecipient, ThreatId));
+            const FM2LocalEnemyObservation* SharedContact = RelayRecipient
+                ? RelayRecipient->EnemyObservations.FindByPredicate([this](const FM2LocalEnemyObservation& Enemy)
+                    { return Enemy.Member.MemberId == ThreatId && Enemy.bSharedByAlly; }) : nullptr;
+            Test.TestTrue(TEXT("Nearby ally receives a last-seen callout, not a live contact"),
+                SharedContact && !SharedContact->bVisible &&
+                SharedContact->Reason.Contains(TEXT("ally-last-seen-callout")) &&
+                SharedContact->Member.Location.Equals(FVector(-1200.f, -1200.f, 100.f), 1.f));
+            const FM2LocalCandidate* RelayCover = RelayRecipient
+                ? FindLocalCandidate(*RelayRecipient, EM2LocalCandidateKind::SeekCover) : nullptr;
+            Test.TestTrue(TEXT("Last-seen callout lets the ally investigate covered terrain"),
+                RelayCover && RelayCover->bFeasible &&
+                RelayCover->Reason.Contains(TEXT("blocks-expected-threat")));
+
+            RelayBlocker->Destroy();
+            RelayBlocker = nullptr;
+            SceneService->RefreshScene();
+            Test.TestTrue(TEXT("Restore relay fixture positions"), RestoreFixturePositions());
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+
             WireId = FGuid::NewGuid();
             WireActor = SceneService->PlaceWire(FVector(-1800.f, -1150.f, 200.f),
                 FVector(20.f, 300.f, 100.f), FRotator::ZeroRotator, WireId);
@@ -1096,6 +1133,7 @@ bool RestoreFixturePositions()
     private:
     FAutomationTestBase& Test;
     AM2SceneCover* CoverC = nullptr;
+    AM2SceneBlocker* RelayBlocker = nullptr;
     AM2SceneWire* WireActor = nullptr;
     FGuid BlockerId;
     FString BlockerActorName;

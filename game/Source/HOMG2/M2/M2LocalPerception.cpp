@@ -95,13 +95,15 @@ TStatId UM2LocalPerceptionSubsystem::GetStatId() const
 }
 
 bool UM2LocalPerceptionSubsystem::Configure(AM2SceneService* InSceneService, const float InObservationRadius,
-    const float InMaxCoverSearchDistance, const float InAdvanceDistance, const float InDisengageDistance)
+    const float InMaxCoverSearchDistance, const float InAdvanceDistance, const float InDisengageDistance,
+    const float InContactRelayRadius)
 {
     SceneService = InSceneService;
     ObservationRadius = InObservationRadius;
     MaxCoverSearchDistance = InMaxCoverSearchDistance;
     AdvanceDistance = InAdvanceDistance;
     DisengageDistance = InDisengageDistance;
+    ContactRelayRadius = InContactRelayRadius;
     return IsConfigured();
 
 }
@@ -122,6 +124,7 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
     if (StepIndex == 0)
     {
         LastKnownContactsByObserver.Reset();
+        LastKnownAllyContactsByObserver.Reset();
     }
 
     const float RadiusSquared = FMath::Square(ObservationRadius);
@@ -194,6 +197,7 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
                     Enemy.Member = Observed;
                     Enemy.Member.Location = LastKnown->Location;
                     Enemy.Member.Distance = FVector::Dist2D(Observer.Location, LastKnown->Location);
+                    Enemy.LastSeenStep = LastKnown->LastSeenStep;
                     Enemy.Reason = TEXT("los-query-failed:using-last-known-contact");
                     Observation.EnemyObservations.Add(MoveTemp(Enemy));
                 }
@@ -207,6 +211,8 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
                 FLastKnownEnemyContact& LastKnown = LastKnownContacts.FindOrAdd(Candidate.MemberId);
                 LastKnown.Location = Candidate.Location;
                 LastKnown.LastSeenStep = StepIndex;
+                LastKnown.ReporterId = Observer.MemberId;
+                Enemy.LastSeenStep = StepIndex;
                 Enemy.Reason = TEXT("visible-clear-line-of-sight");
                 Observation.VisibleEnemies.Add(Observed);
             }
@@ -221,6 +227,7 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
                 Enemy.Member = Observed;
                 Enemy.Member.Location = LastKnown->Location;
                 Enemy.Member.Distance = FVector::Dist2D(Observer.Location, LastKnown->Location);
+                Enemy.LastSeenStep = LastKnown->LastSeenStep;
                 Enemy.BlockingSceneId = LineOfSight.BlockingSceneId;
                 Enemy.BlockingActorName = LineOfSight.BlockingActorName;
                 Enemy.Reason = LineOfSight.BlockingSceneId.IsValid()
@@ -260,7 +267,6 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
             return Left.MemberId < Right.MemberId;
         });
 
-        BuildCandidates(Observation, Samples);
         Observation.CoverageDiagnostic = FString::Printf(
             TEXT("scene=1 enemies=%d visible=%d allies=%d candidates=%d covers=%d"),
             Observation.EnemyObservations.Num(), Observation.VisibleEnemies.Num(), Observation.Allies.Num(),
@@ -288,6 +294,112 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
 
         Observations.Add(Observer.MemberId, MoveTemp(Observation));
     }
+
+    // Relay only a teammate's last-seen position to nearby allies. The recipient
+    // learns a stale contact, never the enemy's authoritative current location,
+    // and still needs to regain its own line of sight before it can fire.
+    const float RelayRadiusSquared = FMath::Square(ContactRelayRadius);
+    for (const TPair<FGuid, FM2LocalUnitObservation>& SourcePair : Observations)
+    {
+        const FM2LocalUnitObservation& Source = SourcePair.Value;
+        for (const FM2LocalObservedMember& Ally : Source.Allies)
+        {
+            if (Ally.BattalionId != Source.BattalionId ||
+                FVector::DistSquared2D(Source.ObserverLocation, Ally.Location) > RelayRadiusSquared)
+            {
+                continue;
+            }
+            FM2LocalUnitObservation* Recipient = Observations.Find(Ally.MemberId);
+            if (!Recipient || Recipient->Team != Source.Team)
+            {
+                continue;
+            }
+
+            TMap<FGuid, FLastKnownEnemyContact>& RecipientContacts =
+                LastKnownAllyContactsByObserver.FindOrAdd(Ally.MemberId);
+            for (const FM2LocalObservedMember& VisibleEnemy : Source.VisibleEnemies)
+            {
+                if (Recipient->VisibleEnemies.ContainsByPredicate(
+                    [&VisibleEnemy](const FM2LocalObservedMember& Existing)
+                    {
+                        return Existing.MemberId == VisibleEnemy.MemberId;
+                    }))
+                {
+                    RecipientContacts.Remove(VisibleEnemy.MemberId);
+                    continue;
+                }
+                FLastKnownEnemyContact& Callout = RecipientContacts.FindOrAdd(VisibleEnemy.MemberId);
+                Callout.Location = VisibleEnemy.Location;
+                Callout.LastSeenStep = StepIndex;
+                Callout.ReporterId = Source.ObserverId;
+            }
+        }
+    }
+
+    for (auto RecipientContactsIt = LastKnownAllyContactsByObserver.CreateIterator();
+        RecipientContactsIt; ++RecipientContactsIt)
+    {
+        FM2LocalUnitObservation* Recipient = Observations.Find(RecipientContactsIt.Key());
+        if (!Recipient)
+        {
+            continue;
+        }
+        for (auto ContactIt = RecipientContactsIt.Value().CreateIterator(); ContactIt; ++ContactIt)
+        {
+            if (StepIndex - ContactIt.Value().LastSeenStep > LastKnownContactMemorySteps)
+            {
+                ContactIt.RemoveCurrent();
+                continue;
+            }
+            const FGuid EnemyId = ContactIt.Key();
+            if (Recipient->VisibleEnemies.ContainsByPredicate([&EnemyId](const FM2LocalObservedMember& Enemy)
+                { return Enemy.MemberId == EnemyId; }))
+            {
+                continue;
+            }
+
+            FM2LocalEnemyObservation Callout;
+            Callout.Member.MemberId = EnemyId;
+            Callout.Member.Team = Recipient->Team == EUnitTeam::Vanguard
+                ? EUnitTeam::Opposition : EUnitTeam::Vanguard;
+            Callout.Member.Location = ContactIt.Value().Location;
+            Callout.Member.Distance = FVector::Dist2D(Recipient->ObserverLocation, Callout.Member.Location);
+            Callout.LastSeenStep = ContactIt.Value().LastSeenStep;
+            Callout.bSharedByAlly = true;
+            Callout.Reason = FString::Printf(TEXT("ally-last-seen-callout:%s age=%d"),
+                *ContactIt.Value().ReporterId.ToString(EGuidFormats::Short),
+                StepIndex - ContactIt.Value().LastSeenStep);
+            FM2LocalEnemyObservation* ExistingCallout = Recipient->EnemyObservations.FindByPredicate(
+                [&EnemyId](const FM2LocalEnemyObservation& Existing)
+                { return Existing.Member.MemberId == EnemyId; });
+            if (ExistingCallout)
+            {
+                if (!ExistingCallout->bVisible && ExistingCallout->LastSeenStep <= Callout.LastSeenStep)
+                {
+                    *ExistingCallout = MoveTemp(Callout);
+                }
+            }
+            else
+            {
+                Recipient->EnemyObservations.Add(MoveTemp(Callout));
+            }
+            Recipient->bHasLocalOccludedThreat = true;
+        }
+    }
+
+    for (TPair<FGuid, FM2LocalUnitObservation>& Pair : Observations)
+    {
+        Pair.Value.EnemyObservations.Sort([](const FM2LocalEnemyObservation& Left,
+            const FM2LocalEnemyObservation& Right)
+        {
+            if (!FMath::IsNearlyEqual(Left.Member.Distance, Right.Member.Distance, 0.01f))
+            {
+                return Left.Member.Distance < Right.Member.Distance;
+            }
+            return Left.Member.MemberId < Right.Member.MemberId;
+        });
+        BuildCandidates(Pair.Value, Samples);
+    }
 }
 
 void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Observation,
@@ -300,7 +412,10 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
     if (Observation.VisibleEnemies.IsEmpty())
     {
         const FM2LocalEnemyObservation* LastKnownOccludedThreat = Observation.EnemyObservations.FindByPredicate(
-            [](const FM2LocalEnemyObservation& Enemy) { return !Enemy.bVisible; });
+            [](const FM2LocalEnemyObservation& Enemy)
+            {
+                return !Enemy.bVisible && (Enemy.bSharedByAlly || Enemy.LastSeenStep != INDEX_NONE);
+            });
         if (LastKnownOccludedThreat)
         {
             const FVector ThreatLocation = LastKnownOccludedThreat->Member.Location;

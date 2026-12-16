@@ -267,7 +267,7 @@ private:
         CombatConfiguration.DamageRingCapacity = 256;
         CombatConfiguration.DiagnosticRingCapacity = 2048;
         if (!Simulation->Configure(FixedConfiguration) ||
-            !Perception->Configure(SceneService, 3500.f, 3000.f, 500.f, 600.f) ||
+            !Perception->Configure(SceneService, 3500.f, 3000.f, 500.f, 600.f, 1.f) ||
             !Tactical->Configure(TacticalConfiguration) ||
             !Coordination->Configure(CoordinationConfiguration) ||
             !Combat->Configure(SceneService, CombatConfiguration))

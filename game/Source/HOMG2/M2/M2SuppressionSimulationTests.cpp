@@ -166,6 +166,7 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     const FGuid MemberA = SuppressionGuid(1);
     const FGuid MemberB = SuppressionGuid(2);
     const FGuid MemberC = SuppressionGuid(3);
+    const FGuid MemberD = SuppressionGuid(4);
     const FGuid Enemy = SuppressionGuid(8);
     const FGuid CoverA = SuppressionGuid(21);
     const FGuid CoverB = SuppressionGuid(22);
@@ -182,6 +183,8 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     Samples.Add(MakeSuppressionSample(MemberA, EUnitTeam::Vanguard, BaseA, 70.f, 20.f));
     Samples.Add(MakeSuppressionSample(MemberB, EUnitTeam::Vanguard, BaseB, 100.f, 50.f));
     Samples.Add(MakeSuppressionSample(MemberC, EUnitTeam::Vanguard, BaseC, 100.f, 100.f));
+    Samples.Add(MakeSuppressionSample(MemberD, EUnitTeam::Vanguard,
+        FVector(900.f, 500.f, 60.f), 100.f, 20.f));
 
     TMap<FGuid, FM2LocalUnitObservation> Observations;
     TArray<FM2LocalCandidate> InitialCovers;
@@ -189,6 +192,20 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     InitialCovers.Add(MakeSuppressionCover(CoverBLocation, CoverB, Enemy, 700.f));
     Observations.Add(MemberA, MakeSuppressionObservation(Samples[0], ThreatA, InitialCovers));
     Observations.Add(MemberB, MakeSuppressionObservation(Samples[1], ThreatA, {}));
+    TArray<FM2LocalCandidate> CalloutCovers;
+    CalloutCovers.Add(MakeSuppressionCover(FVector(1200.f, 300.f, 60.f), CoverC, Enemy, 400.f));
+    FM2LocalUnitObservation CalloutObservation = MakeSuppressionObservation(
+        Samples[3], FVector(1500.f, 500.f, 60.f), CalloutCovers);
+    CalloutObservation.VisibleEnemies.Reset();
+    CalloutObservation.bHasLocalOccludedThreat = true;
+    FM2LocalEnemyObservation SharedContact;
+    SharedContact.Member = MakeSuppressionObserved(
+        Enemy, EUnitTeam::Opposition, FVector(1500.f, 500.f, 60.f), Samples[3].Location);
+    SharedContact.bSharedByAlly = true;
+    SharedContact.LastSeenStep = 0;
+    SharedContact.Reason = TEXT("ally-last-seen-callout:test-reporter");
+    CalloutObservation.EnemyObservations.Add(SharedContact);
+    Observations.Add(MemberD, MoveTemp(CalloutObservation));
 
     if (!TestTrue(TEXT("Inject real D1 received-fire evidence"),
         Combat->AppendExternalDamageEvent(MakeReceivedDirectFire(MemberA, Enemy, 0))))
@@ -200,10 +217,16 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     {
         return false;
     }
+    if (!TestTrue(TEXT("Inject received fire while threat is only an ally callout"),
+        Combat->AppendExternalDamageEvent(MakeReceivedDirectFire(MemberD, Enemy, 0, 50.f, 2))))
+    {
+        return false;
+    }
 
     Suppression->UpdateState(0, 0xC4000001u, Samples, Observations, Combat, nullptr);
     const FM2SuppressionUnitState* StateA = Suppression->GetUnitState(MemberA);
     const FM2SuppressionUnitState* StateB = Suppression->GetUnitState(MemberB);
+    const FM2SuppressionUnitState* StateD = Suppression->GetUnitState(MemberD);
     const FM2PressureDirective* DirectiveA = Suppression->GetDirective(MemberA);
     const FM2PressureDirective* DirectiveB = Suppression->GetDirective(MemberB);
     if (!TestNotNull(TEXT("Member A state exists"), StateA) || !TestNotNull(TEXT("Member B state exists"), StateB) ||
@@ -215,6 +238,13 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     TestEqual(TEXT("High-pressure member disengages"), StateA->State, EM2PressureState::Disengaging);
     TestEqual(TEXT("Same volley partially leaves another member suppressed"), StateB->State,
         EM2PressureState::Suppressed);
+    TestNotNull(TEXT("Occluded-callout member state exists"), StateD);
+    if (StateD)
+    {
+        TestEqual(TEXT("Known last-seen contact and recent fire can trigger retreat without direct sight"),
+            StateD->State, EM2PressureState::Disengaging);
+        TestEqual(TEXT("Callout retreat chooses a real cover goal"), StateD->RetreatCoverId, CoverC);
+    }
     TestTrue(TEXT("Retreat selects the best real cover"), StateA->RetreatCoverId == CoverA);
     TestTrue(TEXT("Retreat directive forces navigation retreat"), DirectiveA->bForceRetreat && DirectiveA->bCanMove);
     TestFalse(TEXT("Retreating member does not fire"), DirectiveA->bCanFire);

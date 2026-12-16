@@ -455,6 +455,14 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
 {
     OutIntent.Kind = EM2DecisionKind::Hold;
     OutIntent.TargetLocation = Input.Current.Location;
+#if !UE_BUILD_SHIPPING
+    static const bool bTraceMotion = FParse::Param(FCommandLine::Get(), TEXT("M2TraceMotion"));
+    if (bTraceMotion)
+    {
+        UE_LOG(LogTemp, Display, TEXT("Motion %d %s %.2f %.2f"), Input.StepIndex,
+            *Input.Current.MemberId.ToString(EGuidFormats::Short), Input.Current.Location.X, Input.Current.Location.Y);
+    }
+#endif
     OutIntent.Reason = TEXT("m2_nav_not_configured");
     ++Summary.DecisionCount;
 
@@ -753,6 +761,27 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     }
 
     State.BlockedSteps = 0;
+    // Require a sustained turn before walking directly back over the last step.
+    const FVector MoveDirection = (BestCandidate - Current).GetSafeNormal2D();
+    if (!bPressureRetreat && TacticalDecision && State.LastMoveStep != INDEX_NONE &&
+        Input.StepIndex - State.LastMoveStep <= 10 &&
+        FVector::DotProduct(MoveDirection, State.LastMoveDirection) < -0.5)
+    {
+        if (State.ReverseLastStep != Input.StepIndex - 1)
+        {
+            State.ReverseStartStep = Input.StepIndex;
+        }
+        State.ReverseLastStep = Input.StepIndex;
+        if (Input.StepIndex - State.ReverseStartStep < 4)
+        {
+            ++Summary.WaitingDecisionCount;
+            SetReason(TEXT("m2_nav_confirm_turn"));
+            return;
+        }
+    }
+    State.ReverseLastStep = INDEX_NONE;
+    State.LastMoveStep = Input.StepIndex;
+    State.LastMoveDirection = MoveDirection;
     OutIntent.TargetLocation = BestCandidate;
     if (BestWireSpeedMultiplier < 1.f)
     {

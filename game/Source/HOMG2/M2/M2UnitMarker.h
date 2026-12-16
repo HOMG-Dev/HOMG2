@@ -49,7 +49,7 @@ protected:
 private:
     void HandleModelChanged(FGuid ChangedMemberId);
     void Refresh();
-    void RefreshPresentation(bool bIsMoving);
+    void RefreshPresentation(bool bIsMoving, const FString& BehaviorStatus);
     void RefreshStatusLabel();
     void UpdateLabelsFacingCamera();
 

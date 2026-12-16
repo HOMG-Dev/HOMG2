@@ -1,6 +1,11 @@
 #include "FieldGameMode.h"
 
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "FrameGrabber.h"
+#include "Widgets/SViewport.h"
+#include "ImageWriteQueue.h"
+#include "ImageWriteTask.h"
 #include "UnrealClient.h"
 #include "EngineUtils.h"
 #include "M1/FieldCameraPawn.h"
@@ -1505,7 +1510,14 @@ bool AFieldGameMode::InitializeM2Forces()
 bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 {
 	UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
-	if (!Simulation || !Simulation->Configure(M2FixedStepConfiguration))
+	FM2FixedStepConfiguration FixedStepConfiguration = M2FixedStepConfiguration;
+	const bool bRecordFullBattleEvidence = !UE_BUILD_SHIPPING &&
+		FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames"));
+	if (bRecordFullBattleEvidence)
+	{
+		FixedStepConfiguration.DiagnosticRingCapacity = 2048;
+	}
+	if (!Simulation || !Simulation->Configure(FixedStepConfiguration))
 	{
 		return false;
 	}
@@ -1523,13 +1535,22 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
 	TacticalConfiguration.OrderFormationSpacingUU = M2DefaultForces.MemberSpacing;
+	if (bRecordFullBattleEvidence)
+	{
+		TacticalConfiguration.DecisionRingCapacity = 24576;
+	}
 	if (!TacticalDecision || !TacticalDecision->Configure(TacticalConfiguration))
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 tactical decision subsystem failed to configure"));
 		return false;
 	}
 	UM2TeamCoordinationSubsystem* Coordination = GetM2TeamCoordinationSubsystem();
-	if (!Coordination || !Coordination->Configure(M2TeamCoordinationConfiguration))
+	FM2TeamCoordinationConfiguration CoordinationConfiguration = M2TeamCoordinationConfiguration;
+	if (bRecordFullBattleEvidence)
+	{
+		CoordinationConfiguration.EventRingCapacity = 24576;
+	}
+	if (!Coordination || !Coordination->Configure(CoordinationConfiguration))
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 team coordination subsystem failed to configure"));
 		return false;
@@ -1560,7 +1581,12 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 		}
 		UM2SuppressionSimulationSubsystem* Suppression = GetM2SuppressionSimulationSubsystem();
 		FString SuppressionDiagnostic;
-		if (!Suppression || !Suppression->Configure(M2SuppressionConfiguration, &SuppressionDiagnostic))
+		FM2SuppressionConfiguration SuppressionConfiguration = M2SuppressionConfiguration;
+		if (bRecordFullBattleEvidence)
+		{
+			SuppressionConfiguration.EventRingCapacity = 24576;
+		}
+		if (!Suppression || !Suppression->Configure(SuppressionConfiguration, &SuppressionDiagnostic))
 		{
 			UE_LOG(LogTemp, Error, TEXT("M2 suppression simulation failed to configure on a scene-backed world: %s"),
 				*SuppressionDiagnostic);
@@ -1644,6 +1670,20 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 #if !UE_BUILD_SHIPPING
 	if (FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest")) && M2SingleRoundSmokeCycle == 2)
 	{
+		// Capture the normal present. A UI screenshot forces a second Slate draw.
+		if (FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames")) && !GUsingNullRHI && GetWorld()->GetGameViewport())
+		{
+			const auto Widget = GetWorld()->GetGameViewport()->GetGameViewportWidget();
+			const auto View = Widget ? Widget->GetViewportInterface().Pin() : nullptr;
+			if (View && View.Get() == GetWorld()->GetGameViewport()->GetGameViewport())
+			{
+				BattleFrameDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("M2E0Frames"),
+					FString::Printf(TEXT("seed%d/Run_%lld"), Simulation->GetConfiguration().Seed, FDateTime::UtcNow().GetTicks()));
+				IFileManager::Get().MakeDirectory(*BattleFrameDirectory, true);
+				BattleGrabber = MakeShared<FFrameGrabber>(StaticCastSharedRef<FSceneViewport>(View.ToSharedRef()), View->GetSize());
+				BattleGrabber->StartCapturingFrames();
+			}
+		}
 		FrameIntervals.Reset();
 		LastFrameTime = FPlatformTime::Seconds();
 		FrameSampleHandle = FCoreDelegates::OnEndFrame.AddWeakLambda(this, [this]()
@@ -1651,6 +1691,10 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 			const double Now = FPlatformTime::Seconds();
 			FrameIntervals.Add((Now - LastFrameTime) * 1000.);
 			LastFrameTime = Now;
+			if (BattleGrabber)
+			{
+				DrainBattleFrames();
+			}
 		});
 	}
 #endif
@@ -2020,19 +2064,12 @@ void AFieldGameMode::HandleM2FixedStepCompleted()
             return;
         }
     }
-    if (!UE_BUILD_SHIPPING && M2SingleRoundCompletionCount > 0 &&
-        FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames")))
+    if (BattleGrabber)
     {
         if (const UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
             Simulation && Simulation->GetStepIndex() % 2 == 0)
         {
-            const int32 FrameSeed = Simulation->GetConfiguration().Seed;
-            const FString FrameDirectory = FPaths::Combine(FPaths::ProjectSavedDir(),
-                TEXT("M2E0Frames"), FString::Printf(TEXT("seed%d"), FrameSeed));
-            IFileManager::Get().MakeDirectory(*FrameDirectory, true);
-            const FString FramePath = FPaths::Combine(FrameDirectory,
-                FString::Printf(TEXT("Battle_%06d.png"), Simulation->GetStepIndex()));
-            FScreenshotRequest::RequestScreenshot(FramePath, true, false);
+            PendingBattleStep = Simulation->GetStepIndex();
         }
     }
     const UUnitModel* UnitModel = GetUnitModel();
@@ -2514,8 +2551,45 @@ void AFieldGameMode::HandleMatchChanged()
 	}
 }
 
+namespace
+{
+	struct FBattleFramePayload final : IFramePayload
+	{
+		int32 Step = 0;
+	};
+}
+
+void AFieldGameMode::DrainBattleFrames()
+{
+	for (FCapturedFrameData& Frame : BattleGrabber->GetCapturedFrames())
+	{
+		auto Task = MakeUnique<FImageWriteTask>();
+		Task->Filename = FPaths::Combine(BattleFrameDirectory,
+			FString::Printf(TEXT("Battle_%06d.png"), Frame.GetPayload<FBattleFramePayload>()->Step));
+		Task->Format = EImageFormat::PNG;
+		Task->PixelData = MakeUnique<TImagePixelData<FColor>>(Frame.BufferSize, TArray64<FColor>(MoveTemp(Frame.ColorBuffer)));
+		Task->AddPreProcessorToSetAlphaOpaque();
+		IImageWriteQueueModule& Module = FModuleManager::LoadModuleChecked<IImageWriteQueueModule>("ImageWriteQueue");
+		Module.GetWriteQueue().Enqueue(MoveTemp(Task));
+	}
+	if (PendingBattleStep != INDEX_NONE)
+	{
+		auto Payload = MakeShared<FBattleFramePayload>();
+		Payload->Step = PendingBattleStep;
+		BattleGrabber->CaptureThisFrame(Payload);
+		PendingBattleStep = INDEX_NONE;
+	}
+}
+
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (BattleGrabber)
+	{
+		PendingBattleStep = INDEX_NONE;
+		BattleGrabber->Shutdown();
+		DrainBattleFrames();
+		BattleGrabber.Reset();
+	}
 	GetWorldTimerManager().ClearTimer(FieldPublishTimer);
 	if (FrameSampleHandle.IsValid()) FCoreDelegates::OnEndFrame.Remove(FrameSampleHandle);
 	if (UUnitModel* UnitModel = GetUnitModel())

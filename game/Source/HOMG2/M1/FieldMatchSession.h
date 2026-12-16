@@ -277,6 +277,7 @@ struct FFieldMatchSnapshot
 };
 
 DECLARE_MULTICAST_DELEGATE(FFieldMatchChanged);
+DECLARE_MULTICAST_DELEGATE(FFieldMatchClockChanged);
 
 // Owned by the field GameMode; never persisted across battlefield loads.
 UCLASS()
@@ -295,6 +296,7 @@ public:
 	bool SetM2VisibleIntel(const TArray<FFieldIntelSnapshot>& InIntel);
 
 	FFieldMatchChanged& OnChanged() { return Changed; }
+	FFieldMatchClockChanged& OnClockChanged() { return ClockChanged; }
 	// Phase durations must be positive and total at most 120 seconds.
 	bool ConfigureAndStartClock(UWorld* World, float DeploymentSeconds = 45.0f,
 		float SpectatingSeconds = 45.0f, float SettlementSeconds = 5.0f, bool bSingleRound = false,
@@ -395,4 +397,5 @@ private:
 	FFieldEconomy Economy;
 	FFieldMatchSnapshot State;
 	FFieldMatchChanged Changed;
+	FFieldMatchClockChanged ClockChanged;
 };

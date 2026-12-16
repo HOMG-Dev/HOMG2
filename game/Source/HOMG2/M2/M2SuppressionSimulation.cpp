@@ -103,7 +103,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         for (const FM2CombatDamageEvent& Event : Combat->GetDamageEvents())
         {
             if (Event.StepIndex < EarliestEvidenceStep || Event.StepIndex > StepIndex ||
-                Event.WeaponKind != EUnitEquipmentKind::DirectFire || !FMath::IsFinite(Event.Damage))
+                (Event.WeaponKind != EUnitEquipmentKind::DirectFire &&
+                    Event.WeaponKind != EUnitEquipmentKind::AreaEffect) || !FMath::IsFinite(Event.Damage))
             {
                 continue;
             }
@@ -122,7 +123,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         for (const FM2CombatProjectileEvent& Projectile : Combat->GetProjectileEvents())
         {
             if (Projectile.StepIndex < EarliestEvidenceStep || Projectile.StepIndex > StepIndex ||
-                Projectile.WeaponKind != EUnitEquipmentKind::DirectFire ||
+                (Projectile.WeaponKind != EUnitEquipmentKind::DirectFire &&
+                    Projectile.WeaponKind != EUnitEquipmentKind::AreaEffect) ||
                 (Projectile.Outcome != EM2CombatOutcome::Hit && Projectile.Outcome != EM2CombatOutcome::Missed) ||
                 !IsOpposing(Projectile.ShooterTeam, Sample.Team))
             {
@@ -158,10 +160,9 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         OutEvidence.bVisibleThreat = OutEvidence.NearbyVisibleEnemies > 0;
     }
 
-    const int32 LocalForceCount = OutEvidence.NearbyVisibleEnemies + OutEvidence.NearbyAllies;
-    OutEvidence.LocalDisadvantage = LocalForceCount > 0
+    OutEvidence.LocalDisadvantage = OutEvidence.NearbyVisibleEnemies > 0
         ? FMath::Clamp(static_cast<float>(OutEvidence.NearbyVisibleEnemies - OutEvidence.NearbyAllies) /
-            static_cast<float>(LocalForceCount), 0.f, 1.f) : 0.f;
+            static_cast<float>(OutEvidence.NearbyVisibleEnemies), 0.f, 1.f) : 0.f;
     OutEvidence.bRecentFire = OutEvidence.ReceivedDirectFireHits > 0 ||
         OutEvidence.NearbyEnemyDirectFireCount > 0 || OutEvidence.SentDirectFireHits > 0;
 
@@ -236,6 +237,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
         const float DynamicPressure = FMath::Max(0.f, State.Evidence.PressureScore -
             State.Evidence.OrganizationRisk * Configuration.OrganizationPressureWeight -
             State.Evidence.HealthRisk * Configuration.HealthPressureWeight);
+        const bool bHasActionableThreatEvidence = State.Evidence.bVisibleThreat || State.Evidence.bRecentFire;
         const bool bPressureReceded = !State.Evidence.bRecentFire && !State.Evidence.bVisibleThreat &&
             State.Evidence.LocalDisadvantage <= 0.2f &&
             DynamicPressure <= Configuration.PressureRecoveryThreshold;
@@ -271,7 +273,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
                 }
             }
             else if (State.Evidence.PressureScore >= State.RetreatThreshold &&
-                State.Evidence.bVisibleThreat)
+                bHasActionableThreatEvidence)
             {
                 State.Reason = TEXT("continue-retreat-under-pressure");
             }
@@ -283,7 +285,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
             break;
 
         case EM2PressureState::Reorganizing:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("reengage-pressure-returned-retreat"));
@@ -302,7 +304,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
             break;
 
         case EM2PressureState::ConservativeHold:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("conservative-hold-pressure-returned-retreat"));
@@ -329,7 +331,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
         case EM2PressureState::Steady:
         case EM2PressureState::Incapacitated:
         default:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("pressure-threshold-retreat"));

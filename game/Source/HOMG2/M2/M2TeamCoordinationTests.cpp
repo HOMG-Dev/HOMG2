@@ -115,10 +115,15 @@ FM2BattalionOrder MakeCoordinationOrder(const FGuid& BattalionId, const FVector&
 const FM2TacticalActionEvaluation* FindCoordinationEvaluation(const FM2TacticalActionDecision& Decision,
     EM2LocalCandidateKind Action, const FGuid& CoverId = FGuid())
 {
-    return Decision.Evaluations.FindByPredicate([Action, &CoverId](const FM2TacticalActionEvaluation& Evaluation)
+    const auto Matches = [Action, &CoverId](const FM2TacticalActionEvaluation& Evaluation)
     {
         return Evaluation.Action == Action && (!CoverId.IsValid() || Evaluation.CoverId == CoverId);
-    });
+    };
+    if (const FM2TacticalActionEvaluation* Evaluation = Decision.Evaluations.FindByPredicate(Matches))
+    {
+        return Evaluation;
+    }
+    return Decision.RejectedEvaluations.FindByPredicate(Matches);
 }
 
 const FM2TacticalScoreComponent* FindCoordinationComponent(const FM2TacticalActionEvaluation& Evaluation,
@@ -147,9 +152,11 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
         Wrapper.GetTestWorld()->GetSubsystem<UM2TeamCoordinationSubsystem>();
     UM2TacticalDecisionSubsystem* Tactical =
         Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    FM2TeamCoordinationConfiguration CoordinationConfiguration;
+    CoordinationConfiguration.UncoveredMoverSelfDefenseRange = 1400.f;
     if (!TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
         !TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
-        !TestTrue(TEXT("Configure coordination"), Coordination->Configure(FM2TeamCoordinationConfiguration{})) ||
+        !TestTrue(TEXT("Configure coordination"), Coordination->Configure(CoordinationConfiguration)) ||
         !TestTrue(TEXT("Configure tactical scorer"), Tactical->Configure(FM2TacticalConfiguration{})))
     {
         return false;
@@ -237,6 +244,67 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     TestEqual(TEXT("Coordination replay transcript is deterministic"), Coordination->GetCoordinationTranscript(), FirstTranscript);
     TestEqual(TEXT("C2 decisions with local signals replay deterministically"),
         Tactical->GetDecisionChecksum(), FirstDecisionChecksum);
+
+    const FGuid MoverId = RoleA == EM2CoordinationRole::Mover ? MemberAId : MemberBId;
+    const FGuid SupportIdForFlank = MoverId == MemberAId ? MemberBId : MemberAId;
+    TMap<FGuid, FM2LocalUnitObservation> UncoveredFlankObservations = Observations;
+    UncoveredFlankObservations.FindChecked(SupportIdForFlank).VisibleEnemies.Reset();
+    UncoveredFlankObservations.FindChecked(MoverId).bHasExpectedThreatDirection = true;
+    UncoveredFlankObservations.FindChecked(MoverId).ExpectedThreatLocation = FVector(-1800.f, 0.f, 60.f);
+    Coordination->ResetRun();
+    Tactical->ResetRun();
+    Tactical->SetBattalionOrders({MakeCoordinationOrder(
+        BattalionId, FVector(-1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
+    Coordination->UpdateCoordination(
+        0, CoordinationTestStepSeed, Samples, UncoveredFlankObservations, Tactical, nullptr);
+    TestTrue(TEXT("Mover may fire when its supporter cannot see the flanking threat"),
+        Coordination->IsFireEligible(MoverId));
+    const FGuid* MoverEmergencyTarget = Coordination->GetPreferredFireTargets().Find(MoverId);
+    TestNotNull(TEXT("Mover emergency fire is focused on the uncovered threat"), MoverEmergencyTarget);
+    if (MoverEmergencyTarget)
+    {
+        TestEqual(TEXT("Mover emergency target is the locally observed flanker"), *MoverEmergencyTarget, EnemyId);
+    }
+
+    const FGuid LoneMemberId = CoordinationGuid(0xC3000004u);
+    const FGuid LoneBattalionId = CoordinationGuid(0xC3001003u);
+    FUnitSimulationSnapshot LoneMember = MakeCoordinationSample(
+        LoneMemberId, LoneBattalionId, FVector(4000.f, 0.f, 60.f));
+    FUnitSimulationSnapshot LoneThreat = MakeCoordinationSample(
+        CoordinationGuid(0xC3000005u), CoordinationGuid(0xC3001004u),
+        FVector(4500.f, 0.f, 60.f));
+    LoneThreat.Team = EUnitTeam::Opposition;
+    TArray<FUnitSimulationSnapshot> LoneSamples{MemberA, MemberB, Enemy, LoneMember, LoneThreat};
+    TMap<FGuid, FM2LocalUnitObservation> LoneObservations = UncoveredFlankObservations;
+    FM2LocalUnitObservation LoneObservation;
+    LoneObservation.ObserverId = LoneMemberId;
+    LoneObservation.BattalionId = LoneBattalionId;
+    LoneObservation.Team = EUnitTeam::Vanguard;
+    LoneObservation.ObserverLocation = LoneMember.Location;
+    LoneObservation.ObservationRadius = 3500.f;
+    FM2LocalObservedMember LoneThreatObservation;
+    LoneThreatObservation.MemberId = LoneThreat.MemberId;
+    LoneThreatObservation.BattalionId = LoneThreat.BattalionId;
+    LoneThreatObservation.Team = LoneThreat.Team;
+    LoneThreatObservation.Location = LoneThreat.Location;
+    LoneThreatObservation.Distance = 500.f;
+    LoneObservation.VisibleEnemies.Add(LoneThreatObservation);
+    LoneObservations.Add(LoneMemberId, LoneObservation);
+
+    Coordination->ResetRun();
+    Tactical->ResetRun();
+    Tactical->SetBattalionOrders({MakeCoordinationOrder(
+        BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
+    Coordination->UpdateCoordination(
+        0, CoordinationTestStepSeed, LoneSamples, LoneObservations, Tactical, nullptr);
+    TestTrue(TEXT("Unpaired member can defend itself from a close local threat"),
+        Coordination->IsFireEligible(LoneMemberId));
+    const FGuid* LoneTarget = Coordination->GetPreferredFireTargets().Find(LoneMemberId);
+    TestNotNull(TEXT("Unpaired self-defense targets the locally observed threat"), LoneTarget);
+    if (LoneTarget)
+    {
+        TestEqual(TEXT("Unpaired target is the close threat"), *LoneTarget, LoneThreat.MemberId);
+    }
     return true;
 }
 
@@ -423,6 +491,8 @@ bool FM2CoordinationCoverLeaseAndLegacyDisableTest::RunTest(const FString&)
             FindCoordinationEvaluation(*OtherDecision, EM2LocalCandidateKind::SeekCover, CoverId);
         if (TestNotNull(TEXT("Leased cover remains in C2 evaluation diagnostics"), CoverEvaluation))
         {
+            TestFalse(TEXT("A teammate leased cover is retained as an infeasible diagnostic"),
+                CoverEvaluation->bFeasible);
             const FM2TacticalScoreComponent* LeaseComponent =
                 FindCoordinationComponent(*CoverEvaluation, TEXT("cover_lease"));
             TestNotNull(TEXT("C2 score is materially reduced by local cover lease"), LeaseComponent);

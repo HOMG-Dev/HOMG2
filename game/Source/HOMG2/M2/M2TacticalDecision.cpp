@@ -171,6 +171,7 @@ bool UM2TacticalDecisionSubsystem::Configure(const FM2TacticalConfiguration& InC
     if (!FMath::IsFinite(InConfiguration.SwitchMargin) || InConfiguration.SwitchMargin < 0.f ||
         InConfiguration.SwitchMargin > 0.5f || !FMath::IsFinite(InConfiguration.OrderArrivalTolerance) ||
         InConfiguration.OrderArrivalTolerance < 0.f || InConfiguration.OrderArrivalTolerance > 1000.f ||
+        InConfiguration.CoverCommitSteps < 1 || InConfiguration.CoverCommitSteps > 200 ||
         !FMath::IsFinite(InConfiguration.OrderFormationSpacingUU) ||
         InConfiguration.OrderFormationSpacingUU < 100.f || InConfiguration.OrderFormationSpacingUU > 2000.f ||
         InConfiguration.DecisionRingCapacity < 1)
@@ -364,7 +365,7 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         const auto& TeamOwners = CoverOwnersByTeam.FindOrAdd(Sample.Team);
         FEvaluationBuildResult Build;
         BuildEvaluations(Input, *Order, TeamOwners, Build);
-        if (Input.Observation->VisibleEnemies.IsEmpty() && State.LastPeekStep != INDEX_NONE &&
+        if (State.Current.Action != EM2LocalCandidateKind::PeekFromCover && State.LastPeekStep != INDEX_NONE &&
             StepIndex - State.LastPeekStep < 20)
         {
             Build.Evaluations.RemoveAll([](const FM2TacticalActionEvaluation& Evaluation)
@@ -372,12 +373,28 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
                 return Evaluation.Action == EM2LocalCandidateKind::PeekFromCover;
             });
         }
-        if (!Build.bHasBest)
+        if (Build.Evaluations.IsEmpty())
         {
             State.Current.bValid = false;
             State.Current.SelectedStep = StepIndex;
             State.bRequiresReselection = true;
             continue;
+        }
+
+        // Filtering can remove the original winner. Only choose from live, unclaimed slots.
+        Build.Best = Build.Evaluations[0];
+        const bool bContact = Observation->bHasExpectedThreatDirection && !Observation->VisibleEnemies.IsEmpty();
+        const auto* AvailableCover = Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
+        {
+            return E.Action == EM2LocalCandidateKind::SeekCover && E.CoverId.IsValid();
+        });
+        const bool bPreferCover = bContact && AvailableCover &&
+            (Build.Best.Action == EM2LocalCandidateKind::Hold ||
+             Build.Best.Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
+             Build.Best.Action == EM2LocalCandidateKind::Advance);
+        if (bPreferCover)
+        {
+            Build.Best = *AvailableCover;
         }
 
         FM2TacticalActionEvaluation RetainedKey;
@@ -398,6 +415,31 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         bool bChanged = !bHadPrevious;
 
         FM2TacticalActionEvaluation Selected = RevalidatedCurrent ? *RevalidatedCurrent : Build.Best;
+        const bool bCoverCommitActive = bHadPrevious && !State.bRequiresReselection &&
+            SameOrder(State.Current, *Order) && State.CommittedCoverId.IsValid() &&
+            StepIndex <= State.CoverCommitUntilStep;
+        const FM2TacticalActionEvaluation* CommittedCover = bCoverCommitActive
+            ? Build.Evaluations.FindByPredicate([&State](const FM2TacticalActionEvaluation& E)
+                {
+                    return E.Action == EM2LocalCandidateKind::SeekCover &&
+                        E.CoverId == State.CommittedCoverId;
+                })
+            : nullptr;
+        FM2TacticalActionEvaluation RetainedCover;
+        if (bCoverCommitActive && !CommittedCover &&
+            PreviousAction == EM2LocalCandidateKind::SeekCover)
+        {
+            RetainedCover.Action = EM2LocalCandidateKind::SeekCover;
+            RetainedCover.GoalLocation = State.CommittedCoverGoal;
+            RetainedCover.CoverId = State.CommittedCoverId;
+            RetainedCover.Score = PreviousScore;
+            RetainedCover.bFeasible = true;
+            RetainedCover.CandidateReason = TEXT("retained-cover-commitment");
+            CommittedCover = &RetainedCover;
+        }
+        const bool bNearCommittedCover = bCoverCommitActive &&
+            FVector::DistSquared2D(Sample.Location, State.CommittedCoverGoal) <=
+                FMath::Square(Configuration.OrderArrivalTolerance);
         const bool bPeekStepComplete = bCurrentValid && PreviousAction == EM2LocalCandidateKind::PeekFromCover &&
             StepIndex > PreviousSelectedStep;
         const FM2TacticalActionEvaluation* ReturnToCover = bPeekStepComplete
@@ -407,12 +449,45 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
                         Candidate.CoverId == RetainedKey.CoverId;
                 })
             : nullptr;
-        if (ReturnToCover)
+        const auto* SameSlot = bHadPrevious && !State.bRequiresReselection && SameOrder(State.Current, *Order) &&
+            PreviousAction == EM2LocalCandidateKind::SeekCover && RetainedKey.CoverId.IsValid()
+            ? Build.Evaluations.FindByPredicate([&](const FM2TacticalActionEvaluation& E)
+            {
+                return E.Action == EM2LocalCandidateKind::SeekCover && E.CoverId == RetainedKey.CoverId &&
+                    FVector::DistSquared2D(E.GoalLocation, RetainedKey.GoalLocation) <= FMath::Square(Configuration.OrderArrivalTolerance);
+            }) : nullptr;
+        if (Build.Best.Action == EM2LocalCandidateKind::Disengage)
+        {
+            Selected = Build.Best;
+        }
+        else if (CommittedCover && PreviousAction != EM2LocalCandidateKind::PeekFromCover)
+        {
+            Selected = *CommittedCover;
+            Selected.GoalLocation = State.CommittedCoverGoal;
+        }
+        else if (bNearCommittedCover && !CommittedCover &&
+            Build.Best.Action != EM2LocalCandidateKind::Disengage)
+        {
+            const auto* Hold = Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
+            {
+                return E.Action == EM2LocalCandidateKind::Hold;
+            });
+            if (Hold) Selected = *Hold;
+        }
+        else if (SameSlot && Build.Best.Action != EM2LocalCandidateKind::Disengage &&
+            (bContact || Build.Best.Action == EM2LocalCandidateKind::SeekCover) &&
+            (Build.Best.Action != EM2LocalCandidateKind::PeekFromCover ||
+             FVector::DistSquared2D(Sample.Location, SameSlot->GoalLocation) > FMath::Square(Configuration.OrderArrivalTolerance)))
+        {
+            Selected = *SameSlot;
+            Selected.GoalLocation = RetainedKey.GoalLocation;
+        }
+        else if (ReturnToCover)
         {
             Selected = *ReturnToCover;
             bChanged = !SameAction(RetainedKey, Selected);
         }
-        else if (!bCurrentValid)
+        else if (!bCurrentValid || (bPreferCover && PreviousAction != EM2LocalCandidateKind::SeekCover))
         {
             Selected = Build.Best;
             bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
@@ -447,6 +522,17 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         State.Current.GoalLocation = Selected.GoalLocation;
         State.Current.RelatedMemberId = Selected.RelatedMemberId;
         State.Current.CoverId = Selected.CoverId;
+        if (Selected.Action == EM2LocalCandidateKind::SeekCover && Selected.CoverId.IsValid())
+        {
+            State.CommittedCoverId = Selected.CoverId;
+            State.CommittedCoverGoal = Selected.GoalLocation;
+            State.CoverCommitUntilStep = StepIndex + Configuration.CoverCommitSteps;
+        }
+        else if (Selected.Action == EM2LocalCandidateKind::Disengage)
+        {
+            State.CommittedCoverId.Invalidate();
+            State.CoverCommitUntilStep = INDEX_NONE;
+        }
         State.Current.Score = Selected.Score;
         State.Current.BestAlternativeScore = AlternativeScore;
         State.Current.Rationale = FString::Printf(

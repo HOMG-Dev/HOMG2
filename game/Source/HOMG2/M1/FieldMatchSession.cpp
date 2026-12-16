@@ -769,7 +769,7 @@ void UFieldMatchSession::UpdateSimulationTimedSpectatingClock(const int32 Remain
     if (State.SecondsRemaining != NewSecondsRemaining)
     {
         State.SecondsRemaining = NewSecondsRemaining;
-        Changed.Broadcast();
+        ClockChanged.Broadcast();
     }
 }
 
@@ -881,7 +881,7 @@ void UFieldMatchSession::UpdateClock()
 	if (Seconds != State.SecondsRemaining)
 	{
 		State.SecondsRemaining = Seconds;
-		Changed.Broadcast();
+		ClockChanged.Broadcast();
 	}
 }
 

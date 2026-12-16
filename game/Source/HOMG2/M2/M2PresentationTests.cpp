@@ -5,6 +5,7 @@
 #include "Framework/Simulation/UnitModel.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2PresentationCue.h"
+#include "M2/M2SuppressionSimulation.h"
 #include "M2/M2UnitMarker.h"
 #include "Tests/AutomationCommon.h"
 
@@ -64,6 +65,44 @@ bool FM2PresentationContractTest::RunTest(const FString&)
     TestFalse(TEXT("Healthy marker is upright"), Marker->IsPresentationIncapacitated());
     TestTrue(TEXT("Healthy marker has no persistent warning indicator"),
         !Marker->IsPresentationIndicatorVisible() || Marker->GetPresentationStatusText().IsEmpty());
+
+    UM2SuppressionSimulationSubsystem* Suppression = World->GetSubsystem<UM2SuppressionSimulationSubsystem>();
+    FM2SuppressionConfiguration SuppressionConfiguration;
+    SuppressionConfiguration.PressureWarningThreshold = 0.02f;
+    SuppressionConfiguration.RetreatBaseThreshold = 0.05f;
+    SuppressionConfiguration.RetreatThresholdJitter = 0.f;
+    if (!TestNotNull(TEXT("D3 suppression subsystem exists"), Suppression) ||
+        !TestTrue(TEXT("Configure visual retreat state"),
+            Suppression->Configure(SuppressionConfiguration)))
+    {
+        return false;
+    }
+    Simulation->SetSuppressionSimulationSubsystem(Suppression);
+    FUnitSimulationSnapshot PressuredUnit;
+    TestTrue(TEXT("Read marker unit for pressure fixture"), UnitModel->ReadSimulationUnit(Definition.MemberId, PressuredUnit));
+    PressuredUnit.CurrentHealth = 60.f;
+    PressuredUnit.CurrentOrganization = 50.f;
+    FUnitSimulationSnapshot VisibleThreat = PressuredUnit;
+    VisibleThreat.MemberId = FGuid(0xD3000021u, 0xD3000022u, 0xD3000023u, 0xD3000024u);
+    VisibleThreat.BattalionId = FGuid(0xD3000031u, 0xD3000032u, 0xD3000033u, 0xD3000034u);
+    VisibleThreat.Team = EUnitTeam::Opposition;
+    VisibleThreat.Location = PressuredUnit.Location + FVector(500.f, 0.f, 0.f);
+    FM2LocalUnitObservation PressuredObservation;
+    PressuredObservation.ObserverId = Definition.MemberId;
+    PressuredObservation.BattalionId = Definition.BattalionId;
+    PressuredObservation.Team = Definition.Team;
+    PressuredObservation.ObserverLocation = PressuredUnit.Location;
+    PressuredObservation.VisibleEnemies.Add({VisibleThreat.MemberId, VisibleThreat.BattalionId,
+        VisibleThreat.Team, VisibleThreat.Location, 500.f});
+    TArray<FUnitSimulationSnapshot> PressureSamples{PressuredUnit, VisibleThreat};
+    TMap<FGuid, FM2LocalUnitObservation> PressureObservations;
+    PressureObservations.Add(Definition.MemberId, PressuredObservation);
+    Suppression->UpdateState(0, 0xD3000051u, PressureSamples, PressureObservations, nullptr, nullptr);
+    Marker->BindFixedStepSimulation(Simulation);
+    TestEqual(TEXT("Pressure-state directive is visible as a withdrawal cue"),
+        Marker->GetPresentationStatusText(), FString(TEXT("WITHDRAWING")));
+    Suppression->ResetRun();
+    Marker->BindFixedStepSimulation(Simulation);
 
     FUnitDamageApplication Lethal;
     Lethal.DamageEventId = FGuid(0xD3000101u, 0xD3000102u, 0xD3000103u, 0xD3000104u);

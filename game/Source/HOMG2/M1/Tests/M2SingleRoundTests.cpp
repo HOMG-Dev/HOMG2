@@ -166,6 +166,11 @@ bool FM2SimulationTimedSpectatingClockTest::RunTest(const FString&)
             Session->ConfigureAndStartClock(World, 0.1f, 0.1f, 0.1f, true, true)) ||
         !TestTrue(TEXT("Enter simulation-timed spectating"), Session->Ready())) return false;
 
+    int32 GeneralChangeCount = 0;
+    int32 ClockChangeCount = 0;
+    Session->OnChanged().AddLambda([&GeneralChangeCount]() { ++GeneralChangeCount; });
+    Session->OnClockChanged().AddLambda([&ClockChangeCount]() { ++ClockChangeCount; });
+
     for (int32 Frame = 0; Frame < 12; ++Frame)
     {
         if (!Wrapper.TickTestWorld(0.05f)) return false;
@@ -173,10 +178,16 @@ bool FM2SimulationTimedSpectatingClockTest::RunTest(const FString&)
     TestEqual(TEXT("Wall-clock expiry cannot terminate fixed-step spectating"),
         Session->GetSnapshot().Phase, EFieldMatchPhase::Spectating);
     TestEqual(TEXT("Fixed-step clock reports one second remaining"), Session->GetSnapshot().SecondsRemaining, 1);
+    const int32 GeneralChangesBeforeClockUpdate = GeneralChangeCount;
+    const int32 ClockChangesBeforeClockUpdate = ClockChangeCount;
     Session->UpdateSimulationTimedSpectatingClock(0, 0.05f);
     TestEqual(TEXT("Fixed-step clock reaches zero without changing phase before summary commit"),
         Session->GetSnapshot().Phase, EFieldMatchPhase::Spectating);
     TestEqual(TEXT("Fixed-step clock exposes zero remaining seconds"), Session->GetSnapshot().SecondsRemaining, 0);
+    TestEqual(TEXT("Clock updates do not rebuild general match UI"), GeneralChangeCount,
+        GeneralChangesBeforeClockUpdate);
+    TestEqual(TEXT("Clock updates use the dedicated clock notification"), ClockChangeCount,
+        ClockChangesBeforeClockUpdate + 1);
 
     FFieldRoundResultSnapshot Summary;
     Summary.FixedSteps = 2;

@@ -123,6 +123,10 @@ private:
     TWeakObjectPtr<AFieldPlayerController> FieldSeats[2];
     FTimerHandle FieldPublishTimer;
     FDelegateHandle FrameSampleHandle;
+    TSharedPtr<class FFrameGrabber> BattleGrabber;
+    FString BattleFrameDirectory;
+    int32 PendingBattleStep = INDEX_NONE;
+    void DrainBattleFrames();
     TArray<double> FrameIntervals;
     double LastFrameTime = 0;
     uint8 ActiveSpeed = 1;
