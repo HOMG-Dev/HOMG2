@@ -295,9 +295,64 @@ void UM2LocalPerceptionSubsystem::UpdateObservations(const int32 StepIndex,
         Observations.Add(Observer.MemberId, MoveTemp(Observation));
     }
 
-    // Relay only a teammate's last-seen position to nearby allies. The recipient
-    // learns a stale contact, never the enemy's authoritative current location,
-    // and still needs to regain its own line of sight before it can fire.
+    // Battalion members share current sightings as common operational intel. Keep each
+    // member's direct LOS list separately so combat can still respect physical cover.
+    TMap<FGuid, TMap<FGuid, FM2LocalObservedMember>> CurrentContactsByBattalion;
+    for (TPair<FGuid, FM2LocalUnitObservation>& Pair : Observations)
+    {
+        FM2LocalUnitObservation& Observation = Pair.Value;
+        Observation.LocallyVisibleEnemies = Observation.VisibleEnemies;
+        if (!Observation.BattalionId.IsValid())
+        {
+            continue;
+        }
+        TMap<FGuid, FM2LocalObservedMember>& BattalionContacts =
+            CurrentContactsByBattalion.FindOrAdd(Observation.BattalionId);
+        for (const FM2LocalObservedMember& Enemy : Observation.LocallyVisibleEnemies)
+        {
+            if (Enemy.Team != Observation.Team)
+            {
+                BattalionContacts.Add(Enemy.MemberId, Enemy);
+            }
+        }
+    }
+    for (TPair<FGuid, FM2LocalUnitObservation>& Pair : Observations)
+    {
+        FM2LocalUnitObservation& Observation = Pair.Value;
+        if (!Observation.BattalionId.IsValid())
+        {
+            continue;
+        }
+        const TMap<FGuid, FM2LocalObservedMember>* BattalionContacts =
+            CurrentContactsByBattalion.Find(Observation.BattalionId);
+        if (!BattalionContacts)
+        {
+            continue;
+        }
+        Observation.VisibleEnemies.Reset(BattalionContacts->Num());
+        for (const TPair<FGuid, FM2LocalObservedMember>& ContactPair : *BattalionContacts)
+        {
+            FM2LocalObservedMember Contact = ContactPair.Value;
+            if (Contact.Team == Observation.Team)
+            {
+                continue;
+            }
+            Contact.Distance = FVector::Dist2D(Observation.ObserverLocation, Contact.Location);
+            Observation.VisibleEnemies.Add(MoveTemp(Contact));
+        }
+        Observation.VisibleEnemies.Sort([](const FM2LocalObservedMember& Left,
+            const FM2LocalObservedMember& Right)
+        {
+            if (!FMath::IsNearlyEqual(Left.Distance, Right.Distance, 0.01f))
+            {
+                return Left.Distance < Right.Distance;
+            }
+            return Left.MemberId < Right.MemberId;
+        });
+    }
+
+    // Relay older last-seen information only to nearby allies. Current sightings
+    // have already been shared battalion-wide above; stale reports stay approximate.
     const float RelayRadiusSquared = FMath::Square(ContactRelayRadius);
     for (const TPair<FGuid, FM2LocalUnitObservation>& SourcePair : Observations)
     {

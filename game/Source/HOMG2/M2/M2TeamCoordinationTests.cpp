@@ -81,6 +81,7 @@ FM2LocalUnitObservation MakeCoordinationObservation(const FUnitSimulationSnapsho
     EnemyObservation.Team = Enemy.Team;
     EnemyObservation.Location = Enemy.Location;
     EnemyObservation.Distance = FVector::Dist2D(Observer.Location, Enemy.Location);
+    Observation.LocallyVisibleEnemies.Add(EnemyObservation);
     Observation.VisibleEnemies.Add(EnemyObservation);
 
     Observation.Candidates.Add(MakeCoordinationCandidate(
@@ -249,21 +250,38 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     const FGuid SupportIdForFlank = MoverId == MemberAId ? MemberBId : MemberAId;
     TMap<FGuid, FM2LocalUnitObservation> UncoveredFlankObservations = Observations;
     UncoveredFlankObservations.FindChecked(SupportIdForFlank).VisibleEnemies.Reset();
+    UncoveredFlankObservations.FindChecked(SupportIdForFlank).LocallyVisibleEnemies.Reset();
     UncoveredFlankObservations.FindChecked(MoverId).bHasExpectedThreatDirection = true;
-    UncoveredFlankObservations.FindChecked(MoverId).ExpectedThreatLocation = FVector(-1800.f, 0.f, 60.f);
+    UncoveredFlankObservations.FindChecked(MoverId).ExpectedThreatLocation = FVector(1800.f, 0.f, 60.f);
     Coordination->ResetRun();
     Tactical->ResetRun();
     Tactical->SetBattalionOrders({MakeCoordinationOrder(
-        BattalionId, FVector(-1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
+        BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
     Coordination->UpdateCoordination(
         0, CoordinationTestStepSeed, Samples, UncoveredFlankObservations, Tactical, nullptr);
-    TestTrue(TEXT("Mover may fire when its supporter cannot see the flanking threat"),
+    TestTrue(TEXT("Mover may defend against a frontal threat its supporter cannot see"),
         Coordination->IsFireEligible(MoverId));
     const FGuid* MoverEmergencyTarget = Coordination->GetPreferredFireTargets().Find(MoverId);
     TestNotNull(TEXT("Mover emergency fire is focused on the uncovered threat"), MoverEmergencyTarget);
     if (MoverEmergencyTarget)
     {
-        TestEqual(TEXT("Mover emergency target is the locally observed flanker"), *MoverEmergencyTarget, EnemyId);
+        TestEqual(TEXT("Mover self-defense targets the uncovered frontal threat"), *MoverEmergencyTarget, EnemyId);
+    }
+
+    TMap<FGuid, FM2LocalUnitObservation> SupportOnlyContact = Observations;
+    SupportOnlyContact.FindChecked(MoverId).VisibleEnemies.Reset();
+    SupportOnlyContact.FindChecked(MoverId).LocallyVisibleEnemies.Reset();
+    Coordination->ResetRun();
+    Tactical->ResetRun();
+    Coordination->UpdateCoordination(
+        0, CoordinationTestStepSeed, Samples, SupportOnlyContact, Tactical, nullptr);
+    const FGuid* SupportOnlyTarget = Coordination->GetPreferredFireTargets().Find(SupportIdForFlank);
+    TestTrue(TEXT("Fire supporter reacts to a threat only it can currently observe"),
+        Coordination->IsFireEligible(SupportIdForFlank));
+    TestNotNull(TEXT("Support-only contact receives a target"), SupportOnlyTarget);
+    if (SupportOnlyTarget)
+    {
+        TestEqual(TEXT("Support-only reaction targets that local threat"), *SupportOnlyTarget, EnemyId);
     }
 
     const FGuid LoneMemberId = CoordinationGuid(0xC3000004u);
@@ -272,10 +290,12 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
         LoneMemberId, LoneBattalionId, FVector(4000.f, 0.f, 60.f));
     FUnitSimulationSnapshot LoneThreat = MakeCoordinationSample(
         CoordinationGuid(0xC3000005u), CoordinationGuid(0xC3001004u),
-        FVector(4500.f, 0.f, 60.f));
+        FVector(5200.f, 0.f, 60.f));
     LoneThreat.Team = EUnitTeam::Opposition;
     TArray<FUnitSimulationSnapshot> LoneSamples{MemberA, MemberB, Enemy, LoneMember, LoneThreat};
     TMap<FGuid, FM2LocalUnitObservation> LoneObservations = UncoveredFlankObservations;
+    LoneObservations.FindChecked(MemberAId).VisibleEnemies.Reset();
+    LoneObservations.FindChecked(MemberBId).VisibleEnemies.Reset();
     FM2LocalUnitObservation LoneObservation;
     LoneObservation.ObserverId = LoneMemberId;
     LoneObservation.BattalionId = LoneBattalionId;
@@ -287,9 +307,37 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     LoneThreatObservation.BattalionId = LoneThreat.BattalionId;
     LoneThreatObservation.Team = LoneThreat.Team;
     LoneThreatObservation.Location = LoneThreat.Location;
-    LoneThreatObservation.Distance = 500.f;
+    LoneThreatObservation.Distance = 1200.f;
     LoneObservation.VisibleEnemies.Add(LoneThreatObservation);
+    LoneObservation.LocallyVisibleEnemies.Add(LoneThreatObservation);
     LoneObservations.Add(LoneMemberId, LoneObservation);
+
+    const FGuid SecondLoneMemberId = CoordinationGuid(0xC3000006u);
+    const FGuid SecondLoneBattalionId = CoordinationGuid(0xC3001005u);
+    FUnitSimulationSnapshot SecondLoneMember = MakeCoordinationSample(
+        SecondLoneMemberId, SecondLoneBattalionId, FVector(3500.f, 0.f, 60.f));
+    SecondLoneMember.Equipment.Range = 1800.f;
+    LoneSamples.Add(SecondLoneMember);
+    FM2LocalUnitObservation SecondLoneObservation = LoneObservation;
+    SecondLoneObservation.ObserverId = SecondLoneMemberId;
+    SecondLoneObservation.BattalionId = SecondLoneBattalionId;
+    SecondLoneObservation.ObserverLocation = SecondLoneMember.Location;
+    SecondLoneObservation.VisibleEnemies[0].Distance = 1700.f;
+    LoneObservations.Add(SecondLoneMemberId, SecondLoneObservation);
+
+    const FGuid ThirdLoneMemberId = CoordinationGuid(0xC3000007u);
+    const FGuid ThirdLoneBattalionId = CoordinationGuid(0xC3001006u);
+    FUnitSimulationSnapshot ThirdLoneMember = MakeCoordinationSample(
+        ThirdLoneMemberId, ThirdLoneBattalionId, FVector(3400.f, 0.f, 60.f));
+    ThirdLoneMember.Equipment.Range = 1900.f;
+    LoneSamples.Add(ThirdLoneMember);
+    FM2LocalUnitObservation ThirdLoneObservation = LoneObservation;
+    ThirdLoneObservation.ObserverId = ThirdLoneMemberId;
+    ThirdLoneObservation.BattalionId = ThirdLoneBattalionId;
+    ThirdLoneObservation.ObserverLocation = ThirdLoneMember.Location;
+    ThirdLoneObservation.VisibleEnemies[0].Distance = 1800.f;
+    ThirdLoneObservation.LocallyVisibleEnemies[0].Distance = 1800.f;
+    LoneObservations.Add(ThirdLoneMemberId, ThirdLoneObservation);
 
     Coordination->ResetRun();
     Tactical->ResetRun();
@@ -297,14 +345,39 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
         BattalionId, FVector(1800.f, 0.f, 60.f), EM2TacticalPreference::Aggressive)});
     Coordination->UpdateCoordination(
         0, CoordinationTestStepSeed, LoneSamples, LoneObservations, Tactical, nullptr);
-    TestTrue(TEXT("Unpaired member can defend itself from a close local threat"),
+    TestTrue(TEXT("Unpaired member can fire at a battalion contact it sees directly"),
         Coordination->IsFireEligible(LoneMemberId));
     const FGuid* LoneTarget = Coordination->GetPreferredFireTargets().Find(LoneMemberId);
     TestNotNull(TEXT("Unpaired self-defense targets the locally observed threat"), LoneTarget);
     if (LoneTarget)
     {
-        TestEqual(TEXT("Unpaired target is the close threat"), *LoneTarget, LoneThreat.MemberId);
+        TestEqual(TEXT("Unpaired target is the shared contact with a clear local sight line"),
+            *LoneTarget, LoneThreat.MemberId);
     }
+    TestEqual(TEXT("The battalion assigns one shooter to each visible threat per fixed step"),
+        static_cast<int32>(Coordination->IsFireEligible(LoneMemberId)) +
+            static_cast<int32>(Coordination->IsFireEligible(SecondLoneMemberId)) +
+            static_cast<int32>(Coordination->IsFireEligible(ThirdLoneMemberId)),
+        1);
+    TestFalse(TEXT("A second unpaired member does not duplicate the assigned shot"),
+        Coordination->IsFireEligible(SecondLoneMemberId));
+    TestFalse(TEXT("A third unpaired member moves for a firing lane instead of over-concentrating"),
+        Coordination->IsFireEligible(ThirdLoneMemberId));
+
+    TMap<FGuid, FM2LocalUnitObservation> SharedOnlyContact = LoneObservations;
+    SharedOnlyContact.FindChecked(LoneMemberId).LocallyVisibleEnemies.Reset();
+    SharedOnlyContact.FindChecked(SecondLoneMemberId).LocallyVisibleEnemies.Reset();
+    SharedOnlyContact.FindChecked(ThirdLoneMemberId).LocallyVisibleEnemies.Reset();
+    Coordination->ResetRun();
+    Tactical->ResetRun();
+    Coordination->UpdateCoordination(
+        0, CoordinationTestStepSeed, LoneSamples, SharedOnlyContact, Tactical, nullptr);
+    TestFalse(TEXT("Shared target coordinates alone do not authorize shots through cover"),
+        Coordination->IsFireEligible(LoneMemberId));
+    TestFalse(TEXT("A second unit also waits for its own clear firing line"),
+        Coordination->IsFireEligible(SecondLoneMemberId));
+    TestFalse(TEXT("The third unit also waits for its own clear firing line"),
+        Coordination->IsFireEligible(ThirdLoneMemberId));
     return true;
 }
 

@@ -8,6 +8,7 @@ namespace
 constexpr uint32 CoordinationFnvOffset = 2166136261u;
 constexpr uint32 CoordinationFnvPrime = 16777619u;
 constexpr float MovementEvidenceThreshold = 1.f;
+constexpr int32 MaximumRespondersPerThreat = 1;
 }
 
 bool UM2TeamCoordinationSubsystem::Configure(const FM2TeamCoordinationConfiguration& InConfiguration)
@@ -143,6 +144,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
 
     FireEligibility.Reset();
     PreferredFireTargets.Reset();
+    TMap<FGuid, bool> SupportCanEngage;
     TArray<FGuid> RoleMembers;
     for (const TPair<FGuid, EM2CoordinationRole>& Pair : Roles)
     {
@@ -153,116 +155,135 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
             const bool bMovingToCover = Decision && Decision->bValid && Observation &&
                 Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid() &&
                 FVector::DistSquared2D(Observation->ObserverLocation, Decision->GoalLocation) > FMath::Square(100.f);
-            FireEligibility.Add(Pair.Key, !bMovingToCover);
+            SupportCanEngage.Add(Pair.Key, !bMovingToCover);
+            FireEligibility.Add(Pair.Key, false);
         }
         if (Pair.Value != EM2CoordinationRole::None)
         {
             RoleMembers.Add(Pair.Key);
         }
     }
-    // A fire-support member focuses the nearest threat its mover can also see.
-    // This makes its round actual cover for the mover instead of unrelated fire.
-    for (const TPair<FGuid, EM2CoordinationRole>& RolePair : Roles)
+    RoleMembers.Sort([](const FGuid& Left, const FGuid& Right) { return Left < Right; });
+    TMap<FGuid, int32> RespondersPerThreat;
+    const auto RecordThreatResponse = [&RespondersPerThreat](const FGuid& ThreatId)
     {
-        if (RolePair.Value != EM2CoordinationRole::FireSupport || !FireEligibility.FindRef(RolePair.Key))
+        ++RespondersPerThreat.FindOrAdd(ThreatId);
+    };
+    // Fire-support members select from direct sight, informed by battalion intel.
+    // Spread shooters across threats first and cap any one target at two responders.
+    for (const FGuid& SupportId : RoleMembers)
+    {
+        if (Roles.FindRef(SupportId) != EM2CoordinationRole::FireSupport ||
+            !SupportCanEngage.FindRef(SupportId))
         {
             continue;
         }
-        const FGuid SupportId = RolePair.Key;
         const FGuid MoverId = Partners.FindRef(SupportId);
-        const FM2LocalUnitObservation* MoverObservation = Observations.Find(MoverId);
         const FM2LocalUnitObservation* SupportObservation = Observations.Find(SupportId);
         const FUnitSimulationSnapshot* SupportSample = Samples.FindByPredicate(
             [&SupportId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == SupportId; });
-        if (!MoverId.IsValid() || !MoverObservation || !SupportObservation || !SupportSample ||
+        if (!MoverId.IsValid() || !SupportObservation || !SupportSample ||
             !FMath::IsFinite(SupportSample->Equipment.Range) || SupportSample->Equipment.Range <= 0.f)
         {
             continue;
         }
 
-        for (const FM2LocalObservedMember& MoverThreat : MoverObservation->VisibleEnemies)
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
+        const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
+        for (const FM2LocalObservedMember& SupportThreat : SupportObservation->LocallyVisibleEnemies)
         {
-            if (!MoverThreat.MemberId.IsValid())
+            const int32 Responders = RespondersPerThreat.FindRef(SupportThreat.MemberId);
+            if (!SupportThreat.MemberId.IsValid() || SupportThreat.Distance > SupportSample->Equipment.Range ||
+                Responders >= MaximumRespondersPerThreat)
             {
                 continue;
             }
-            const FM2LocalObservedMember* SharedThreat = SupportObservation->VisibleEnemies.FindByPredicate(
-                [&MoverThreat](const FM2LocalObservedMember& Threat)
-                {
-                    return Threat.MemberId == MoverThreat.MemberId;
-                });
-            if (!SharedThreat || SharedThreat->Distance > SupportSample->Equipment.Range)
+            if (!BestThreat || SupportThreat.Distance < BestThreat->Distance ||
+                (FMath::IsNearlyEqual(SupportThreat.Distance, BestThreat->Distance, 0.01f) &&
+                    SupportThreat.MemberId < BestThreat->MemberId))
             {
-                continue;
+                BestThreat = &SupportThreat;
             }
-            PreferredFireTargets.Add(SupportId, MoverThreat.MemberId);
-            break;
+            if (Responders == 0 &&
+                (!BestUnclaimedThreat || SupportThreat.Distance < BestUnclaimedThreat->Distance ||
+                    (FMath::IsNearlyEqual(SupportThreat.Distance, BestUnclaimedThreat->Distance, 0.01f) &&
+                        SupportThreat.MemberId < BestUnclaimedThreat->MemberId)))
+            {
+                BestUnclaimedThreat = &SupportThreat;
+            }
+            else if (Responders > 0 &&
+                (!BestUnderCapacityThreat || SupportThreat.Distance < BestUnderCapacityThreat->Distance ||
+                    (FMath::IsNearlyEqual(SupportThreat.Distance, BestUnderCapacityThreat->Distance, 0.01f) &&
+                        SupportThreat.MemberId < BestUnderCapacityThreat->MemberId)))
+            {
+                BestUnderCapacityThreat = &SupportThreat;
+            }
+        }
+        BestThreat = BestUnclaimedThreat ? BestUnclaimedThreat : BestUnderCapacityThreat;
+        if (BestThreat)
+        {
+            PreferredFireTargets.Add(SupportId, BestThreat->MemberId);
+            FireEligibility.Add(SupportId, true);
+            RecordThreatResponse(BestThreat->MemberId);
         }
     }
 
     // The mover normally stays off the firing schedule while its partner covers it.
-    // If the mover sees a threat that the assigned supporter cannot engage, allow
-    // the mover to defend itself instead of silently ignoring an uncovered flank.
-    for (const TPair<FGuid, EM2CoordinationRole>& RolePair : Roles)
+    // If a shared contact is not assigned to its supporter,
+    // allow bounded self-defense regardless of which direction the threat approaches.
+    for (const FGuid& MoverId : RoleMembers)
     {
-        if (RolePair.Value != EM2CoordinationRole::Mover)
+        if (Roles.FindRef(MoverId) != EM2CoordinationRole::Mover)
         {
             continue;
         }
 
-        const FGuid MoverId = RolePair.Key;
         const FGuid SupportId = Partners.FindRef(MoverId);
         const FM2LocalUnitObservation* MoverObservation = Observations.Find(MoverId);
-        const FM2LocalUnitObservation* SupportObservation = Observations.Find(SupportId);
         const FUnitSimulationSnapshot* MoverSample = Samples.FindByPredicate(
             [&MoverId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == MoverId; });
-        const FUnitSimulationSnapshot* SupportSample = Samples.FindByPredicate(
-            [&SupportId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == SupportId; });
-        if (!SupportId.IsValid() || !MoverObservation || !SupportObservation || !MoverSample || !SupportSample ||
+        if (!SupportId.IsValid() || !MoverObservation || !MoverSample ||
             !FMath::IsFinite(MoverSample->Equipment.Range) || MoverSample->Equipment.Range <= 0.f)
         {
             continue;
         }
 
-        for (const FM2LocalObservedMember& Threat : MoverObservation->VisibleEnemies)
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        for (const FM2LocalObservedMember& Threat : MoverObservation->LocallyVisibleEnemies)
         {
             const float SelfDefenseRange = FMath::Min(MoverSample->Equipment.Range,
                 Configuration.UncoveredMoverSelfDefenseRange);
-            if (!Threat.MemberId.IsValid() || Threat.Distance > SelfDefenseRange)
+            if (!Threat.MemberId.IsValid() || RespondersPerThreat.FindRef(Threat.MemberId) >= MaximumRespondersPerThreat ||
+                Threat.Distance > SelfDefenseRange)
             {
                 continue;
             }
 
-            const FVector ExpectedForward =
-                (MoverObservation->ExpectedThreatLocation - MoverSample->Location).GetSafeNormal2D();
-            const FVector ThreatDirection = (Threat.Location - MoverSample->Location).GetSafeNormal2D();
-            if (!MoverObservation->bHasExpectedThreatDirection || ExpectedForward.IsNearlyZero() ||
-                FVector::DotProduct(ExpectedForward, ThreatDirection) >= 0.f)
-            {
-                // Extended-range self-defense is reserved for a threat behind the
-                // member's current attack direction. Frontal engagements stay on
-                // their established support schedule.
-                continue;
-            }
-
-            const FM2LocalObservedMember* SupportThreat = SupportObservation->VisibleEnemies.FindByPredicate(
-                [&Threat](const FM2LocalObservedMember& Candidate)
-                {
-                    return Candidate.MemberId == Threat.MemberId;
-                });
-            if (SupportThreat && SupportThreat->Distance <= SupportSample->Equipment.Range)
+            const bool bSupportCanCoverThreat = FireEligibility.FindRef(SupportId) &&
+                PreferredFireTargets.FindRef(SupportId) == Threat.MemberId;
+            if (bSupportCanCoverThreat)
             {
                 continue;
             }
-
+            if (!BestThreat || Threat.Distance < BestThreat->Distance ||
+                (FMath::IsNearlyEqual(Threat.Distance, BestThreat->Distance, 0.01f) &&
+                    Threat.MemberId < BestThreat->MemberId))
+            {
+                BestThreat = &Threat;
+            }
+        }
+        if (BestThreat)
+        {
             FireEligibility.Add(MoverId, true);
-            PreferredFireTargets.Add(MoverId, Threat.MemberId);
-            break;
+            PreferredFireTargets.Add(MoverId, BestThreat->MemberId);
+            RecordThreatResponse(BestThreat->MemberId);
         }
     }
 
-    // A member outside every local support pair still needs close-range self-defense;
-    // this narrower exception preserves the established C3 fire schedule.
+    // The battalion commander assigns unpaired members from shared current contacts.
+    // Prefer uncovered targets first; at most two available members respond to each.
+    TArray<const FUnitSimulationSnapshot*> UnpairedMembers;
     for (const FUnitSimulationSnapshot& Sample : Samples)
     {
         if (!Sample.MemberId.IsValid() || Sample.CurrentHealth <= 0.f ||
@@ -271,7 +292,16 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         {
             continue;
         }
+        UnpairedMembers.Add(&Sample);
+    }
+    UnpairedMembers.Sort([](const FUnitSimulationSnapshot& Left, const FUnitSimulationSnapshot& Right)
+    {
+        return Left.MemberId < Right.MemberId;
+    });
 
+    for (const FUnitSimulationSnapshot* SamplePtr : UnpairedMembers)
+    {
+        const FUnitSimulationSnapshot& Sample = *SamplePtr;
         const FM2LocalUnitObservation* Observation = Observations.Find(Sample.MemberId);
         if (!Observation)
         {
@@ -279,18 +309,45 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         }
         const float SelfDefenseRange = FMath::Min(Sample.Equipment.Range,
             Configuration.UncoveredThreatSelfDefenseRange);
-        for (const FM2LocalObservedMember& Threat : Observation->VisibleEnemies)
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
+        const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
+        for (const FM2LocalObservedMember& Threat : Observation->LocallyVisibleEnemies)
         {
-            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange)
+            const int32 Responders = RespondersPerThreat.FindRef(Threat.MemberId);
+            if (Threat.MemberId.IsValid() && Responders < MaximumRespondersPerThreat &&
+                Threat.Distance <= SelfDefenseRange &&
+                (!BestThreat || Threat.Distance < BestThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestThreat->MemberId)))
             {
-                FireEligibility.Add(Sample.MemberId, true);
-                PreferredFireTargets.Add(Sample.MemberId, Threat.MemberId);
-                break;
+                BestThreat = &Threat;
+            }
+            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange && Responders < MaximumRespondersPerThreat &&
+                Responders == 0 &&
+                (!BestUnclaimedThreat || Threat.Distance < BestUnclaimedThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestUnclaimedThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestUnclaimedThreat->MemberId)))
+            {
+                BestUnclaimedThreat = &Threat;
+            }
+            else if (Threat.MemberId.IsValid() && Responders > 0 && Responders < MaximumRespondersPerThreat &&
+                Threat.Distance <= SelfDefenseRange &&
+                (!BestUnderCapacityThreat || Threat.Distance < BestUnderCapacityThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestUnderCapacityThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestUnderCapacityThreat->MemberId)))
+            {
+                BestUnderCapacityThreat = &Threat;
             }
         }
+        BestThreat = BestUnclaimedThreat ? BestUnclaimedThreat : BestUnderCapacityThreat;
+        if (BestThreat)
+        {
+            FireEligibility.Add(Sample.MemberId, true);
+            PreferredFireTargets.Add(Sample.MemberId, BestThreat->MemberId);
+            RecordThreatResponse(BestThreat->MemberId);
+        }
     }
-
-    RoleMembers.Sort([](const FGuid& Left, const FGuid& Right) { return Left < Right; });
 
     // Emit only directed signals whose source is present in the observer's C1 ally view.
     for (const FGuid& MemberA : RoleMembers)

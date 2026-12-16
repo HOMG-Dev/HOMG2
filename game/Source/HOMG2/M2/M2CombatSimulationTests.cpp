@@ -58,6 +58,7 @@ void AddVisibleSnapshot(FM2LocalUnitObservation& Observation, const FUnitSimulat
     Visible.Location = Unit.Location;
     Visible.Distance = FVector::Dist(Observation.ObserverLocation, Unit.Location);
     Observation.VisibleEnemies.Add(Visible);
+    Observation.LocallyVisibleEnemies.Add(Visible);
 }
 
 void AddVisibleUnit(FM2LocalUnitObservation& Observation, UUnitModel* UnitModel, const FGuid& MemberId)

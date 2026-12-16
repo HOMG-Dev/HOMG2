@@ -68,7 +68,7 @@ const fields = ['借掩体','交替覆盖','撤退和重组'].map(title => {
 });
 el('export').onclick = () => {
   const text = fields.map(({title,note}) => `**${title}**\n${note.value.trim() || '待反馈'}`);
-  el('draft').value = [`观战记录 · ${new Date().toLocaleDateString('zh-CN')} · f4e0b35`, ...text].join('\n\n');
+  el('draft').value = [`观战记录 · ${new Date().toLocaleDateString('zh-CN')} · PR #116 shared-intel build`, ...text].join('\n\n');
   el('draft').select();
 };
 load();

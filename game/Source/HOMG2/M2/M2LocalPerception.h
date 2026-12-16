@@ -80,6 +80,9 @@ struct HOMG2_API FM2LocalUnitObservation
     int32 AtProtectedApproachCount = 0;
     FString CoverageDiagnostic;
     TArray<FM2LocalEnemyObservation> EnemyObservations;
+    // Direct per-unit LOS results stay separate from battalion-shared current contacts.
+    TArray<FM2LocalObservedMember> LocallyVisibleEnemies;
+    // Current enemy contacts seen by any living member of this battalion.
     TArray<FM2LocalObservedMember> VisibleEnemies;
     TArray<FM2LocalObservedMember> Allies;
     TArray<FM2LocalCandidate> Candidates;

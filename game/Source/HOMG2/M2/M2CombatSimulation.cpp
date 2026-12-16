@@ -378,7 +378,9 @@ bool UM2CombatSimulationSubsystem::ProcessFire(int32 StepIndex, uint32 StepSeed,
         const FGuid* PreferredTargetId = PreferredFireTargets
             ? PreferredFireTargets->Find(Shooter->MemberId) : nullptr;
         const float RangeSquared = FMath::Square(Equipment.Range);
-        for (const FM2LocalObservedMember& Visible : Observation->VisibleEnemies)
+        // Battalion intel gives the shooter a target to move toward, but only the
+        // shooter's own clear sight line authorizes direct fire from this position.
+        for (const FM2LocalObservedMember& Visible : Observation->LocallyVisibleEnemies)
         {
             if (!Visible.MemberId.IsValid() || SeenVisibleIds.Contains(Visible.MemberId) ||
                 (PreferredTargetId && Visible.MemberId != *PreferredTargetId))

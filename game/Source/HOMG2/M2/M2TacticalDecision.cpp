@@ -388,7 +388,29 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         {
             return E.Action == EM2LocalCandidateKind::SeekCover && E.CoverId.IsValid();
         });
+        const bool bAssignedFireSupport = CoordinationSubsystem &&
+            CoordinationSubsystem->GetRole(Sample.MemberId) == EM2CoordinationRole::FireSupport;
+        const bool bHasLocalShootableThreat = Observation && Sample.Equipment.Range > 0.f &&
+            Observation->LocallyVisibleEnemies.ContainsByPredicate([&Sample](const FM2LocalObservedMember& Threat)
+            {
+                return Threat.Distance <= Sample.Equipment.Range;
+            });
+        const bool bSupportMovingToCommittedCover =
+            State.Current.Action == EM2LocalCandidateKind::SeekCover &&
+            State.Current.CoverId.IsValid() &&
+            FVector::DistSquared2D(Sample.Location, State.Current.GoalLocation) >
+                FMath::Square(Configuration.OrderArrivalTolerance);
+        const bool bAssignedFireTarget = bAssignedFireSupport && CoordinationSubsystem &&
+            CoordinationSubsystem->IsFireEligible(Sample.MemberId);
+        const auto* SupportStation = bAssignedFireTarget && bHasLocalShootableThreat &&
+            !bSupportMovingToCommittedCover
+            ? Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
+                {
+                    return E.Action == EM2LocalCandidateKind::Hold;
+                })
+            : nullptr;
         const bool bPreferCover = bContact && AvailableCover &&
+            (!bAssignedFireTarget || !bHasLocalShootableThreat) &&
             (Build.Best.Action == EM2LocalCandidateKind::Hold ||
              Build.Best.Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
              Build.Best.Action == EM2LocalCandidateKind::Advance);
@@ -460,6 +482,13 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         {
             Selected = Build.Best;
         }
+        else if (SupportStation)
+        {
+            // A designated supporter stays in place and remains eligible to cover
+            // its mover. Only a real pressure retreat can pull it off this station.
+            Selected = *SupportStation;
+            bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
+        }
         else if (CommittedCover && PreviousAction != EM2LocalCandidateKind::PeekFromCover)
         {
             Selected = *CommittedCover;
@@ -529,6 +558,11 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
             State.CoverCommitUntilStep = StepIndex + Configuration.CoverCommitSteps;
         }
         else if (Selected.Action == EM2LocalCandidateKind::Disengage)
+        {
+            State.CommittedCoverId.Invalidate();
+            State.CoverCommitUntilStep = INDEX_NONE;
+        }
+        else if (bAssignedFireSupport && Selected.Action == EM2LocalCandidateKind::Hold)
         {
             State.CommittedCoverId.Invalidate();
             State.CoverCommitUntilStep = INDEX_NONE;
