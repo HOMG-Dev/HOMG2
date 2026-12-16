@@ -383,11 +383,26 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
 
         // Filtering can remove the original winner. Only choose from live, unclaimed slots.
         Build.Best = Build.Evaluations[0];
-        const bool bContact = Observation->bHasExpectedThreatDirection && !Observation->VisibleEnemies.IsEmpty();
+        // Actual battalion contact always triggers cover seeking. Formation-lane
+        // orders may add a threat direction, but must not gate this response.
+        const bool bContact = !Observation->VisibleEnemies.IsEmpty() || Observation->bHasLocalOccludedThreat;
         const auto* AvailableCover = Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
         {
             return E.Action == EM2LocalCandidateKind::SeekCover && E.CoverId.IsValid();
         });
+        const bool bAtProtectedCover = Observation->AtProtectedApproachCount > 0;
+        const bool bHasCoverApproach = AvailableCover != nullptr;
+        const bool bCurrentCoverRouteStillFeasible = State.Current.bValid &&
+            (State.Current.Action == EM2LocalCandidateKind::SeekCover ||
+             State.Current.Action == EM2LocalCandidateKind::PeekFromCover) &&
+            State.Current.CoverId.IsValid() &&
+            Build.Evaluations.ContainsByPredicate([&State](const FM2TacticalActionEvaluation& E)
+            {
+                return E.Action == EM2LocalCandidateKind::SeekCover && E.bFeasible &&
+                    E.CoverId == State.Current.CoverId;
+            });
+        const bool bMustReachCover = bContact && bHasCoverApproach && !bAtProtectedCover &&
+            !bCurrentCoverRouteStillFeasible;
         const bool bAssignedFireSupport = CoordinationSubsystem &&
             CoordinationSubsystem->GetRole(Sample.MemberId) == EM2CoordinationRole::FireSupport;
         const bool bHasLocalShootableThreat = Observation && Sample.Equipment.Range > 0.f &&
@@ -403,17 +418,18 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         const bool bAssignedFireTarget = bAssignedFireSupport && CoordinationSubsystem &&
             CoordinationSubsystem->IsFireEligible(Sample.MemberId);
         const auto* SupportStation = bAssignedFireTarget && bHasLocalShootableThreat &&
+            (!bHasCoverApproach || bAtProtectedCover) &&
             !bSupportMovingToCommittedCover
             ? Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
                 {
                     return E.Action == EM2LocalCandidateKind::Hold;
                 })
             : nullptr;
-        const bool bPreferCover = bContact && AvailableCover &&
-            (!bAssignedFireTarget || !bHasLocalShootableThreat) &&
+        const bool bPreferCover = bMustReachCover || (bContact && AvailableCover &&
+            (!bAssignedFireTarget || !bHasLocalShootableThreat || !bAtProtectedCover) &&
             (Build.Best.Action == EM2LocalCandidateKind::Hold ||
              Build.Best.Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
-             Build.Best.Action == EM2LocalCandidateKind::Advance);
+             Build.Best.Action == EM2LocalCandidateKind::Advance));
         if (bPreferCover)
         {
             Build.Best = *AvailableCover;
@@ -437,7 +453,14 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         bool bChanged = !bHadPrevious;
 
         FM2TacticalActionEvaluation Selected = RevalidatedCurrent ? *RevalidatedCurrent : Build.Best;
+        const bool bHasAlternativeFeasibleCover = State.CommittedCoverId.IsValid() &&
+            Build.Evaluations.ContainsByPredicate([&State](const FM2TacticalActionEvaluation& E)
+            {
+                return E.Action == EM2LocalCandidateKind::SeekCover && E.bFeasible &&
+                    E.CoverId.IsValid() && E.CoverId != State.CommittedCoverId;
+            });
         const bool bCoverCommitActive = bHadPrevious && !State.bRequiresReselection &&
+            !(bImmediateInvalidation && bHasAlternativeFeasibleCover) &&
             SameOrder(State.Current, *Order) && State.CommittedCoverId.IsValid() &&
             StepIndex <= State.CoverCommitUntilStep;
         const FM2TacticalActionEvaluation* CommittedCover = bCoverCommitActive
@@ -462,6 +485,13 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         const bool bNearCommittedCover = bCoverCommitActive &&
             FVector::DistSquared2D(Sample.Location, State.CommittedCoverGoal) <=
                 FMath::Square(Configuration.OrderArrivalTolerance);
+        const FM2TacticalActionEvaluation* CommittedPeek = bNearCommittedCover
+            ? Build.Evaluations.FindByPredicate([&State](const FM2TacticalActionEvaluation& E)
+                {
+                    return E.Action == EM2LocalCandidateKind::PeekFromCover &&
+                        E.CoverId == State.CommittedCoverId;
+                })
+            : nullptr;
         const bool bPeekStepComplete = bCurrentValid && PreviousAction == EM2LocalCandidateKind::PeekFromCover &&
             StepIndex > PreviousSelectedStep;
         const FM2TacticalActionEvaluation* ReturnToCover = bPeekStepComplete
@@ -489,10 +519,25 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
             Selected = *SupportStation;
             bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
         }
+        else if (bMustReachCover)
+        {
+            Selected = *AvailableCover;
+            bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
+        }
         else if (CommittedCover && PreviousAction != EM2LocalCandidateKind::PeekFromCover)
         {
-            Selected = *CommittedCover;
-            Selected.GoalLocation = State.CommittedCoverGoal;
+            if (CommittedPeek)
+            {
+                // Keep the leased slot, but expose the unit for one validated firing
+                // step once it has reached that cover's protected approach.
+                Selected = *CommittedPeek;
+                bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
+            }
+            else
+            {
+                Selected = *CommittedCover;
+                Selected.GoalLocation = State.CommittedCoverGoal;
+            }
         }
         else if (bNearCommittedCover && !CommittedCover &&
             Build.Best.Action != EM2LocalCandidateKind::Disengage)

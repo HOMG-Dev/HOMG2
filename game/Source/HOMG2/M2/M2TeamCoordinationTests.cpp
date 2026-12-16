@@ -218,7 +218,8 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
         MoverDecision.Action == EM2LocalCandidateKind::Advance ||
         MoverDecision.Action == EM2LocalCandidateKind::ApproachVisibleThreat ||
         MoverDecision.Action == EM2LocalCandidateKind::SeekCover);
-    TestEqual(TEXT("Fire supporter retains position while teammate moves"), SupportDecision.Action, EM2LocalCandidateKind::Hold);
+    TestEqual(TEXT("Fire supporter also moves to a protected position before firing"),
+        SupportDecision.Action, EM2LocalCandidateKind::SeekCover);
     if (const FM2TacticalActionEvaluation* MoverEvaluation = FindCoordinationEvaluation(
         MoverDecision, MoverDecision.Action, MoverDecision.CoverId))
     {
@@ -372,12 +373,17 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     Tactical->ResetRun();
     Coordination->UpdateCoordination(
         0, CoordinationTestStepSeed, LoneSamples, SharedOnlyContact, Tactical, nullptr);
-    TestFalse(TEXT("Shared target coordinates alone do not authorize shots through cover"),
-        Coordination->IsFireEligible(LoneMemberId));
-    TestFalse(TEXT("A second unit also waits for its own clear firing line"),
-        Coordination->IsFireEligible(SecondLoneMemberId));
+    const bool bFirstSharedResponder = Coordination->IsFireEligible(LoneMemberId);
+    const bool bSecondSharedResponder = Coordination->IsFireEligible(SecondLoneMemberId);
+    TestTrue(TEXT("Shared target coordinates assign at least one suppressive responder"),
+        bFirstSharedResponder || bSecondSharedResponder);
+    TestEqual(TEXT("Shared-contact fire remains bounded to one assigned responder"),
+        static_cast<int32>(bFirstSharedResponder) + static_cast<int32>(bSecondSharedResponder), 1);
     TestFalse(TEXT("The third unit also waits for its own clear firing line"),
         Coordination->IsFireEligible(ThirdLoneMemberId));
+    const FGuid AssignedSharedResponder = bFirstSharedResponder ? LoneMemberId : SecondLoneMemberId;
+    TestEqual(TEXT("Shared-contact suppressive fire stays assigned to the known target"),
+        Coordination->GetPreferredFireTargets().FindRef(AssignedSharedResponder), LoneThreat.MemberId);
     return true;
 }
 

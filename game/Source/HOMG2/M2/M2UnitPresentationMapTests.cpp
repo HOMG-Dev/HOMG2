@@ -38,7 +38,7 @@ namespace
 {
 const TCHAR* D3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float D3FixedStepSeconds = 0.05f;
-constexpr int32 D3ReplayStepCount = 120;
+constexpr int32 D3ReplayStepCount = 240;
 
 UWorld* FindD3PIEWorld()
 {

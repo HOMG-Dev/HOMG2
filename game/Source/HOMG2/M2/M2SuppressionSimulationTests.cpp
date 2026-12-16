@@ -249,6 +249,8 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     TestTrue(TEXT("Retreat directive forces navigation retreat"), DirectiveA->bForceRetreat && DirectiveA->bCanMove);
     TestFalse(TEXT("Retreating member does not fire"), DirectiveA->bCanFire);
     TestTrue(TEXT("Suppressed member holds but can return fire"), DirectiveB->bForceHold && DirectiveB->bCanFire);
+    TestEqual(TEXT("Suppression lowers return-fire hit probability"), DirectiveB->HitProbabilityMultiplier,
+        0.55f);
 
     const int32 FirstCoverRevision = StateA->RetreatGoalRevision;
     Samples[0].Location = BaseA;

@@ -45,6 +45,8 @@ bool UM2SuppressionSimulationSubsystem::Configure(const FM2SuppressionConfigurat
         InConfiguration.HealthPressureWeight >= 0.f && InConfiguration.ReceivedFirePressureWeight >= 0.f &&
         InConfiguration.NearbyFirePressureWeight >= 0.f &&
         InConfiguration.LocalDisadvantagePressureWeight >= 0.f && InConfiguration.SentFireEngagementWeight >= 0.f;
+    const bool bAccuracyValid = FMath::IsFinite(InConfiguration.SuppressedAccuracyMultiplier) &&
+        InConfiguration.SuppressedAccuracyMultiplier >= 0.f && InConfiguration.SuppressedAccuracyMultiplier <= 1.f;
     const bool bRangesValid = FMath::IsFinite(InConfiguration.ThreatRadius) && InConfiguration.ThreatRadius > 0.f &&
         FMath::IsFinite(InConfiguration.NearbyFireRadius) && InConfiguration.NearbyFireRadius > 0.f &&
         FMath::IsFinite(InConfiguration.RetreatArrivalTolerance) && InConfiguration.RetreatArrivalTolerance > 0.f &&
@@ -53,7 +55,7 @@ bool UM2SuppressionSimulationSubsystem::Configure(const FM2SuppressionConfigurat
         InConfiguration.ReorganizeDurationSteps > 0 && InConfiguration.ConservativeHoldDurationSteps > 0 &&
         InConfiguration.EventRingCapacity > 0;
 
-    if (!bThresholdsValid || !bWeightsValid || !bRangesValid || !bDurationsValid)
+    if (!bThresholdsValid || !bWeightsValid || !bAccuracyValid || !bRangesValid || !bDurationsValid)
     {
         if (OutDiagnostic) *OutDiagnostic = TEXT("invalid-suppression-configuration");
         bConfigured = false;
@@ -511,6 +513,12 @@ void UM2SuppressionSimulationSubsystem::RefreshDirective(const FGuid& MemberId)
         Directive.bForceRetreat = true;
         break;
     case EM2PressureState::Suppressed:
+        Directive.bCanAct = true;
+        Directive.bCanMove = false;
+        Directive.bCanFire = true;
+        Directive.bForceHold = true;
+        Directive.HitProbabilityMultiplier = Configuration.SuppressedAccuracyMultiplier;
+        break;
     case EM2PressureState::ConservativeHold:
         Directive.bCanAct = true;
         Directive.bCanMove = false;

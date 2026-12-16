@@ -139,7 +139,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         return;
     }
 
-    BuildLocalPairs(StepIndex, StepSeed, Samples, Observations, Combat);
+    BuildLocalPairs(StepIndex, StepSeed, Samples, Observations, Tactical, Combat);
     RefreshCoverLeases(StepIndex, Tactical);
 
     FireEligibility.Reset();
@@ -169,7 +169,8 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     {
         ++RespondersPerThreat.FindOrAdd(ThreatId);
     };
-    // Fire-support members select from direct sight, informed by battalion intel.
+    // Fire-support members select local or shared current contacts. Shared-only
+    // assignments are resolved as suppressive fire by the combat subsystem.
     // Spread shooters across threats first and cap any one target at two responders.
     for (const FGuid& SupportId : RoleMembers)
     {
@@ -191,7 +192,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         const FM2LocalObservedMember* BestThreat = nullptr;
         const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
         const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
-        for (const FM2LocalObservedMember& SupportThreat : SupportObservation->LocallyVisibleEnemies)
+        for (const FM2LocalObservedMember& SupportThreat : SupportObservation->VisibleEnemies)
         {
             const int32 Responders = RespondersPerThreat.FindRef(SupportThreat.MemberId);
             if (!SupportThreat.MemberId.IsValid() || SupportThreat.Distance > SupportSample->Equipment.Range ||
@@ -250,7 +251,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         }
 
         const FM2LocalObservedMember* BestThreat = nullptr;
-        for (const FM2LocalObservedMember& Threat : MoverObservation->LocallyVisibleEnemies)
+        for (const FM2LocalObservedMember& Threat : MoverObservation->VisibleEnemies)
         {
             const float SelfDefenseRange = FMath::Min(MoverSample->Equipment.Range,
                 Configuration.UncoveredMoverSelfDefenseRange);
@@ -312,7 +313,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         const FM2LocalObservedMember* BestThreat = nullptr;
         const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
         const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
-        for (const FM2LocalObservedMember& Threat : Observation->LocallyVisibleEnemies)
+        for (const FM2LocalObservedMember& Threat : Observation->VisibleEnemies)
         {
             const int32 Responders = RespondersPerThreat.FindRef(Threat.MemberId);
             if (Threat.MemberId.IsValid() && Responders < MaximumRespondersPerThreat &&
@@ -488,6 +489,7 @@ void UM2TeamCoordinationSubsystem::ApplyAuthoritativeAvailability(
 void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const uint32 StepSeed,
     const TConstArrayView<FUnitSimulationSnapshot> Samples,
     const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+    const UM2TacticalDecisionSubsystem* Tactical,
     const UM2CombatSimulationSubsystem* Combat)
 {
     const TMap<FGuid, EM2CoordinationRole> OldRoles = Roles;
@@ -633,7 +635,18 @@ void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const 
 
             const int32 ElapsedRoleSteps = FMath::Max(0, StepIndex - FMath::Max(0, RoleStartStep));
             const bool bEvidenceSwap = ElapsedRoleSteps >= Configuration.MinimumRoleSteps && bPairComplete;
-            const bool bMaximumDwellSwap = ElapsedRoleSteps >= Configuration.MaximumRoleSteps;
+            const FGuid CurrentSupportId = RoleA == EM2CoordinationRole::FireSupport
+                ? Pair.MemberA : Pair.MemberB;
+            const FM2TacticalActionDecision* SupportDecision = Tactical
+                ? Tactical->GetDecision(CurrentSupportId) : nullptr;
+            const FM2LocalUnitObservation* SupportObservation = Observations.Find(CurrentSupportId);
+            const bool bSupportStillMovingToCover = SupportDecision && SupportObservation &&
+                SupportDecision->Action == EM2LocalCandidateKind::SeekCover &&
+                SupportDecision->CoverId.IsValid() &&
+                FVector::DistSquared2D(SupportObservation->ObserverLocation, SupportDecision->GoalLocation) >
+                    FMath::Square(100.f);
+            const bool bMaximumDwellSwap = ElapsedRoleSteps >= Configuration.MaximumRoleSteps &&
+                !bSupportStillMovingToCover;
             if (bEvidenceSwap || bMaximumDwellSwap)
             {
                 RoleA = RoleA == EM2CoordinationRole::Mover

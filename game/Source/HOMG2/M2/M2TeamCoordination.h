@@ -184,6 +184,7 @@ private:
     void BuildLocalPairs(int32 StepIndex, uint32 StepSeed,
         TConstArrayView<FUnitSimulationSnapshot> Samples,
         const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+        const UM2TacticalDecisionSubsystem* Tactical,
         const UM2CombatSimulationSubsystem* Combat);
     bool IsLocalAlly(const FM2LocalUnitObservation& Observation, const FGuid& AllyId,
         const FGuid& ObserverId) const;

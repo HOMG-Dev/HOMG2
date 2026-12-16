@@ -624,17 +624,9 @@ void UM2LocalPerceptionSubsystem::BuildCandidates(FM2LocalUnitObservation& Obser
     {
         ++Observation.PotentialCoverCount;
         if (Candidate.bHasFiringLocation) ++Observation.FiringPositionCount;
-        const float ObservedWeaponRange = ObserverSample
-            ? FMath::Max(ObserverSample->Equipment.Range, 0.f) : 0.f;
-        const bool bFiringPositionInRange = Candidate.bHasFiringLocation && ObservedWeaponRange > 0.f &&
-            FVector::Dist2D(Candidate.FiringLocation, NearestThreat.Location) <= ObservedWeaponRange;
-        // Autonomous contact orders advance to the effective engagement band first.
-        // Occupying a distant cover with no reachable firing point would pin both sides
-        // behind separate lines and prevent the contact from ever developing.
-        if (Observation.bHasExpectedThreatDirection && !bFiringPositionInRange)
-        {
-            continue;
-        }
+        // Contact doctrine is cover-first even when a protected peek is not yet
+        // inside weapon range. A unit can occupy this cover and use battalion
+        // coordinates for suppressive fire while it waits for a better lane.
         AddCandidate(Observation, EM2LocalCandidateKind::SeekCover, Candidate.ApproachLocation, true,
             FString::Printf(TEXT("seek-cover:blocks-visible-threat:%s:%s"),
                 *Candidate.CoverId.ToString(EGuidFormats::Short),

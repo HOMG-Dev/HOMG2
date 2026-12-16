@@ -175,9 +175,12 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         MemberId, BattalionId, EUnitTeam::Vanguard, FVector(0.f, 0.f, 60.f), 60.f);
     TArray<FUnitSimulationSnapshot> Samples{Sample};
     const FM2LocalUnitObservation Observation = MakeUtilityObservation(Sample, CoverA, CoverB, true, true);
+    FM2LocalUnitObservation NoContactObservation = Observation;
+    NoContactObservation.VisibleEnemies.Reset();
+    NoContactObservation.bHasLocalOccludedThreat = false;
 
     TMap<FGuid, FM2LocalUnitObservation> Observations;
-    Observations.Add(MemberId, Observation);
+    Observations.Add(MemberId, NoContactObservation);
     const FVector OrderTarget(1800.f, 0.f, 60.f);
 
     Utility->ResetRun();
@@ -261,6 +264,7 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     }
 
     Utility->ResetRun();
+    Observations.Add(MemberId, Observation);
     if (!TestTrue(TEXT("Set conservative order"),
         Utility->SetBattalionOrders({MakeOrder(BattalionId, OrderTarget, EM2TacticalPreference::Conservative)})))
     {

@@ -547,7 +547,9 @@ int32 FC4SuppressionPIEScenarioCommand::CountShooterProjectiles(const FGuid& Sho
 
 bool FC4SuppressionPIEScenarioCommand::RunUntilPressure()
 {
-    for (int32 Attempt = 0; Attempt < 8; ++Attempt)
+    // The live-fire pressure fixture now obeys the same cover-first rule as
+    // production, so let both sides reach protected firing positions first.
+    for (int32 Attempt = 0; Attempt < 80; ++Attempt)
     {
         Advance(1);
         if (const FM2SuppressionUnitState* State = Suppression->GetUnitState(PressureIds[0]))
@@ -676,21 +678,24 @@ bool FC4SuppressionPIEScenarioCommand::RunUntilStableReorganization()
 
 bool FC4SuppressionPIEScenarioCommand::RunUntilReengagement()
 {
-    for (int32 Step = 0; Step < 20; ++Step)
+    for (int32 Step = 0; Step < 100; ++Step)
     {
         Advance(1);
         const FM2SuppressionUnitState* State = Suppression->GetUnitState(PressureIds[0]);
-        if (!State)
+        const FM2PressureDirective* Directive = Suppression->GetDirective(PressureIds[0]);
+        const FM2LocalUnitObservation* Observation = Perception->GetObservation(PressureIds[0]);
+        if (!State || !Directive)
         {
             return false;
         }
-        if (State->State == EM2PressureState::Disengaging ||
-            State->State == EM2PressureState::Suppressed)
+        // Reaching Disengaging again means the returning threat still overwhelms
+        // the unit; it is not re-engagement. Wait until pressure policy permits
+        // fire and C1 confirms the threat is visible from the current position.
+        if (Directive->bCanFire && Observation && !Observation->VisibleEnemies.IsEmpty() &&
+            State->State != EM2PressureState::Disengaging &&
+            State->State != EM2PressureState::Incapacitated)
         {
-            if (State->State == EM2PressureState::Disengaging)
-            {
-                ++RunEvidence.ReengagedEvents;
-            }
+            ++RunEvidence.ReengagedEvents;
             return true;
         }
     }
@@ -868,13 +873,54 @@ bool FC4SuppressionPIEScenarioCommand::Update()
         {
             return true;
         }
-        Advance(4);
+        Advance(40);
         if (!ReadUnit(PressureIds[0], UnitState))
         {
             return true;
         }
         RunEvidence.OrganizationAfterReengage = UnitState.CurrentOrganization;
         RunEvidence.ReorganizeFireEvents = CountShooterProjectiles(PressureIds[0], ReengageStartStep);
+        if (RunEvidence.ReorganizeFireEvents == 0)
+        {
+            const FM2SuppressionUnitState* DebugPressure = Suppression->GetUnitState(PressureIds[0]);
+            const FM2PressureDirective* DebugDirective = Suppression->GetDirective(PressureIds[0]);
+            const FM2LocalUnitObservation* DebugObservation = Perception->GetObservation(PressureIds[0]);
+            const FM2TacticalActionDecision* DebugDecision = Tactical->GetDecision(PressureIds[0]);
+            FString CandidateSummary;
+            if (DebugObservation)
+            {
+                for (const FM2LocalCandidate& Candidate : DebugObservation->Candidates)
+                {
+                    if (Candidate.Kind == EM2LocalCandidateKind::SeekCover ||
+                        Candidate.Kind == EM2LocalCandidateKind::PeekFromCover)
+                    {
+                        CandidateSummary += FString::Printf(TEXT(" %s:%s:%s"),
+                            Candidate.Kind == EM2LocalCandidateKind::SeekCover ? TEXT("cover") : TEXT("peek"),
+                            *Candidate.CoverId.ToString(EGuidFormats::Short),
+                            Candidate.bFeasible ? TEXT("ok") : TEXT("no"));
+                    }
+                }
+            }
+            FString ShooterDiagnostics;
+            for (const FM2CombatDiagnostic& Diagnostic : Combat->GetDiagnostics())
+            {
+                if (Diagnostic.ShooterId == PressureIds[0] && Diagnostic.StepIndex >= ReengageStartStep)
+                {
+                    ShooterDiagnostics += FString::Printf(TEXT(" s%d:%s:%s"), Diagnostic.StepIndex,
+                        *UM2CombatSimulationSubsystem::DiagnosticCodeText(Diagnostic.Code), *Diagnostic.Detail);
+                }
+            }
+            Test.AddInfo(FString::Printf(
+                TEXT("C4 reengagement debug: start=%d end=%d pos=(%.1f,%.1f) state=%s pressure=%.3f directiveFire=%d action=%s localVisible=%d battalionVisible=%d candidates=%s diagnostics=%s"),
+                ReengageStartStep, Simulation->GetStepIndex(), UnitState.Location.X, UnitState.Location.Y,
+                DebugPressure ? *UM2SuppressionSimulationSubsystem::StateText(DebugPressure->State) : TEXT("missing"),
+                DebugPressure ? DebugPressure->Evidence.PressureScore : -1.f,
+                DebugDirective && DebugDirective->bCanFire ? 1 : 0,
+                DebugDecision ? *FString::FromInt(static_cast<int32>(DebugDecision->Action)) : TEXT("missing"),
+                DebugObservation ? DebugObservation->LocallyVisibleEnemies.Num() : -1,
+                DebugObservation ? DebugObservation->VisibleEnemies.Num() : -1,
+                *CandidateSummary, *ShooterDiagnostics));
+        }
         if (!Test.TestTrue(TEXT("C4 PIE reorganized member fires after pressure clears"),
                 RunEvidence.ReorganizeFireEvents > 0) ||
             !Test.TestTrue(TEXT("C4 PIE re-engagement does not refill organization"),

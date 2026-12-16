@@ -253,10 +253,11 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
     Order.bUseFormationLanes = true;
     Utility->SetBattalionOrders({Order});
 
-    auto MakeContactObservation = [&](const FVector& Location)
+    auto MakeContactObservation = [&](const FVector& Location, const bool bIncludePeek = true)
     {
         FM2LocalUnitObservation Observation = MakeOrderingObservation(Sample);
         Observation.ObserverLocation = Location;
+        Observation.bHasExpectedThreatDirection = true;
         FM2LocalObservedMember Enemy;
         Enemy.MemberId = OrderingGuid(0xD3000203u);
         Enemy.Team = EUnitTeam::Opposition;
@@ -271,20 +272,23 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
         Seek.bNavigationProjected = true;
         Seek.bCompletePath = true;
         Observation.Candidates.Add(Seek);
-        FM2LocalCandidate Peek;
-        Peek.Kind = EM2LocalCandidateKind::PeekFromCover;
-        Peek.Location = FVector(0.f, 200.f, 60.f);
-        Peek.CoverId = CoverId;
-        Peek.RelatedMemberId = Enemy.MemberId;
-        Peek.bFeasible = true;
-        Peek.bNavigationProjected = true;
-        Peek.bCompletePath = true;
-        Observation.Candidates.Add(Peek);
+        if (bIncludePeek)
+        {
+            FM2LocalCandidate Peek;
+            Peek.Kind = EM2LocalCandidateKind::PeekFromCover;
+            Peek.Location = FVector(0.f, 200.f, 60.f);
+            Peek.CoverId = CoverId;
+            Peek.RelatedMemberId = Enemy.MemberId;
+            Peek.bFeasible = true;
+            Peek.bNavigationProjected = true;
+            Peek.bCompletePath = true;
+            Observation.Candidates.Add(Peek);
+        }
         return Observation;
     };
 
     TMap<FGuid, FM2LocalUnitObservation> Observations;
-    Observations.Add(MemberId, MakeContactObservation(Sample.Location));
+    Observations.Add(MemberId, MakeContactObservation(Sample.Location, false));
     Utility->UpdateDecisions(1, 0xD3000301u, Samples, Observations);
     const FM2TacticalActionDecision* First = Utility->GetDecision(MemberId);
     if (!TestNotNull(TEXT("First cover decision exists"), First)) return false;
@@ -295,18 +299,27 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
             Evaluation.Score, Evaluation.GoalLocation.X, Evaluation.GoalLocation.Y,
             *Evaluation.CoverId.ToString(EGuidFormats::Short)));
     }
-    TestEqual(TEXT("Covered unit briefly peeks to fire"), First->Action, EM2LocalCandidateKind::PeekFromCover);
+    TestEqual(TEXT("Unit first reaches and commits to the protected cover approach"),
+        First->Action, EM2LocalCandidateKind::SeekCover);
+
+    Observations.Reset();
+    Observations.Add(MemberId, MakeContactObservation(Sample.Location));
+    Utility->UpdateDecisions(2, 0xD3000302u, Samples, Observations);
+    const FM2TacticalActionDecision* Second = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Firing peek decision exists"), Second)) return false;
+    TestEqual(TEXT("Cover commitment allows one validated firing peek"),
+        Second->Action, EM2LocalCandidateKind::PeekFromCover);
 
     Sample.Location = FVector(0.f, 200.f, 60.f);
     Samples[0] = Sample;
     Observations.Reset();
     Observations.Add(MemberId, MakeContactObservation(Sample.Location));
-    Utility->UpdateDecisions(2, 0xD3000302u, Samples, Observations);
-    const FM2TacticalActionDecision* Second = Utility->GetDecision(MemberId);
-    if (!TestNotNull(TEXT("Return decision exists"), Second)) return false;
+    Utility->UpdateDecisions(3, 0xD3000303u, Samples, Observations);
+    const FM2TacticalActionDecision* Third = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Return decision exists"), Third)) return false;
     TestEqual(TEXT("One-step firing peek returns behind the same cover"),
-        Second->Action, EM2LocalCandidateKind::SeekCover);
-    TestEqual(TEXT("Return uses the leased cover"), Second->CoverId, CoverId);
+        Third->Action, EM2LocalCandidateKind::SeekCover);
+    TestEqual(TEXT("Return uses the leased cover"), Third->CoverId, CoverId);
 
     // A transiently different approach point for the same cover must not reverse the
     // route mid-step, and a one-step visibility/candidate gap must retain the commitment.
@@ -320,24 +333,24 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
         }
     }
     Observations.Add(MemberId, Retargeted);
-    Utility->UpdateDecisions(3, 0xD3000303u, Samples, Observations);
-    const FM2TacticalActionDecision* Third = Utility->GetDecision(MemberId);
-    if (!TestNotNull(TEXT("Committed cover decision survives retargeting"), Third)) return false;
+    Utility->UpdateDecisions(4, 0xD3000304u, Samples, Observations);
+    const FM2TacticalActionDecision* Fourth = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Committed cover decision survives retargeting"), Fourth)) return false;
     TestEqual(TEXT("Transient approach change keeps the committed cover action"),
-        Third->Action, EM2LocalCandidateKind::SeekCover);
+        Fourth->Action, EM2LocalCandidateKind::SeekCover);
     TestTrue(TEXT("Transient approach change keeps the original committed goal"),
-        FVector::DistSquared2D(Third->GoalLocation, FVector(0.f, 0.f, 60.f)) < FMath::Square(1.f));
+        FVector::DistSquared2D(Fourth->GoalLocation, FVector(0.f, 0.f, 60.f)) < FMath::Square(1.f));
 
     FM2LocalUnitObservation BriefGap = MakeOrderingObservation(Sample);
     BriefGap.ObserverLocation = Sample.Location;
     Observations.Reset();
     Observations.Add(MemberId, BriefGap);
-    Utility->UpdateDecisions(4, 0xD3000304u, Samples, Observations);
-    const FM2TacticalActionDecision* Fourth = Utility->GetDecision(MemberId);
-    if (!TestNotNull(TEXT("Committed cover survives a brief candidate gap"), Fourth)) return false;
+    Utility->UpdateDecisions(5, 0xD3000305u, Samples, Observations);
+    const FM2TacticalActionDecision* Fifth = Utility->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Committed cover survives a brief candidate gap"), Fifth)) return false;
     TestEqual(TEXT("Brief candidate gap does not switch a moving unit to Hold"),
-        Fourth->Action, EM2LocalCandidateKind::SeekCover);
-    TestEqual(TEXT("Brief candidate gap retains the committed cover id"), Fourth->CoverId, CoverId);
+        Fifth->Action, EM2LocalCandidateKind::SeekCover);
+    TestEqual(TEXT("Brief candidate gap retains the committed cover id"), Fifth->CoverId, CoverId);
     return true;
 }
 

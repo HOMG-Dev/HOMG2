@@ -27,7 +27,9 @@ namespace
 {
 const TCHAR* C3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float C3FixedStepSeconds = 0.05f;
-constexpr int32 C3StepCount = 18;
+// Current-contact doctrine deliberately sends units to protected approaches
+// before they can fire; allow the movement phase to complete before scoring support.
+constexpr int32 C3StepCount = 100;
 constexpr int32 C3SeedCount = 3;
 
 UWorld* FindC3PIEWorld()
@@ -257,7 +259,9 @@ private:
         TacticalConfiguration.DecisionRingCapacity = 8192;
         FM2TeamCoordinationConfiguration CoordinationConfiguration;
         CoordinationConfiguration.MinimumRoleSteps = 3;
-        CoordinationConfiguration.MaximumRoleSteps = 9;
+        // Give movers/supporters time to reach protected cover positions and
+        // complete an observed suppression volley before dwell-based rotation.
+        CoordinationConfiguration.MaximumRoleSteps = 36;
         CoordinationConfiguration.CoverLeaseSteps = 6;
         CoordinationConfiguration.EventRingCapacity = 8192;
         FM2CombatSimulationConfiguration CombatConfiguration;
@@ -412,28 +416,6 @@ private:
         Tactical->SetBattalionOrders(Orders);
     }
 
-    bool TargetPairSignal(const FM2TeamCoordinationSignal& Signal) const
-    {
-        return (Signal.ObserverId == FriendA && Signal.SourceMemberId == FriendB) ||
-            (Signal.ObserverId == FriendB && Signal.SourceMemberId == FriendA);
-    }
-
-    bool PairActuallyMoved(int32 EvidenceStep) const
-    {
-        const TMap<FGuid, FVector>* Before = ActualLocationsByStep.Find(EvidenceStep - 1);
-        const TMap<FGuid, FVector>* After = ActualLocationsByStep.Find(EvidenceStep);
-        if (!Before || !After)
-        {
-            return false;
-        }
-        const FVector* BeforeA = Before->Find(FriendA);
-        const FVector* BeforeB = Before->Find(FriendB);
-        const FVector* AfterA = After->Find(FriendA);
-        const FVector* AfterB = After->Find(FriendB);
-        return (BeforeA && AfterA && FVector::DistSquared2D(*BeforeA, *AfterA) > 1.f) ||
-            (BeforeB && AfterB && FVector::DistSquared2D(*BeforeB, *AfterB) > 1.f);
-    }
-
     FC3RunResult RunOne(uint32 Seed, bool bSignalsEnabled)
     {
         FC3RunResult Result;
@@ -522,7 +504,7 @@ private:
         TSet<int32> SwapSteps;
         for (const FM2TeamCoordinationSignal& Signal : Coordination->GetSignalRing())
         {
-            if (!TargetPairSignal(Signal))
+            if (!Signal.PartnerId.IsValid() || Signal.Role == EM2CoordinationRole::None)
             {
                 continue;
             }
@@ -543,13 +525,17 @@ private:
             {
                 ++Result.PairCompleteSignals;
                 const int32 EvidenceStep = Signal.StepIndex - 1;
-                const FM2CombatDamageEvent* Damage = Combat->GetDamageEvents().FindByPredicate(
-                    [&Signal, EvidenceStep](const FM2CombatDamageEvent& DamageEvent)
+                const FM2CombatProjectileEvent* Projectile = Combat->GetProjectileEvents().FindByPredicate(
+                    [&Signal, EvidenceStep](const FM2CombatProjectileEvent& Event)
                     {
-                        return DamageEvent.StepIndex == EvidenceStep &&
-                            DamageEvent.DamageEventId == Signal.D1DamageEventId;
+                        return Event.StepIndex == EvidenceStep && Event.ProjectileId == Signal.D1ProjectileId &&
+                            Event.PrimaryTargetId == Signal.FireTargetId &&
+                            Event.Outcome != EM2CombatOutcome::Blocked;
                     });
-                if (Damage && PairActuallyMoved(EvidenceStep))
+                // Support can be an intentional no-damage suppressive round. The
+                // acceptance proves the actual projectile and movement event, not
+                // a damage event that suppressive fire is designed to avoid.
+                if (Projectile && Signal.bActualMovementPreviousStep)
                 {
                     ++Result.ValidD1CoverageSignals;
                 }
