@@ -355,12 +355,12 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
         TestEqual(TEXT("Unpaired target is the shared contact with a clear local sight line"),
             *LoneTarget, LoneThreat.MemberId);
     }
-    TestEqual(TEXT("The battalion assigns one shooter to each visible threat per fixed step"),
+    TestEqual(TEXT("The battalion assigns up to two responders to one threatening contact per fixed step"),
         static_cast<int32>(Coordination->IsFireEligible(LoneMemberId)) +
             static_cast<int32>(Coordination->IsFireEligible(SecondLoneMemberId)) +
             static_cast<int32>(Coordination->IsFireEligible(ThirdLoneMemberId)),
-        1);
-    TestFalse(TEXT("A second unpaired member does not duplicate the assigned shot"),
+        2);
+    TestTrue(TEXT("A second local responder may reinforce the threatened contact"),
         Coordination->IsFireEligible(SecondLoneMemberId));
     TestFalse(TEXT("A third unpaired member moves for a firing lane instead of over-concentrating"),
         Coordination->IsFireEligible(ThirdLoneMemberId));
@@ -377,13 +377,28 @@ bool FM2CoordinationRoleAndReplayTest::RunTest(const FString&)
     const bool bSecondSharedResponder = Coordination->IsFireEligible(SecondLoneMemberId);
     TestTrue(TEXT("Shared target coordinates assign at least one suppressive responder"),
         bFirstSharedResponder || bSecondSharedResponder);
-    TestEqual(TEXT("Shared-contact fire remains bounded to one assigned responder"),
-        static_cast<int32>(bFirstSharedResponder) + static_cast<int32>(bSecondSharedResponder), 1);
+    TestEqual(TEXT("Shared-contact suppression remains bounded to two assigned responders"),
+        static_cast<int32>(bFirstSharedResponder) + static_cast<int32>(bSecondSharedResponder), 2);
     TestFalse(TEXT("The third unit also waits for its own clear firing line"),
         Coordination->IsFireEligible(ThirdLoneMemberId));
     const FGuid AssignedSharedResponder = bFirstSharedResponder ? LoneMemberId : SecondLoneMemberId;
     TestEqual(TEXT("Shared-contact suppressive fire stays assigned to the known target"),
         Coordination->GetPreferredFireTargets().FindRef(AssignedSharedResponder), LoneThreat.MemberId);
+    const FGuid OtherSharedResponder = bFirstSharedResponder ? SecondLoneMemberId : LoneMemberId;
+    TestEqual(TEXT("Second suppression shooter covers the same flank instead of idling"),
+        Coordination->GetPreferredFireTargets().FindRef(OtherSharedResponder), LoneThreat.MemberId);
+
+    FM2TeamCoordinationConfiguration Limited = Coordination->GetConfiguration();
+    Limited.MaximumRespondersPerThreat = 1;
+    if (!TestTrue(TEXT("A one-responder limit can be selected"), Coordination->Configure(Limited))) return false;
+    Coordination->UpdateCoordination(
+        0, CoordinationTestStepSeed, LoneSamples, SharedOnlyContact, Tactical, nullptr);
+    TestEqual(TEXT("Configured limit also applies to shared contacts"),
+        Coordination->GetPreferredFireTargets().Num(), 1);
+    Limited.MaximumRespondersPerThreat = 0;
+    TestFalse(TEXT("Reject zero responders"), Coordination->Configure(Limited));
+    Limited.MaximumRespondersPerThreat = 13;
+    TestFalse(TEXT("Reject more responders than participants"), Coordination->Configure(Limited));
     return true;
 }
 

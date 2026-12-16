@@ -31,6 +31,10 @@ struct HOMG2_API FM2TeamCoordinationConfiguration
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1.0"))
     float UncoveredMoverSelfDefenseRange = 1800.f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination",
+        meta = (ClampMin = "1", ClampMax = "12"))
+    int32 MaximumRespondersPerThreat = 2;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1"))
     int32 MinimumRoleSteps = 3;
 

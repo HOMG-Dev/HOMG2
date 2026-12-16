@@ -38,7 +38,7 @@ namespace
 {
 const TCHAR* D3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float D3FixedStepSeconds = 0.05f;
-constexpr int32 D3ReplayStepCount = 240;
+constexpr int32 D3ReplayStepCount = 480;
 
 UWorld* FindD3PIEWorld()
 {
@@ -565,6 +565,8 @@ private:
             Out.bDebugShowedAllMarkers = Out.bDebugShowedAllMarkers ||
                 AreAllMarkersObserverVisible(GameMode->GetM2UnitMarkers());
         }
+        if (!Test.TestEqual(TEXT("D3 replay advances the full requested fixed-step window"),
+                Simulation->GetStepIndex(), D3ReplayStepCount)) return false;
         if (!Test.TestTrue(TEXT("D4 replay keeps Opposition contacts visible"), Out.bSawVisibleEnemy) ||
             !Test.TestTrue(TEXT("D4 replay keeps all twelve markers visible"), Out.bDebugShowedAllMarkers)) return false;
         const FFieldMatchSnapshot LiveContactSnapshot = Session->GetSnapshot();

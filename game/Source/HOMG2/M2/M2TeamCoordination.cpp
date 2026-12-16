@@ -8,7 +8,6 @@ namespace
 constexpr uint32 CoordinationFnvOffset = 2166136261u;
 constexpr uint32 CoordinationFnvPrime = 16777619u;
 constexpr float MovementEvidenceThreshold = 1.f;
-constexpr int32 MaximumRespondersPerThreat = 1;
 }
 
 bool UM2TeamCoordinationSubsystem::Configure(const FM2TeamCoordinationConfiguration& InConfiguration)
@@ -18,6 +17,7 @@ bool UM2TeamCoordinationSubsystem::Configure(const FM2TeamCoordinationConfigurat
         InConfiguration.UncoveredThreatSelfDefenseRange <= 0.f ||
         !FMath::IsFinite(InConfiguration.UncoveredMoverSelfDefenseRange) ||
         InConfiguration.UncoveredMoverSelfDefenseRange <= 0.f ||
+        InConfiguration.MaximumRespondersPerThreat < 1 || InConfiguration.MaximumRespondersPerThreat > 12 ||
         InConfiguration.MinimumRoleSteps <= 0 || InConfiguration.MaximumRoleSteps < InConfiguration.MinimumRoleSteps ||
         InConfiguration.CoverLeaseSteps <= 0 || InConfiguration.EventRingCapacity <= 0 ||
         !FMath::IsFinite(InConfiguration.RoleScoreWeight) || InConfiguration.RoleScoreWeight < 0.f ||
@@ -42,6 +42,7 @@ bool UM2TeamCoordinationSubsystem::IsConfigured() const
         Configuration.UncoveredThreatSelfDefenseRange > 0.f &&
         FMath::IsFinite(Configuration.UncoveredMoverSelfDefenseRange) &&
         Configuration.UncoveredMoverSelfDefenseRange > 0.f &&
+        Configuration.MaximumRespondersPerThreat >= 1 && Configuration.MaximumRespondersPerThreat <= 12 &&
         Configuration.MinimumRoleSteps > 0 &&
         Configuration.MaximumRoleSteps >= Configuration.MinimumRoleSteps &&
         Configuration.CoverLeaseSteps > 0 &&
@@ -196,7 +197,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         {
             const int32 Responders = RespondersPerThreat.FindRef(SupportThreat.MemberId);
             if (!SupportThreat.MemberId.IsValid() || SupportThreat.Distance > SupportSample->Equipment.Range ||
-                Responders >= MaximumRespondersPerThreat)
+                Responders >= Configuration.MaximumRespondersPerThreat)
             {
                 continue;
             }
@@ -255,7 +256,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         {
             const float SelfDefenseRange = FMath::Min(MoverSample->Equipment.Range,
                 Configuration.UncoveredMoverSelfDefenseRange);
-            if (!Threat.MemberId.IsValid() || RespondersPerThreat.FindRef(Threat.MemberId) >= MaximumRespondersPerThreat ||
+            if (!Threat.MemberId.IsValid() || RespondersPerThreat.FindRef(Threat.MemberId) >= Configuration.MaximumRespondersPerThreat ||
                 Threat.Distance > SelfDefenseRange)
             {
                 continue;
@@ -283,7 +284,8 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
     }
 
     // The battalion commander assigns unpaired members from shared current contacts.
-    // Prefer uncovered targets first; at most two available members respond to each.
+    // Prefer uncovered targets first, then use the remaining configured response
+    // slot to reinforce a shared or flanking threat without forming a firing mob.
     TArray<const FUnitSimulationSnapshot*> UnpairedMembers;
     for (const FUnitSimulationSnapshot& Sample : Samples)
     {
@@ -316,7 +318,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         for (const FM2LocalObservedMember& Threat : Observation->VisibleEnemies)
         {
             const int32 Responders = RespondersPerThreat.FindRef(Threat.MemberId);
-            if (Threat.MemberId.IsValid() && Responders < MaximumRespondersPerThreat &&
+            if (Threat.MemberId.IsValid() && Responders < Configuration.MaximumRespondersPerThreat &&
                 Threat.Distance <= SelfDefenseRange &&
                 (!BestThreat || Threat.Distance < BestThreat->Distance ||
                     (FMath::IsNearlyEqual(Threat.Distance, BestThreat->Distance, 0.01f) &&
@@ -324,7 +326,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
             {
                 BestThreat = &Threat;
             }
-            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange && Responders < MaximumRespondersPerThreat &&
+            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange && Responders < Configuration.MaximumRespondersPerThreat &&
                 Responders == 0 &&
                 (!BestUnclaimedThreat || Threat.Distance < BestUnclaimedThreat->Distance ||
                     (FMath::IsNearlyEqual(Threat.Distance, BestUnclaimedThreat->Distance, 0.01f) &&
@@ -332,7 +334,7 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
             {
                 BestUnclaimedThreat = &Threat;
             }
-            else if (Threat.MemberId.IsValid() && Responders > 0 && Responders < MaximumRespondersPerThreat &&
+            else if (Threat.MemberId.IsValid() && Responders > 0 && Responders < Configuration.MaximumRespondersPerThreat &&
                 Threat.Distance <= SelfDefenseRange &&
                 (!BestUnderCapacityThreat || Threat.Distance < BestUnderCapacityThreat->Distance ||
                     (FMath::IsNearlyEqual(Threat.Distance, BestUnderCapacityThreat->Distance, 0.01f) &&
