@@ -365,6 +365,90 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2SuppressionContactRecoveryTest,
+    "HOMG2.M2.SuppressionContactRecovery", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2SuppressionContactRecoveryTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create contact recovery world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    auto* Suppression = Wrapper.GetTestWorld()->GetSubsystem<UM2SuppressionSimulationSubsystem>();
+    auto* Combat = Wrapper.GetTestWorld()->GetSubsystem<UM2CombatSimulationSubsystem>();
+    FM2SuppressionConfiguration Config;
+    Config.RetreatThresholdJitter = 0.f;
+    Config.PressureRecoverySteps = 3;
+    Config.EvidenceWindowSteps = 2;
+    if (!TestNotNull(TEXT("Combat exists"), Combat) || !TestNotNull(TEXT("Pressure exists"), Suppression) ||
+        !TestTrue(TEXT("Configure contact recovery"), Suppression->Configure(Config))) return false;
+
+    const FGuid Member = SuppressionGuid(1);
+    const FGuid Other = SuppressionGuid(2);
+    const FGuid Enemy = SuppressionGuid(8);
+    const FVector Threat(1100.f, 0.f, 60.f);
+    const FVector Cover(-400.f, 0.f, 60.f);
+    TArray<FUnitSimulationSnapshot> Samples{
+        MakeSuppressionSample(Member, EUnitTeam::Vanguard, FVector::ZeroVector, 60.f, 10.f),
+        MakeSuppressionSample(Other, EUnitTeam::Vanguard, FVector(150.f, 0.f, 60.f))};
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(Member, MakeSuppressionObservation(Samples[0], Threat,
+        {MakeSuppressionCover(Cover, SuppressionGuid(21), Enemy, 400.f)}));
+    Observations.Add(Other, MakeSuppressionObservation(Samples[1], Threat, {}));
+    auto& Observer = Observations.FindChecked(Member);
+    Observer.LocallyVisibleEnemies = Observer.VisibleEnemies;
+    auto Step = [&](int32 Index)
+    {
+        Suppression->UpdateState(Index, 0xC4000041u + Index, Samples, Observations, Combat, nullptr);
+    };
+    Step(0);
+    TestEqual(TEXT("Exposed member starts withdrawing"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    TestEqual(TEXT("Intact ally is free to cover the withdrawal"), Suppression->GetDirective(Other)->State,
+        EM2PressureState::Steady);
+    Samples[0].Location = Observer.ObserverLocation = Cover;
+    Observer.AtProtectedApproachCount = 1;
+    for (int32 I = 1; I <= 3; ++I) Step(I);
+    TestEqual(TEXT("Direct exposure prevents premature recovery"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    Observer.LocallyVisibleEnemies.Reset();
+    FM2CombatProjectileEvent NearMiss;
+    NearMiss.ProjectileId = SuppressionGuid(51);
+    NearMiss.ShooterId = Enemy;
+    NearMiss.ShooterTeam = EUnitTeam::Opposition;
+    NearMiss.PrimaryTargetId = Member;
+    NearMiss.ShooterLocation = Threat;
+    NearMiss.ImpactLocation = Cover;
+    NearMiss.StepIndex = 4;
+    NearMiss.WeaponKind = EUnitEquipmentKind::DirectFire;
+    NearMiss.bSuppressiveFire = true;
+    NearMiss.Outcome = EM2CombatOutcome::Missed;
+    Combat->AppendProjectileForTest(NearMiss);
+    for (int32 I = 4; I <= 7; ++I) Step(I);
+    TestEqual(TEXT("Recent incoming fire delays recovery"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    Step(8);
+    TestEqual(TEXT("Sheltered unit regroups despite a teammate still seeing the contact"),
+        Suppression->GetDirective(Member)->State, EM2PressureState::Reorganizing);
+    Step(9);
+    TestEqual(TEXT("A shared contact alone cannot restart retreat"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Reorganizing);
+
+    Suppression->ResetRun();
+    Samples[0].CurrentHealth = Samples[0].CurrentOrganization = 100.f;
+    Step(4);
+    const auto* Directive = Suppression->GetDirective(Member);
+    TestEqual(TEXT("Targeted near miss suppresses at cover"), Directive->State, EM2PressureState::Suppressed);
+    TestTrue(TEXT("Suppression allows reduced-accuracy return fire"),
+        Directive->bCanFire && Directive->HitProbabilityMultiplier == Config.SuppressedAccuracyMultiplier);
+    TestEqual(TEXT("Adjacent teammate is not the target"), Suppression->GetDirective(Other)->HitProbabilityMultiplier, 1.f);
+    Observer.AtProtectedApproachCount = 0;
+    Step(5);
+    TestTrue(TEXT("A moving target can still reach shelter"), Suppression->GetDirective(Member)->bCanMove);
+    Step(6);
+    TestEqual(TEXT("Accuracy recovers as the near miss leaves the evidence window"),
+        Suppression->GetDirective(Member)->HitProbabilityMultiplier, 1.f);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2SuppressionC4NoObservationAndReplayTest,
     "HOMG2.M2.SuppressionC4NoObservationAndReplay",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

@@ -121,6 +121,10 @@ struct HOMG2_API FM2SuppressionEvidence
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     int32 NearbyEnemyDirectFireCount = 0;
 
+    // A shared-contact near miss affects its intended recipient without changing Mass health.
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
+    bool bUnderSuppressiveFire = false;
+
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     int32 NearbyVisibleEnemies = 0;
 
