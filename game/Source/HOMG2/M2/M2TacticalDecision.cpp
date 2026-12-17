@@ -459,7 +459,11 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
                 return E.Action == EM2LocalCandidateKind::SeekCover && E.bFeasible &&
                     E.CoverId.IsValid() && E.CoverId != State.CommittedCoverId;
             });
-        const bool bCoverCommitActive = bHadPrevious && !State.bRequiresReselection &&
+        // A brief perception gap may keep a route, but never reclaim a slot
+        // already granted to another teammate earlier in this step.
+        const FGuid* CommittedOwner = TeamOwners.Find(State.CommittedCoverId);
+        const bool bCoverCommitActive = (!CommittedOwner || *CommittedOwner == Sample.MemberId) &&
+            bHadPrevious && !State.bRequiresReselection &&
             !(bImmediateInvalidation && bHasAlternativeFeasibleCover) &&
             SameOrder(State.Current, *Order) && State.CommittedCoverId.IsValid() &&
             StepIndex <= State.CoverCommitUntilStep;
@@ -731,7 +735,8 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
         const FVector Goal = Candidate.Location;
         FM2TacticalActionEvaluation Evaluation = EvaluateAction(Input, Order, Candidate.Kind, Goal, &Candidate,
             Candidate.RelatedMemberId, Candidate.CoverId, true);
-        if (Candidate.Kind == EM2LocalCandidateKind::SeekCover && Candidate.CoverId.IsValid())
+        if ((Candidate.Kind == EM2LocalCandidateKind::SeekCover ||
+            Candidate.Kind == EM2LocalCandidateKind::PeekFromCover) && Candidate.CoverId.IsValid())
         {
             if (const FGuid* Owner = ReservedCoverOwners.Find(Candidate.CoverId);
                 Owner && *Owner != Input.Current.MemberId)

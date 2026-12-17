@@ -351,6 +351,34 @@ bool FM2TacticalCoverPeekCycleTest::RunTest(const FString&)
     TestEqual(TEXT("Brief candidate gap does not switch a moving unit to Hold"),
         Fifth->Action, EM2LocalCandidateKind::SeekCover);
     TestEqual(TEXT("Brief candidate gap retains the committed cover id"), Fifth->CoverId, CoverId);
+
+    // Vary the step priority. A teammate can acquire the slot before the member
+    // whose perception lost it tries to retain its last approach.
+    const FGuid OtherId = OrderingGuid(0xD3000104u);
+    FUnitSimulationSnapshot Other = MakeOrderingSample(OtherId, BattalionId, FVector(-500.f, 0.f, 60.f));
+    FM2LocalUnitObservation OtherContact = MakeContactObservation(Other.Location, false);
+    OtherContact.ObserverId = OtherId;
+    Samples.Add(Other);
+    bool bOtherClaimed = false;
+    for (uint32 Priority = 1; Priority <= 16; ++Priority)
+    {
+        Utility->ResetRun();
+        Utility->SetBattalionOrders({Order});
+        Observations.Reset();
+        Observations.Add(MemberId, MakeContactObservation(Sample.Location, false));
+        Utility->UpdateDecisions(1, 0xD3000301u, Samples, Observations);
+        Observations.Add(MemberId, BriefGap);
+        Observations.Add(OtherId, OtherContact);
+        Utility->UpdateDecisions(2, Priority, Samples, Observations);
+        const auto* Original = Utility->GetDecision(MemberId);
+        const auto* Teammate = Utility->GetDecision(OtherId);
+        if (!TestNotNull(TEXT("Original member has a decision"), Original) ||
+            !TestNotNull(TEXT("Teammate has a decision"), Teammate)) return false;
+        bOtherClaimed |= Teammate->CoverId == CoverId;
+        if (!TestEqual(TEXT("A candidate gap cannot duplicate a teammate's cover claim"),
+            int32(Original->CoverId == CoverId) + int32(Teammate->CoverId == CoverId), 1)) return false;
+    }
+    TestTrue(TEXT("The new claimant won at least one priority order"), bOtherClaimed);
     return true;
 }
 
