@@ -1830,14 +1830,14 @@ void AFieldGameMode::SetSelectedBattalionMarker(const FGuid& BattalionId)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-bool AFieldGameMode::InitializeM2ForcesForTest()
+bool AFieldGameMode::InitializeM2ForcesForTest(TOptional<uint32> ReplayGeneration)
 {
 	if (!MatchSession)
 	{
 		MatchSession = NewObject<UFieldMatchSession>(this);
 		MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
 	}
-	MatchSession->ResetFixtureForTest(true);
+	MatchSession->ResetFixtureForTest(true, ReplayGeneration);
 	bSingleRoundMode = true;
 	if (!MatchSession->ConfigureAndStartClock(GetWorld(), 15.f, 95.f, 10.f, true))
 	{

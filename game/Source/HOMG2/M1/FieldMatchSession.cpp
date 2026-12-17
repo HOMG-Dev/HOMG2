@@ -18,9 +18,8 @@ int32 ConditionSeverity(const EFieldUnitCondition Condition)
 }
 
 
-void AssignStableReplayIds(FFieldMatchSnapshot& Snapshot)
+void AssignStableReplayIds(FFieldMatchSnapshot& Snapshot, const uint32 GenerationSalt)
 {
-    const uint32 GenerationSalt = ++DeterministicReplayFixtureGeneration;
     uint32 NextStableId = 0xB2001000u + GenerationSalt * 0x100u;
     for (FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
     {
@@ -60,7 +59,8 @@ FText FieldUnitConditionDisplayName(const EFieldUnitCondition Condition)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalion)
+void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalion,
+    TOptional<uint32> ReplayGeneration)
 {
 	StopClock();
 	ClearTransports();
@@ -68,8 +68,9 @@ void UFieldMatchSession::ResetFixtureForTest(const bool bIncludeOpposingBattalio
 	bSingleRoundMode = false;
 	InitializeFixture(bIncludeOpposingBattalion);
 
-	// B2 PIE and M2 seed replays need deterministic identity ordering.
-	AssignStableReplayIds(State);
+	// A fixed identity set makes isolated replays independent of prior PIE sessions.
+	AssignStableReplayIds(State, ReplayGeneration.IsSet() ? ReplayGeneration.GetValue() :
+        ++DeterministicReplayFixtureGeneration);
 	Changed.Broadcast();
 }
 #endif
@@ -157,7 +158,7 @@ void UFieldMatchSession::InitializeFixture(const bool bIncludeOpposingBattalion)
 	};
 	if (bIncludeOpposingBattalion)
 	{
-		AssignStableReplayIds(State);
+		AssignStableReplayIds(State, ++DeterministicReplayFixtureGeneration);
 	}
 }
 

@@ -39,6 +39,9 @@ namespace
 const TCHAR* D3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float D3FixedStepSeconds = 0.05f;
 constexpr int32 D3ReplayStepCount = 480;
+// Preserve the member IDs of the standalone replay. They participate in the
+// deterministic role, cover and projectile seeds, even with a fixed match seed.
+constexpr uint32 D3ReplayGeneration = 2;
 
 UWorld* FindD3PIEWorld()
 {
@@ -156,12 +159,6 @@ public:
         Params.EditorPlaySettings = EditorPlaySettings.Get();
         Params.GlobalMapOverride = D3MapPackage;
         Params.bAllowOnlineSubsystem = false;
-        const FName ServerOptionsProperty(TEXT("AdditionalServerGameOptions"));
-        if (FStrProperty* ServerOptions = CastField<FStrProperty>(
-            ULevelEditorPlaySettings::StaticClass()->FindPropertyByName(ServerOptionsProperty)))
-        {
-            ServerOptions->SetPropertyValue_InContainer(EditorPlaySettings.Get(), TEXT("?M2SingleRound"));
-        }
     }
 
     virtual bool Update() override
@@ -307,11 +304,10 @@ private:
             return false;
         }
 
-        // UE 5.8 editor PIE does not consistently propagate AdditionalServerGameOptions
-        // to an in-process standalone session. This helper enters the exact production
-        // M2 initialization path; it does not install a simulation or presentation substitute.
+        // Always start the same roster through the GameMode's real M2 initialization.
         GameMode->SetM2RoundResolutionEnabledForTest(false);
-        if (GameMode->GetM2MemberIds().IsEmpty() && !GameMode->InitializeM2ForcesForTest())
+        if (!GameMode->GetM2MemberIds().IsEmpty()) GameMode->ClearM2ForcesForTest();
+        if (!GameMode->InitializeM2ForcesForTest(D3ReplayGeneration))
         {
             Test.AddError(TEXT("D3 could not enter the production M2 single-round fixture"));
             return false;

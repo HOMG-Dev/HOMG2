@@ -320,7 +320,7 @@ public:
 	bool RemoveEquipment(const FGuid& EquipmentId);
 	bool SetTestCommittedBattalionOrder(const FGuid& BattalionId, const FVector& Location);
 	bool SetTestMatchPhase(EFieldMatchPhase Phase);
-	void ResetFixtureForTest(bool bIncludeOpposingBattalion);
+	void ResetFixtureForTest(bool bIncludeOpposingBattalion, TOptional<uint32> ReplayGeneration = {});
 #endif
 
 	// Shared phase gate for deployment operations; check before any mutation.

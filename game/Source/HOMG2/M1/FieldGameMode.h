@@ -114,7 +114,7 @@ public:
 #endif
     bool IsBattalionVisibleToObserver(const FGuid& BattalionId) const;
 #if WITH_DEV_AUTOMATION_TESTS
-    bool InitializeM2ForcesForTest();
+    bool InitializeM2ForcesForTest(TOptional<uint32> ReplayGeneration = {});
     void ClearM2ForcesForTest();
 #endif
 
