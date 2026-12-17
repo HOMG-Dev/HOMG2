@@ -16,6 +16,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
@@ -715,6 +716,8 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 {
     const AFieldGameMode* GameMode = Controller && Controller->GetWorld()
         ? Controller->GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+    const bool bWatching = GameMode && GameMode->IsSingleRoundMode() &&
+        Snapshot.Phase == EFieldMatchPhase::Spectating;
 	return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
 		+ SOverlay::Slot().Padding(12)
 		[
@@ -726,9 +729,10 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 				+ SHorizontalBox::Slot().FillWidth(0.19f)
 				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller, GameMode)]
 				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
-				[EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
+				[bWatching ? SNullWidget::NullWidget : EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
-				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler, GameMode)]
+				[bWatching && !Controller->GetSelectedBattalionId().IsValid() ? SNullWidget::NullWidget :
+					BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler, GameMode)]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, Session && Session->IsMatchComplete(), ReadyHandler, RestartSingleRoundHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
@@ -855,6 +859,11 @@ void AFieldHud::DrawHUD()
         DrawText(ReasonLine, FLinearColor(0.92f, 0.93f, 0.95f, 1.f), 32.f, 65.f, nullptr, 1.0f);
     }
     const AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+    if (GameMode && GameMode->IsSingleRoundMode() && GameMode->IsM2PresentationEnabled() &&
+        Snapshot.Phase == EFieldMatchPhase::Spectating)
+    {
+        DrawM2Spectator(*GameMode, Snapshot);
+    }
 	const TArray<FFieldIntelSnapshot>& Markers = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
 	const FLinearColor MarkerColor = Snapshot.Phase == EFieldMatchPhase::Spectating
