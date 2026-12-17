@@ -286,11 +286,11 @@ public:
                 UnitModel->ReadSimulationUnit(MemberId, Unit);
                 if (Unit.Team == EUnitTeam::Vanguard)
                 {
-                    InitialLocations.Add(MemberId, FVector(-3200.f, 1600.f + ExtraVanguard++ * 250.f, 100.f));
+                    InitialLocations.Add(MemberId, FVector(-2750.f, -1500.f + ExtraVanguard++ * 280.f, 100.f));
                 }
                 else
                 {
-                    InitialLocations.Add(MemberId, FVector(2800.f, 1600.f + ExtraOpposition++ * 250.f, 100.f));
+                    InitialLocations.Add(MemberId, FVector(-950.f, -1500.f + ExtraOpposition++ * 280.f, 100.f));
                 }
             }
 
@@ -649,10 +649,13 @@ private:
         // This sub-test isolates the command target as the sole Advance goal. The
         // aggressive utility then deterministically prefers order advance, making
         // the Navigation path goal directly observable.
-        for (int32 ThreatIndex = 0; ThreatIndex < ThreatIds.Num(); ++ThreatIndex)
+        int32 ThreatIndex = 0;
+        for (const FGuid& Id : MemberIds)
         {
-            if (!UnitModel->SetUnitLocation(ThreatIds[ThreatIndex],
-                FVector(2800.f, 1800.f + ThreatIndex * 250.f, 100.f)))
+            FUnitSimulationSnapshot Unit;
+            if (!UnitModel->ReadSimulationUnit(Id, Unit)) return;
+            if (Unit.Team != EUnitTeam::Opposition) continue;
+            if (!UnitModel->SetUnitLocation(Id, FVector(3200.f, 1000.f + ThreatIndex++ * 160.f, 100.f)))
             {
                 Test.AddError(TEXT("C2 retarget test could not move threats outside observation radius"));
                 return;

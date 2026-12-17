@@ -1535,6 +1535,8 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
 	TacticalConfiguration.OrderFormationSpacingUU = M2DefaultForces.MemberSpacing;
+	TacticalConfiguration.SquadCohesionRadiusUU = M2NavigationConfiguration.SquadCohesionRadiusUU;
+	TacticalConfiguration.EnemyFrontlineStandoffUU = M2NavigationConfiguration.EnemyFrontlineStandoffUU;
 	if (bRecordFullBattleEvidence)
 	{
 		TacticalConfiguration.DecisionRingCapacity = 24576;

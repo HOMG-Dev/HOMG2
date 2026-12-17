@@ -42,6 +42,10 @@ struct HOMG2_API FM2TacticalConfiguration
     int32 CoverCommitSteps = 40;
     // Keeps members on distinct approach lanes as they converge on a battalion target.
     float OrderFormationSpacingUU = 400.f;
+    // Keeps tactical goals and navigation inside one compact battalion-sized area.
+    float SquadCohesionRadiusUU = 650.f;
+    // Leaves room between the formation and the opposing frontline.
+    float EnemyFrontlineStandoffUU = 250.f;
     int32 DecisionRingCapacity = 4096;
 };
 
@@ -173,6 +177,8 @@ private:
         FM2TacticalActionEvaluation Current;
         bool bCurrentValid = false;
         bool bRequiresImmediateSwitch = false;
+        bool bRequiresRegroup = false;
+        bool bCommittedGoalUnsafe = false;
         FString Detail;
     };
 

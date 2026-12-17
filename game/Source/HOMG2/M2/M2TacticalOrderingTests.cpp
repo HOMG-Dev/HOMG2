@@ -195,17 +195,21 @@ bool FM2TacticalOrderFormationSpacingTest::RunTest(const FString&)
         if (!TestNotNull(TEXT("Order advance evaluation exists"), Advance)) return false;
         AdvanceGoals.Add(Advance->GoalLocation);
     }
-    AdvanceGoals.Sort([](const FVector& Left, const FVector& Right)
+    for (int32 LeftIndex = 0; LeftIndex < AdvanceGoals.Num(); ++LeftIndex)
     {
-        return Left.Y < Right.Y;
-    });
-    for (int32 Index = 1; Index < AdvanceGoals.Num(); ++Index)
-    {
-        TestTrue(TEXT("Members receive distinct parallel approach lanes"),
-            FVector::Dist2D(AdvanceGoals[Index - 1], AdvanceGoals[Index]) >= 399.f);
+        TestTrue(TEXT("Every member has a stable separate two-column slot"),
+            FVector::Dist2D(AdvanceGoals[LeftIndex], FVector(2800.f, 0.f, 60.f)) <= 450.f);
+        for (int32 RightIndex = LeftIndex + 1; RightIndex < AdvanceGoals.Num(); ++RightIndex)
+        {
+            TestTrue(TEXT("Member slots maintain formation spacing"),
+                FVector::Dist2D(AdvanceGoals[LeftIndex], AdvanceGoals[RightIndex]) >= 399.f);
+        }
     }
+    FVector FormationCenter = FVector::ZeroVector;
+    for (const FVector& Goal : AdvanceGoals) FormationCenter += Goal;
+    FormationCenter /= static_cast<double>(AdvanceGoals.Num());
     TestTrue(TEXT("Formation lanes remain centered around the order target"),
-        FMath::IsNearlyEqual((AdvanceGoals[0].Y + AdvanceGoals.Last().Y) * 0.5f, 0.f, 1.f));
+        FVector::Dist2D(FormationCenter, FVector(2800.f, 0.f, 60.f)) <= 1.f);
 
     TMap<FGuid, FM2LocalUnitObservation> ContactObservations;
     for (const FUnitSimulationSnapshot& Sample : Samples)

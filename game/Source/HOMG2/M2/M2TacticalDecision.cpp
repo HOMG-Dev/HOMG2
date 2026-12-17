@@ -1,6 +1,7 @@
 #include "M2/M2TacticalDecision.h"
 
 #include "M2/M2SuppressionSimulation.h"
+#include "M2/M2SquadSafety.h"
 
 #include "Engine/World.h"
 #include "M2/M2FixedStepSimulation.h"
@@ -174,6 +175,11 @@ bool UM2TacticalDecisionSubsystem::Configure(const FM2TacticalConfiguration& InC
         InConfiguration.CoverCommitSteps < 1 || InConfiguration.CoverCommitSteps > 200 ||
         !FMath::IsFinite(InConfiguration.OrderFormationSpacingUU) ||
         InConfiguration.OrderFormationSpacingUU < 100.f || InConfiguration.OrderFormationSpacingUU > 2000.f ||
+        !FMath::IsFinite(InConfiguration.SquadCohesionRadiusUU) ||
+        InConfiguration.SquadCohesionRadiusUU < 100.f ||
+        InConfiguration.SquadCohesionRadiusUU > 5000.f ||
+        !FMath::IsFinite(InConfiguration.EnemyFrontlineStandoffUU) ||
+        InConfiguration.EnemyFrontlineStandoffUU < 0.f || InConfiguration.EnemyFrontlineStandoffUU > 5000.f ||
         InConfiguration.DecisionRingCapacity < 1)
     {
         return false;
@@ -383,6 +389,12 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
 
         // Filtering can remove the original winner. Only choose from live, unclaimed slots.
         Build.Best = Build.Evaluations[0];
+        const auto* Regroup = Build.bRequiresRegroup
+            ? Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& Evaluation)
+                {
+                    return Evaluation.Action == EM2LocalCandidateKind::Advance;
+                })
+            : nullptr;
         // Actual battalion contact always triggers cover seeking. Formation-lane
         // orders may add a threat direction, but must not gate this response.
         const bool bContact = !Observation->VisibleEnemies.IsEmpty() || Observation->bHasLocalOccludedThreat;
@@ -462,7 +474,7 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
         // A brief perception gap may keep a route, but never reclaim a slot
         // already granted to another teammate earlier in this step.
         const FGuid* CommittedOwner = TeamOwners.Find(State.CommittedCoverId);
-        const bool bCoverCommitActive = (!CommittedOwner || *CommittedOwner == Sample.MemberId) &&
+        const bool bCoverCommitActive = !Build.bCommittedGoalUnsafe && (!CommittedOwner || *CommittedOwner == Sample.MemberId) &&
             bHadPrevious && !State.bRequiresReselection &&
             !(bImmediateInvalidation && bHasAlternativeFeasibleCover) &&
             SameOrder(State.Current, *Order) && State.CommittedCoverId.IsValid() &&
@@ -512,7 +524,22 @@ void UM2TacticalDecisionSubsystem::UpdateDecisions(const int32 StepIndex, const 
                 return E.Action == EM2LocalCandidateKind::SeekCover && E.CoverId == RetainedKey.CoverId &&
                     FVector::DistSquared2D(E.GoalLocation, RetainedKey.GoalLocation) <= FMath::Square(Configuration.OrderArrivalTolerance);
             }) : nullptr;
-        if (Build.Best.Action == EM2LocalCandidateKind::Disengage)
+        if (Build.bRequiresRegroup)
+        {
+            State.CommittedCoverId.Invalidate();
+            State.CoverCommitUntilStep = INDEX_NONE;
+            if (Regroup)
+            {
+                Selected = *Regroup;
+            }
+            else if (const auto* Hold = Build.Evaluations.FindByPredicate([](const FM2TacticalActionEvaluation& E)
+                { return E.Action == EM2LocalCandidateKind::Hold; }))
+            {
+                Selected = *Hold;
+            }
+            bChanged = !bHadPrevious || !SameAction(RetainedKey, Selected);
+        }
+        else if (Build.Best.Action == EM2LocalCandidateKind::Disengage)
         {
             Selected = Build.Best;
         }
@@ -684,6 +711,18 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
         return;
     }
 
+    const M2SquadSafety::FBattalionBounds SquadBounds = M2SquadSafety::CalculateBounds(
+        Input.SampledParticipants, Input.Current.BattalionId, Input.Current.Team, Input.Current.MemberId,
+        Configuration.EnemyFrontlineStandoffUU);
+    const float MaxFormationRadius = Configuration.SquadCohesionRadiusUU;
+    OutResult.bRequiresRegroup = SquadBounds.MaximumMemberRadius > MaxFormationRadius ||
+        SquadBounds.MaximumMemberForwardProjection > SquadBounds.EnemyFrontlineLimit + 1.f;
+
+    if (const auto* State = ParticipantStates.Find(Input.Current.MemberId); State && State->CommittedCoverId.IsValid())
+    {
+        OutResult.bCommittedGoalUnsafe = M2SquadSafety::IsBeyondEnemyFrontline(SquadBounds, State->CommittedCoverGoal) ||
+            FVector::Dist2D(State->CommittedCoverGoal, SquadBounds.Center) > MaxFormationRadius;
+    }
     bool bApproachAdded = false;
     bool bDisengageAdded = false;
     for (const FM2LocalCandidate& Candidate : Observation->Candidates)
@@ -735,6 +774,24 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
         const FVector Goal = Candidate.Location;
         FM2TacticalActionEvaluation Evaluation = EvaluateAction(Input, Order, Candidate.Kind, Goal, &Candidate,
             Candidate.RelatedMemberId, Candidate.CoverId, true);
+        if (Candidate.Kind != EM2LocalCandidateKind::Hold)
+        {
+            if (OutResult.bRequiresRegroup)
+            {
+                Evaluation.bFeasible = false;
+                Evaluation.CandidateReason = TEXT("squad-regroup-in-progress");
+            }
+            else if (M2SquadSafety::IsBeyondEnemyFrontline(SquadBounds, Goal))
+            {
+                Evaluation.bFeasible = false;
+                Evaluation.CandidateReason = TEXT("opposing-frontline-boundary");
+            }
+            else if (FVector::Dist2D(Goal, SquadBounds.Center) > MaxFormationRadius)
+            {
+                Evaluation.bFeasible = false;
+                Evaluation.CandidateReason = TEXT("squad-cohesion-radius");
+            }
+        }
         if ((Candidate.Kind == EM2LocalCandidateKind::SeekCover ||
             Candidate.Kind == EM2LocalCandidateKind::PeekFromCover) && Candidate.CoverId.IsValid())
         {
@@ -749,7 +806,27 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
         OutResult.Evaluations.Add(MoveTemp(Evaluation));
     }
 
-    AddOrderAdvanceIfNeeded(Input, Order, OutResult.Evaluations);
+    if (OutResult.bRequiresRegroup)
+    {
+        const float FormationSpacing = FMath::Min(Configuration.OrderFormationSpacingUU,
+            Configuration.SquadCohesionRadiusUU * 0.7f);
+        const FVector RegroupCenter = M2SquadSafety::GetRegroupCenter(
+            SquadBounds, FormationSpacing);
+        const FVector RegroupGoal = RegroupCenter + M2SquadSafety::GetFormationSlotOffset(
+            SquadBounds, FormationSpacing);
+        if (FVector::DistSquared2D(Input.Current.Location, RegroupGoal) >
+            FMath::Square(Configuration.OrderArrivalTolerance))
+        {
+            FM2TacticalActionEvaluation Regroup = EvaluateAction(Input, Order,
+                EM2LocalCandidateKind::Advance, RegroupGoal, nullptr, FGuid(), FGuid(), false);
+            Regroup.CandidateReason = TEXT("squad-regroup:compact-two-column-formation");
+            OutResult.Evaluations.Add(MoveTemp(Regroup));
+        }
+    }
+    else
+    {
+        AddOrderAdvanceIfNeeded(Input, Order, OutResult.Evaluations);
+    }
 
     TArray<FM2TacticalActionEvaluation> AllEvaluations = MoveTemp(OutResult.Evaluations);
     OutResult.Evaluations.Reset();
@@ -788,13 +865,27 @@ void UM2TacticalDecisionSubsystem::BuildEvaluations(const FM2ParticipantDecision
 void UM2TacticalDecisionSubsystem::AddOrderAdvanceIfNeeded(const FM2ParticipantDecisionInput& Input,
     const FM2BattalionOrder& Order, TArray<FM2TacticalActionEvaluation>& OutEvaluations) const
 {
-    if (FVector::DistSquared2D(Input.Current.Location, Order.TargetLocation) <=
-        FMath::Square(Configuration.OrderArrivalTolerance))
+    const M2SquadSafety::FBattalionBounds SquadBounds = M2SquadSafety::CalculateBounds(
+        Input.SampledParticipants, Input.Current.BattalionId, Input.Current.Team, Input.Current.MemberId,
+        Configuration.EnemyFrontlineStandoffUU);
+    const float FormationSpacing = FMath::Min(Configuration.OrderFormationSpacingUU,
+        Configuration.SquadCohesionRadiusUU * 0.7f);
+    const float ForwardOffset = Order.bUseFormationLanes
+        ? M2SquadSafety::GetMaximumFormationForwardOffset(SquadBounds, FormationSpacing) : 0.f;
+    FVector AdvanceCenter = Order.TargetLocation;
+    const double Excess = FVector::DotProduct(AdvanceCenter - SquadBounds.Center, SquadBounds.Forward)
+        + ForwardOffset - SquadBounds.EnemyFrontlineLimit;
+    if (SquadBounds.bHasLivingOpposition && Excess > 0.0)
+    {
+        AdvanceCenter -= SquadBounds.Forward * Excess;
+    }
+    const FVector AdvanceGoal = Order.bUseFormationLanes
+        ? AdvanceCenter + M2SquadSafety::GetFormationSlotOffset(SquadBounds, FormationSpacing) : AdvanceCenter;
+    if (FVector::DistSquared2D(Input.Current.Location, AdvanceGoal) <= FMath::Square(Configuration.OrderArrivalTolerance))
     {
         return;
     }
 
-    FVector AdvanceGoal = Order.TargetLocation;
     if (Order.bUseFormationLanes && Input.Observation &&
         Input.Current.Equipment.Range > 0.f)
     {
@@ -805,40 +896,6 @@ void UM2TacticalDecisionSubsystem::AddOrderAdvanceIfNeeded(const FM2ParticipantD
                 return Enemy.Distance <= StandoffRange;
             });
         if (bInContact) return;
-    }
-    if (!Order.bUseFormationLanes)
-    {
-        OutEvaluations.Add(EvaluateAction(Input, Order, EM2LocalCandidateKind::Advance, AdvanceGoal,
-            nullptr, FGuid(), FGuid(), false));
-        return;
-    }
-    TArray<FGuid> BattalionMembers;
-    FVector BattalionCenter = FVector::ZeroVector;
-    for (const FUnitSimulationSnapshot& Sample : Input.SampledParticipants)
-    {
-        if (Sample.BattalionId == Input.Current.BattalionId && Sample.CurrentHealth > 0.f)
-        {
-            BattalionMembers.Add(Sample.MemberId);
-            BattalionCenter += Sample.Location;
-        }
-    }
-    BattalionMembers.Sort();
-    const int32 MemberSlot = BattalionMembers.IndexOfByKey(Input.Current.MemberId);
-    if (BattalionMembers.Num() > 1 && MemberSlot != INDEX_NONE)
-    {
-        BattalionCenter /= static_cast<double>(BattalionMembers.Num());
-        FVector Direction = (Order.TargetLocation - BattalionCenter).GetSafeNormal2D();
-        if (Direction.IsNearlyZero())
-        {
-            const FGuid& AnchorId = BattalionMembers[0];
-            const FUnitSimulationSnapshot* Anchor = Input.SampledParticipants.FindByPredicate(
-                [&AnchorId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == AnchorId; });
-            Direction = Anchor ? (Order.TargetLocation - Anchor->Location).GetSafeNormal2D() : FVector::ForwardVector;
-        }
-        const FVector Lateral(-Direction.Y, Direction.X, 0.f);
-        const float CenteredSlot = static_cast<float>(MemberSlot) -
-            (static_cast<float>(BattalionMembers.Num()) - 1.f) * 0.5f;
-        AdvanceGoal += Lateral * CenteredSlot * Configuration.OrderFormationSpacingUU;
     }
     OutEvaluations.Add(EvaluateAction(Input, Order, EM2LocalCandidateKind::Advance, AdvanceGoal,
         nullptr, FGuid(), FGuid(), false));
@@ -909,7 +966,7 @@ FM2TacticalActionEvaluation UM2TacticalDecisionSubsystem::EvaluateAction(
         // Command advance owns its own projection/path result. Never inherit the short
         // C1 local steering candidate's cost or feasibility here.
         FString PathDiagnostic;
-        Evaluation.bFeasible = QueryCommandTargetPath(Input.Current.Location, Order.TargetLocation,
+        Evaluation.bFeasible = QueryCommandTargetPath(Input.Current.Location, Goal,
             Evaluation.EstimatedPathCost, PathDiagnostic);
         Evaluation.CandidateReason = FString::Printf(TEXT("order-goal:%s"), *PathDiagnostic);
     }

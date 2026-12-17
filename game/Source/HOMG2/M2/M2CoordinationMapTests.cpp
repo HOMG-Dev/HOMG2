@@ -301,7 +301,7 @@ private:
         EnemyB = OppositionIds[1];
 
         // This is a one-time actor-state fixture, not a per-step coordinate script.
-        // The existing C2 fixture supplies the local pair, cover geometry, and distant extra actors.
+        // The existing C2 fixture supplies the local pair, cover geometry, and nearby squad members.
         InitialLocations.Reset();
         InitialLocations.Add(FriendA, FVector(-2500.f, -1200.f, 100.f));
         InitialLocations.Add(FriendB, FVector(-2450.f, -900.f, 100.f));
@@ -319,11 +319,11 @@ private:
             UnitModel->ReadSimulationUnit(MemberId, Unit);
             if (Unit.Team == EUnitTeam::Vanguard)
             {
-                InitialLocations.Add(MemberId, FVector(-3200.f, 1600.f + ExtraVanguard++ * 250.f, 100.f));
+                InitialLocations.Add(MemberId, FVector(-2750.f, -1500.f + ExtraVanguard++ * 280.f, 100.f));
             }
             else
             {
-                InitialLocations.Add(MemberId, FVector(2800.f, 1600.f + ExtraOpposition++ * 250.f, 100.f));
+                InitialLocations.Add(MemberId, FVector(-950.f, -1500.f + ExtraOpposition++ * 280.f, 100.f));
             }
         }
 
