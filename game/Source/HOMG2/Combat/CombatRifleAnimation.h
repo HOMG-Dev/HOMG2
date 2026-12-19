@@ -9,13 +9,17 @@ struct FRiflePose
 {
     UAnimSequence* Idle = nullptr;
     UAnimSequence* Stride = nullptr;
+    UAnimSequence* PreviousStride = nullptr;
     UAnimSequence* Action = nullptr;
     UAnimSequence* Recoil = nullptr;
     UAnimSequence* Impact = nullptr;
     float Crouch = 0, IdleTime = 0, StrideTime = 0, SpeedAlpha = 0;
+    float PreviousTime=0, StrideBlend=1, Dressing=0, DeltaSeconds=0;
+    FTransform MeshToWorld=FTransform::Identity;
     float ActionTime = 0, ActionAlpha = 0, FireTime = 0, HitTime = 0;
     FVector HelpTarget=FVector::ZeroVector;
     float Reach=0, Treatment=0, Recovery=0;
+    float Toss=0, LaunchPitch=0;
     TArray<FTransform> FallenPose;
 };
 

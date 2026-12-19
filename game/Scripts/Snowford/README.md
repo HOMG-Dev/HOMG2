@@ -4,7 +4,18 @@
 
 ## 7 对 7 步兵争夺战
 
-打开雪渡，点击编辑器的「播放」，再点击游戏画面。每方 7 名步兵，从东西两侧出发，自动争夺 A 大楼一层、B 广场。顶部显示剩余时间、双方有效兵力、据点归属和积分。头顶色块代表阵营，数字是队内编号，下方细条是血量。每局最长 180 秒。人数占优会推进占领，控制方在敌人离开据点后每秒得 1 分。一方失去全部可战斗人员时提前结束，否则到时比较积分。
+在雪渡关卡点击「播放」，或直接启动 Windows 版游戏，即可进入「战前部署」。每方 7 名士兵，默认分布在村镇东西两侧。点击右下角「开始游戏」后，双方从当前部署位置出发，自动争夺中央大楼一层和中心广场。顶部显示剩余时间、双方有效兵力、据点归属和积分。头顶色块代表阵营，数字是队内编号，下方细条是血量。每局最长 180 秒。人数占优会推进占领，控制方在敌人离开据点后每秒得 1 分。一方失去全部可战斗人员时提前结束，否则到时比较积分。
+
+### 战前部署
+
+部署期间倒计时停在 03:00，士兵保持待机，战斗决策、伤情计时、弹药消耗和据点积分暂停。可以自由移动镜头，选择红蓝双方任意士兵。
+
+1. 左键点击士兵、头顶武器标牌或顶部队员卡。左下角四个图标依次为生命值、组织度、体力和压制。鼠标停在头像、状态图标或装备上可查看中文详情。点击资料卡右上角的准星图标定位士兵。
+2. 按住左键把士兵拖到新位置，松开确认。按数字键 4 查看大楼一层，按 3 查看广场，按 1 查看村心，按 0 返回全景。可以从顶部队员卡直接拖入当前画面，右键取消拖动。
+3. 落点须位于村镇可通行的地面或一层，与其他士兵间距至少 1.5 米。落在屋顶、墙内、断开的区域或界面上时会提示原因，松开后回到原位。镜头可以浏览整张地图，部署受现有战斗路网限制。
+4. 右下角问号图标可查看操作说明，弯箭头可撤销最近 32 次调整，环形箭头让双方恢复默认阵型，也可以撤销。按「开始游戏」锁定位置，进入战斗。按退格键会重开并返回部署，保留本次运行内已确认的开局位置。退出游戏后恢复默认阵型。
+
+### 观察操作
 
 | 操作 | 效果 |
 |---|---|
@@ -12,12 +23,26 @@
 | 按住鼠标右键移动 | 左右转向，上移抬头，下移低头。可以连续越过正上方和正下方 |
 | WASD，按住 Shift 加快 | W 沿视线在 XY 平面上的投影前进，S 后退，A/D 向画面左右平移。正上视或正俯视时按水平朝向前进。平移保持离地高度，越高移动越快 |
 | 0 或 Home，1，3，4 | 双方开局全景、村心、广场、大楼一层。切换后继续自由移动 |
-| Tab，Backspace | 隐藏或显示战场标记，重开一局并更换随机种子 |
+| Tab，Backspace | 战斗时隐藏或显示战场标记，重开并返回部署、更换随机种子 |
 | R | 按完整建筑、一层、二层、三层循环切换，影响全村房屋的可见性 |
 | 2、5、6、7、8、9 | 桥头、二楼、主街、农场、河岸、村庄鸟瞰 |
 | F、G、H、J | 麦田、独立草丛、河岸香蒲、田垄 |
 
 大楼进人后会自动隐藏上层和屋顶。按 R 可以手动剖层。上述键位只在游戏中生效，关卡编辑器的数字键书签不变。默认首局使用种子 323，双方会根据接敌情况调整进攻方向。按 Backspace 会切换到下一个种子。
+
+### 部署验收
+
+检查时从仓库根目录执行以下命令。使用可渲染的游戏视口，测试通过控制器输入路径点选和拖放，日志末尾应有 `Deployment checks complete` 和 `failures=0`。
+
+```powershell
+$Engine = 'F:\Program Files\Epic Games\UE_5.8\Engine'
+$Project = (Resolve-Path game\HOMG2.uproject).Path
+& "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1600 -ResY=900 -unattended -nop4 -nosound -UseFixedTimeStep -FPS=60 -CombatDeploymentCheck
+```
+
+`-CombatDeploymentCheck` 也可用于开发版可执行文件。截图保存在运行项目的 `Saved/Support/Deployment`。将验收参数换成 `-CombatDeploymentFilm` 可记录拖动双方队员并开战的演示帧。只想让对战直接开始可使用 `-CombatAutoStart`。既有战斗回归和录制命令保留自动开战行为。
+
+界面图集为 `/Game/Combat/UI/T_Deployment`。正常运行只需已导入的资源。如需修改原创图标，在 Python 环境安装 Pillow、NumPy 和 PyMuPDF，运行 `game/Scripts/Combat/deployment_art.py` 后用 UE Python 命令行运行 `game/Scripts/Combat/import_deployment.py` 重新导入。
 
 ### 实现范围
 
@@ -25,9 +50,28 @@
 
 模型、步枪和基础动画沿用 UE 的 `SKM_Manny_Simple`、`Weapons/Rifle` 和 `Characters/Mannequins/Anims/Rifle`。持枪、跑步、侧移、射击叠加、换弹和受击由 `Combat/CombatRifleAnimation.cpp` 与 `Combat/CombatInfantry.cpp` 驱动。Snowford 的枪声和枪口特效由 `Snowford/SnowfordInfantry.cpp` 配置。躯干和头顶标牌按队伍着色。
 
+### 跑步和自行包扎
+
+普通兵与重装兵共用八方向持枪跑步和步行动画。角色在连续的移动采样之间插值，按实际走过的距离播放步态。切换方向时对齐左右脚落地时刻，支撑脚的前脚掌短时固定在世界坐标。跑步使用原始站姿，接敌时继续站姿跑向掩体，抵达后下蹲。拖拽、缩回掩体和治疗保留低姿态。
+
+自行包扎沿用 2.55 秒的治疗时长。士兵把主武器放在身侧，低头用右手将敷料缠到左前臂，然后恢复持枪。战斗模拟当前只记录伤情，所有自行包扎统一展示在左前臂。完成后敷料留在角色身上，重新开局时清除。拖拽伤员后的急救仍使用独立的双人动作。
+
+### 投掷物、烟幕与重装兵
+
+每队仍为 7 人，其中第 4 号队员是重装兵，其余 6 人为普通步兵。普通步兵初始携带 2 枚手雷和 1 枚烟雾弹。重装兵携带轻机枪、背包和手持榴弹发射器，另有 4 枚手雷、3 枚烟雾弹和 3 发榴弹。投掷物在出手时扣除库存，救援不会补充，重新开局才会重置。
+
+步枪和轻机枪都按每分钟 800 发处理。普通步兵每次 3 至 5 发点射，重装兵每次 6 至 9 发压制点射。重装兵优先承担较远的支援火力，其他队员交替推进并寻找掩体。
+
+小队没有每局最低投掷数量。推进、自己开火、到达据点或进入倒计时都不能单独触发投掷。准备动作结束时，士兵会再次检查战况、弹道与队友位置。若目标分散、队友已经隐蔽、救援中断，或道具来不及在回合结束前生效，士兵会保留库存。
+
+- 烟雾弹用于掩护暴露的救援，以及连续遭到射击或中弹的推进、撤退队员。投掷者可以向周围任一方向投出，最远约 42 米。小队在受保护队友与威胁之间选择能挡住视线的落点，沿威胁方向通常距离队友 9 至 30 米。系统检查现有烟幕及在途烟弹，最后一枚烟雾弹留给救援或紧急情况。
+- 手雷和发射器榴弹用于近期目视确认的敌群，或者向友军造成实际压制或伤害的火力点。弹量仅剩一枚时，需要至少三个有效目标或紧急支援需求。爆炸按落点、距离和遮挡判定伤害与压制。
+
+烟幕会随时间扩散和消散，持续约 18 秒。浓烟阻断 AI 的直视识别。士兵仍会根据短时内最后观察到的位置继续压制射击，烟幕越浓，射击精度越低，每发子弹仍会检查墙体碰撞。头顶状态会显示投雷、投烟、榴弹、压制和盲射，近距离可查看剩余库存，按住左 Alt 可查看远处余量。
+
 ### 倒地与救援
 
-负伤倒地和直接阵亡都会从当时的骨骼姿势和移动速度切换到 Manny 的 `PA_Mannequin` 物理模拟。倒地超过 24 秒失救或复苏后 27 秒内再次倒地会阵亡。阵亡者留在自然落地的位置。重新开局会释放拖拽约束、关闭布娃娃并恢复角色动画。
+负伤倒地和直接阵亡都会从当时的骨骼姿势和移动速度切换到 Manny 的 `PA_Mannequin` 物理模拟。倒地后有 60 秒完成救援，接近、拖拽和急救都计入时限。超时未救起或复苏后 27 秒内再次倒地会阵亡。阵亡者留在自然落地的位置。重新开局会释放拖拽约束、关闭布娃娃并恢复角色动画。
 
 小队指派一名状态合适的队友去接近伤员。救援者沿实际地形寻找能同时保护两人的位置，抓住伤员的上身，倒退拖行并放下。路线上通过的拐点会留给伤员依次通过。掩护方向取自伤员中弹时的来袭方向。急救前和施救中都会检查两人是否离开道路、掩体能否遮挡、伤员实际躯干是否在预定位置附近。完整物理模拟还会检查头、骨盆、双脚是否离开路面。连续满足条件 3.2 秒才能复苏。如果找不到合适位置、施救者失去行动能力或掩护失效，救援会中断，仍有时间时再尝试。按 Backspace 可随时重开。
 
@@ -41,7 +85,7 @@
 
 一人目击后全队共享最后观测位置。同队按距离、能否遮住蹲姿的头部和两肩、可见射界及队友预留位置选择掩体。过低或挡不住来敌方向的物件会被跳过。矮墙允许起身射击，高墙需要侧面可通行的探身位置。若视线被挡，压制射击只能朝短时记忆位置开火，每发再次检测碰撞。
 
-大楼近距离（约 18 米内）的脚步和枪声会让同楼敌人进入“室内接敌”状态。AI 记住声音的大致方位，沿通路寻找门口，直到目视到敌人。声音线索不会当成可见目标。越过墙体的射击仍被碰撞射线阻挡，探身射击需要实际看到目标。如果室内已目视到近距离敌人、附近又没有可用掩体，士兵会完成一轮 3 至 5 发点射后重新判断状态；队友横穿枪线时会立即中断。两组交替推进，最多两人留在有效的远程火力点。后撤、换弹、包扎和施救仍由伤情、压制和体力等状态触发。
+大楼近距离（约 18 米内）的脚步和枪声会让同楼敌人进入“室内接敌”状态。AI 记住声音的大致方位，沿通路寻找门口，直到目视到敌人。声音线索不会当成可见目标。越过墙体的射击仍被碰撞射线阻挡，探身射击需要实际看到目标。如果室内已目视到近距离敌人、附近又没有可用掩体，普通步兵会完成一轮 3 至 5 发点射，重装兵完成一轮 6 至 9 发压制点射后重新判断状态；队友横穿枪线时会立即中断。两组交替推进，最多两人留在有效的远程火力点。后撤、换弹、包扎和施救仍由伤情、压制和体力等状态触发。
 
 ### 步枪点射
 
@@ -58,15 +102,25 @@ $Engine = 'F:\Program Files\Epic Games\UE_5.8\Engine'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
 $Checks = (New-Item -ItemType Directory -Force game\Saved\Snowford\Skirmish).FullName
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatCameraCheck "-abslog=$Checks\mainkeys.log"
+& "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatTrace -CombatSupportTest "-abslog=$Checks\support.log"
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatCheck -CombatPhysics -CombatTrace -CombatSeed=323 -CombatRounds=12 "-abslog=$Checks\mainrounds.log"
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatTrace -CombatEvacTest "-abslog=$Checks\rescue.log"
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatTrace -CombatEvacTest -CombatDropTest "-abslog=$Checks\interrupted.log"
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -RenderOffscreen -unattended -nosound -UseFixedTimeStep -FPS=60 -windowed -ForceRes -ResX=1600 -ResY=900 -CombatCameraCheck "-abslog=$Checks\shadow.log"
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatCheck -CombatTrace -CombatCQBProbe "-abslog=$Checks\cqb.log"
-python game\Scripts\Snowford\check_battle.py --cqb "$Checks\cqb.log" --evac "$Checks\rescue.log" --interrupted "$Checks\interrupted.log" --shadows "$Checks\shadow.log"
+python game\Scripts\Snowford\check_battle.py --support "$Checks\support.log" --cqb "$Checks\cqb.log" --evac "$Checks\rescue.log" --interrupted "$Checks\interrupted.log" --shadows "$Checks\shadow.log"
 ```
 
-多局检查包含射击间隔、掩体预留、缩回后的遮挡、室内接敌和救援顺序。保留 `-CombatPhysics` 会照常推进 Chaos 物理。省略它时只加速测试战斗逻辑。县道测试预设倒地时刻，单独验证物理落地、拖拽、急救和中断松手。阴影测试必须使用实际渲染。下例录制默认高空视角 17 秒的 UE 主混音到 `Master.wav`，并保留每次开火的记录。后台录制使用的音量选项只对本次命令生效。
+用相同种子在三档帧率下检查前脚掌着地滑动、髋部高度、绷带位置和治疗后持枪状态。运行时使用上文的 `$Engine`、`$Project` 和 `$Checks`。
+
+```powershell
+foreach ($Rate in 30,60,120) {
+    & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -nosound -unattended -nop4 -UseFixedTimeStep "-FPS=$Rate" -CombatPoseTrace -CombatSeed=323 -benchmark -benchmarkseconds=11 -seconds=11 "-abslog=$Checks\stance$Rate.log"
+}
+python game\Scripts\Snowford\check_animation.py $Checks
+```
+
+投掷专项测试使用实际决策和出手代码，检查安静推进直到局末、单次近失、过期情报、救援取消、友军闯入落点等情形。多局检查按人核对每次准备、取消、出手和局末余量，允许全局零投掷。另检查射击间隔、掩体预留、缩回后的遮挡、室内接敌和救援顺序。保留 `-CombatPhysics` 会照常推进 Chaos 物理。省略它时只加速测试战斗逻辑。县道测试预设倒地时刻，单独验证物理落地、拖拽、急救和中断松手。给 `-CombatEvacTest` 加上 `-CombatRescueWindowTest` 可验证倒地 30 秒后才派人救援，以及无人救援时超过 60 秒才阵亡。阴影测试必须使用实际渲染。下例录制默认高空视角 17 秒的 UE 主混音到 `Master.wav`，并保留每次开火的记录。后台录制使用的音量选项只对本次命令生效。
 
 ```powershell
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -RenderOffscreen -unattended -windowed -ResX=768 -ResY=432 -ForceRes -AudioMixer -CombatAudio -CombatTrace -CombatScene=0 -CombatListen=1000 -CombatFrames=510 "-CombatRecord=$Checks\Sound" "-ini:Engine:[Audio]:UnfocusedVolumeMultiplier=1.0" "-ExecCmds=au.NeverDisableSubmixes 1,t.MaxFPS 60" "-abslog=$Checks\Sound.log"
@@ -77,6 +131,12 @@ python game\Scripts\Snowford\check_battle.py --cqb "$Checks\cqb.log" --evac "$Ch
 麦秆、叶片、穗头和草丛用封闭截面生成。近景能看见折断的秆节、弯叶、细芒和倒伏的秸秆。田垄与地面积雪共用方向和轮距，车辙处降低株高并保留缺口。休耕田上的散生草丛按斑块分布。植被批量实例化，四档几何随屏幕占比切换，远处的小草按距离剔除。材质 `M_WinterFibre` 以第二套 UV 存储弯曲幅度和相位，根部固定。风摆在 54 米外停用。
 
 模型位于 `/Game/Maps/Snowford/Geometry/HarvestGrass`，本次调整限于地表植被。树冠的细枝和松针仍使用原有遮罩材质。对比图和环绕视频在 `artifacts/Snowford/Grass`。
+
+## 冬季光照与地表
+
+关卡使用斜向冬日阳光、天空漫射和固定曝光。中央大楼一层的房间与走廊用 12 盏短距离矩形光模拟天花板反射，不额外投射动态阴影。地表保留积雪、露出的土壤、路肩雪带和轮迹，彩钢屋面按坡面和波纹分布积雪。烘焙参数在 `geo.py`、`surfaces.py` 和 `valley.py`，灯光设置由 `SnowfordBuildCommandlet.cpp` 统一维护。
+
+执行下方的 `build.py` 会同时生成 `Saved/Snowford/winter.json`。已有雪渡地图只需刷新灯光与这 22 张地表相关贴图时，可在 `-run=SnowfordBuild` 后加上 `-RefreshWinter`。同时传入 `-LightOnly` 只更新光照。两种方式都保留原有建筑、道路网格和相机书签。
 
 ## 编辑
 

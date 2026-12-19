@@ -9,7 +9,7 @@ from scans import OUT, ROOT
 
 WHITE=(255,255,255)
 SNOW=(237,239,242)
-DEFAULT_LIGHT=dict(elevation=23,bearing=218,sun=10.8,sky=2.18,ev=.69,fog=.0046)
+DEFAULT_LIGHT=dict(elevation=29,bearing=194,sun=9.8,sky=3.1,ev=1.14,fog=.0046)
 def mul(a,f): return tuple(max(0,min(255,round(v*f))) for v in a)
 def lerp(a,b,t): return tuple(x+(y-x)*t for x,y in zip(a,b))
 def sub(a,b): return a[0]-b[0],a[1]-b[1],a[2]-b[2]

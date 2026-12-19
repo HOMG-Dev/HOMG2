@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/HUD.h"
+#include "Snowford/SnowfordDeployment.h"
 #include "SnowfordHUD.generated.h"
 
 /** Shared spectator HUD for combat units, objectives and casualty state. */
@@ -9,5 +10,16 @@ class HOMG2_API ASnowfordHUD : public AHUD
 {
     GENERATED_BODY()
 public:
+    ASnowfordHUD();
     virtual void DrawHUD() override;
+    FDeploymentTarget Pick(FVector2D Screen) const;
+#if !UE_BUILD_SHIPPING
+    FVector2D TestPoint(FDeploymentTarget Target) const;
+#endif
+private:
+    UPROPERTY()
+    TObjectPtr<class UTexture2D> DeploymentArt;
+    TArray<FDeploymentRegion> Regions;
+    void DrawCommandPanel(float X,float Y,float Width,float Height,float Scale);
+    void DrawDeployment(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
 };

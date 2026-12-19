@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
+#include "Snowford/SnowfordDeployment.h"
 #include "SnowfordMode.generated.h"
 
 class ACameraActor;
@@ -25,6 +26,7 @@ class HOMG2_API ASnowfordMode : public AGameModeBase
 public:
     ASnowfordMode();
     virtual void StartPlay() override;
+    static bool WantsDeployment();
     UPROPERTY(Transient)
     TObjectPtr<ACombatBattleSimulation> Battle;
 };
@@ -45,6 +47,7 @@ public:
     bool bDrawScore=true;
     double GetEyeHeight() const {return EyeHeight;}
     int32 VisibleFloor() const {return Storey;}
+    const FSnowfordDeployment& DeploymentState() const { return Deployment; }
 private:
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
@@ -56,11 +59,32 @@ private:
     bool bAnyClipped=false;
     FCollisionQueryParams GroundQuery;
     double EyeHeight = 14500., DesiredHeight=14500., PendingTurn=0., PendingTilt=0.;
-    bool bOrbit=false, bHallOpen=false;
+    bool bOrbit=false, bHallOpen=false, bFloorPlan=false;
     FVector2D LocalPanVelocity=FVector2D::ZeroVector;
     void FreeLook(float DeltaSeconds);
     void RefreshHall(bool bOpen);
     void FocusBattle(int Index);
+    FSnowfordDeployment Deployment;
+    void CancelDeploymentInput();
+    bool ReadPointer();
+    bool HandleDeploymentInput(const FInputKeyEventArgs& Params);
+    void TickDeployment(float Dt);
+    void UpdatePlacement(bool bCommit);
+    void ActivateDeploymentControl(EDeploymentControl Control);
+    void FocusSoldier();
+#if !UE_BUILD_SHIPPING
+    bool bDeploymentTest=false;
+    bool bFilmDeployment=false;
+    int32 DeploymentFrame=0;
+    FVector2D TestPointer=FVector2D(-1,-1);
+    TArray<FVector> TestFormation;
+    FVector TestPosition=FVector::ZeroVector;
+    int32 DeploymentFailures=0;
+    void CheckDeploymentInput();
+public:
+    bool HasTestPointer() const { return bDeploymentTest; }
+private:
+#endif
     FVector Pivot = FVector::ZeroVector;
     FRotator Look = FRotator(-39., -56., 0.);
     double Radius = 8500.;

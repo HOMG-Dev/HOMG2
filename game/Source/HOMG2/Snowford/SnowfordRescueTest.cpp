@@ -10,6 +10,7 @@ void ACombatBattleSimulation::EvacuationTestTick()
     auto& Medic=Units[1];
     auto& Fatality=Units[2];
     auto& Blue=Squads[0];
+    static const bool TestDeadline=FParse::Param(FCommandLine::Get(),TEXT("CombatRescueWindowTest"));
     if(SimFrame==4)
     {
         for(auto& Unit:Units)SetAction(Unit,ECombatAction::Look);
@@ -28,6 +29,13 @@ void ACombatBattleSimulation::EvacuationTestTick()
         DownFighter(Fatality,Source);
         Patient.Health=0;
         DownFighter(Patient,Source);
+        if(TestDeadline)
+        {
+            // Leave one patient unattended. Delay the other rescue beyond the previous deadline.
+            Units[7].Health=0;
+            DownFighter(Units[7],Source);
+            Patient.RetryRescueAt=Time+30.f;
+        }
     }
     AssignRescue(0);
     if(Blue.Helper>=0)Decide(Units[Blue.Helper]);
@@ -47,7 +55,15 @@ void ACombatBattleSimulation::EvacuationTestTick()
             Time,Id,Units[Id].Label(),Fig->Body->IsSimulatingPhysics(TEXT("spine_03")),Fig->IsHeld(),
             P.X,P.Y,P.Z,Head.Z,Units[Id].Foot.X,Units[Id].Foot.Y,FVector::Dist2D(P,Units[Id].Foot),RoutesRef().Road(RoutesRef().Ground(P)));
     }
-    if(Time>=24.f && !FParse::Param(FCommandLine::Get(),TEXT("CombatRecord")))
+    if(TestDeadline && (SimFrame==ClockHz*62 || SimFrame==ClockHz*62+ClockHz/5))
+    {
+        const bool ExpectedDead=SimFrame>ClockHz*62;
+        if(Units[7].bDead!=ExpectedDead || !Patient.Active() || Patient.LastHelped<32.f)
+            UE_LOG(LogCombat,Error,TEXT("Unexpected rescue deadline or delayed treatment failed"));
+        UE_LOG(LogCombat,Display,TEXT("rescue_window elapsed=%.2f dead=%d revived_after=%.2f"),
+            Time-Units[7].DownAt,Units[7].bDead,Patient.LastHelped-Patient.DownAt);
+    }
+    if(Time>=(TestDeadline?62.2f:24.f) && !FParse::Param(FCommandLine::Get(),TEXT("CombatRecord")))
     {
         ResetEncounter();
         for(const auto& Fig:Figures)

@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>谷地交锋 · 18 对 18 战斗复盘</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1519;--panel:#172226;--line:#324047;--ink:#f6f4e9;--soft:#acbcc2;--blue:#74d5ff;--red:#ff9784;--gold:#f6d387;--mint:#9fe1c4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Microsoft Yahei UI","Noto Sans SC",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1632px;margin:auto;padding:24px clamp(12px,2.6vw,42px) 32px}
+header,nav,.row,.bar,.title,.subhead,.meta,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar,.subhead,footer{justify-content:space-between}
+header{margin:0 0 18px}
+h1,h2,p{margin:0}h1{font-size:clamp(23px,2.05vw,32px);letter-spacing:.06em}
+h2{font-size:18px;font-weight:600}
+.subhead{margin:18px 0 10px}
+.title small{padding:4px 9px;background:#24343a;color:var(--soft);letter-spacing:.06em;border-radius:5px}
+.meta{color:var(--soft);font-size:14px;gap:8px}
+button,a,input,select{font:inherit}
+button,select{padding:8px 14px;border:1px solid var(--line);background:var(--panel);color:var(--soft);border-radius:7px;cursor:pointer;white-space:nowrap}
+button:hover,select:hover{background:#2d3c42;color:var(--ink)}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+nav{gap:5px}
+nav button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:600;border-color:var(--ink)}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(345px,375px);gap:22px;align-items:start}
+.screen{background:#070a0c;border-radius:12px;overflow:hidden}
+video{width:100%;display:block;aspect-ratio:16/9}
+[hidden]{display:none!important}
+.bar{padding:14px 0 8px;font-size:14px}
+#clock{font-size:19px;color:var(--gold);font-weight:600}
+#seek{width:100%;accent-color:var(--gold);margin:0;cursor:pointer}
+#bookmarks{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+#bookmarks button{display:flex;align-items:center;justify-content:flex-start;gap:9px;padding:10px;white-space:normal;text-align:left;font-size:14px}
+#bookmarks .tm{font-size:13px;color:var(--soft)}
+#bookmarks button[aria-pressed=true]{border-color:var(--gold);color:var(--gold);background:#313027}
+aside{min-width:0;border:1px solid var(--line);border-radius:12px;padding:16px;background:#131e22}
+#groups{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:14px 0}
+#groups button{color:var(--team);padding:9px;font-size:14px}
+#groups button[aria-pressed=true]{border-color:var(--team);background:color-mix(in srgb,var(--team) 14%,var(--panel));font-weight:600}
+.blue{--team:var(--blue)}.red{--team:var(--red)}
+#summary{color:var(--team);font-weight:600;font-size:17px}
+#reason{min-height:2.8em;font-size:14px;color:var(--soft);margin:7px 0 13px}
+#people{display:grid;gap:5px}
+#people button{border:1px solid transparent;display:grid;grid-template-columns:17px 40px 1fr auto;gap:4px;align-items:center;text-align:left;font-size:14px;color:#d0dee1;padding:8px}
+#people .unit{color:var(--ink)}
+#people button[aria-pressed=true]{background:#233139;border-color:#71888c}
+#people button span:first-child{color:var(--team);font-weight:600}
+#people button span:last-child{font-size:13px}
+#selected{margin:13px 0}
+#selected p{color:var(--gold);font-size:14px;min-height:42px}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:7px;color:var(--soft);font-size:13px}
+#stats b{display:block;font-size:19px;font-weight:500;color:var(--ink)}
+#events{border-top:1px solid var(--line);padding:9px 0 0;margin:0;list-style:none}
+#events button{display:flex;gap:9px;text-align:left;white-space:normal;border:none;border-radius:4px;padding:6px 3px;font-size:13px;color:#d1dee1;background:none;width:100%}
+#events button:hover{background:var(--panel)}
+#events time{color:var(--mint)}
+#events .event{flex:1}
+a{color:var(--blue);text-decoration:underline;text-underline-offset:4px}
+footer{color:var(--soft);font-size:13px;margin-top:23px;padding-top:17px;border-top:1px solid var(--line)}
+legend{padding:0}
+#notice{margin-top:8px;color:var(--gold)}
+.note{font-size:13px;color:var(--soft);margin-top:10px}
+@media(max-width:1210px){#bookmarks{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:1010px){.split{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;gap:15px}}
+@media(max-width:650px){aside{display:block;padding:13px}#bookmarks{grid-template-columns:1fr 1fr}#bookmarks button{gap:6px;font-size:13px;padding:9px 5px}#bookmarks .tm{font-size:12px}main{padding-top:16px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="title"><h1>谷地交锋</h1><small>18 对 18　·　AI 原型</small></div>
+<nav aria-label="视频视角">
+<button type="button" data-view="0" aria-pressed="true">战斗跟拍</button>
+<button type="button" data-view="1" aria-pressed="false">原速全景</button>
+<button type="button" data-view="2" aria-pressed="false">村口分屏</button>
+</nav>
+</header>
+<div class="split">
+<section>
+<div class="screen">
+<video controls playsinline preload="auto" id="film" src="__STEM__-battle.mp4" aria-label="战斗跟拍"></video>
+<video controls playsinline preload="metadata" id="overview" src="__STEM__-wide.mp4" hidden aria-label="连续全景"></video>
+<video controls playsinline preload="metadata" id="duel" src="__STEM__-duel.mp4" hidden aria-label="村口分屏"></video>
+</div>
+<p id="notice" role="alert" hidden>视频暂时无法播放，请将复盘页和三个 MP4 文件放在同一文件夹内。</p>
+<div class="bar">
+<label for="seek" class="meta">战场时间 <output id="clock">00:00</output> / 03:00</label>
+<div class="row">
+<button id="prev" type="button" aria-label="后退半秒">− 0.5 秒</button>
+<button id="next" type="button" aria-label="前进半秒">+ 0.5 秒</button>
+</div>
+</div>
+<input id="seek" type="range" value="0" min="0" max="360" step="1" aria-label="模拟时间轴">
+<div class="subhead"><h2>战斗片段</h2><span class="meta">切换视角保留同一战场时刻</span></div>
+<div id="bookmarks"></div>
+<p id="explain" class="note">跟拍随战斗进程变速。片段时间按战场计时。可点选小队与队员查看当时的决策。</p>
+</section>
+<aside id="inspector" class="blue">
+<div>
+<div class="bar" style="padding:0">
+<h2>小队状态</h2>
+<label class="meta"><input type="checkbox" checked id="follow">跟随镜头</label>
+</div>
+<div id="groups"></div>
+<div id="summary"></div>
+<p id="reason"></p>
+<div id="people"></div>
+</div>
+<div>
+<div id="selected">
+<p id="action"></p>
+<div id="stats"></div>
+</div>
+<div class="subhead"><h2>最近命令与事件</h2></div>
+<ol id="events"></ol>
+</div>
+</aside>
+</div>
+<footer>
+<span>双方各三队，按战区累计优势时间判胜。画面与音效由原型生成。</span>
+<div class="row"><a download href="__STEM__-bounds.csv">掩护记录</a><a download href="__STEM__-events.csv">完整事件表</a></div>
+</footer>
+</main>
+<script id="match" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id)
+const match=JSON.parse(byId("match").textContent)
+const videos=[byId("film"),byId("overview"),byId("duel")]
+const cuts=match.cuts, books=match.chapters, seek=byId("seek"), follow=byId("follow")
+const groups=match.names, groupLong=["蓝一队","蓝二队","蓝三队","红一队","红二队","红三队"]
+const districts=["北坡","村口","南麦田"]
+let view=0, squad=1, person=0, current=0, lastFrame=-1, dragging=false
+function convert(x,from){
+  const to=1-from
+  const a=cuts.filter(c=>c[from]<=x).at(-1)||cuts[0]
+  const b=cuts[cuts.indexOf(a)+1]
+  return b ? a[to]+(x-a[from])*(b[to]-a[to])/(b[from]-a[from]) : a[to]
+}
+function toTick(s,v=view){return Math.min(360,Math.max(0,v===2?s*4:v===1?s*2:convert(s,0)))}
+function toSeconds(t,v=view){return v===2?t/4:v===1?t/2:convert(t,1)}
+const fmt=s=>String(Math.floor(s/60)).padStart(2,"0")+":"+String(Math.floor(s%60)).padStart(2,"0")+(s%1?".5":"")
+function button(parent,html,click){
+  const b=document.createElement("button")
+  b.type="button"
+  b.innerHTML=html
+  b.addEventListener("click",click)
+  parent.appendChild(b)
+  return b
+}
+const tabs=Array.from(document.querySelectorAll("button[data-view]"))
+const cards=groups.map((name,i)=>{
+  const b=button(byId("groups"),groupLong[i],()=>{squad=i;person=0;follow.checked=false;refresh(true)})
+  b.className=i<3?"blue":"red"
+  return b
+})
+const people=match.units.map((unit,i)=>button(byId("people"),"",()=>{person=i;follow.checked=false;refresh(true)}))
+let chapters=[]
+function renderChapters(){
+  const list=view===2?match.duel:books
+  byId("bookmarks").replaceChildren()
+  chapters=list.map(([t,label,team])=>button(byId("bookmarks"),'<span class="tm">'+fmt(t/2)+'</span>'+label,()=>{
+  squad=groups.indexOf(team)
+  person=0
+  follow.checked=true
+  jump(t,true)
+  }))
+}
+renderChapters()
+function pressed(b,on){b.setAttribute("aria-pressed",String(on))}
+function refresh(force=false){
+  const frame=Math.min(360,Math.floor(current+.00001))
+  if(lastFrame===frame&&!force)return
+  lastFrame=frame
+  const list=view===2?match.duel:books
+  const at=list.filter(c=>c[0]<=frame).at(-1)||list[0]
+  if(follow.checked){
+    const activeCut=cuts.filter(c=>c[1]<=frame).at(-1)
+    const focus=view===2?at[2]:activeCut[2]||at[2]
+    const ix=groups.indexOf(focus)
+    if(ix!==squad){squad=ix;person=0}
+    person=view===2?at[3]:activeCut[3]
+  }
+  const row=match.frames[frame][squad]
+  const [phase,cohesion,ready,cover,reason]=row
+  byId("inspector").className=squad<3?"blue":"red"
+  byId("clock").textContent=fmt(frame/2)
+  if(!dragging)seek.value=frame
+  cards.forEach((b,i)=>pressed(b,i===squad))
+  chapters.forEach((b,i)=>pressed(b,list[i]===at))
+  byId("summary").textContent=districts[squad%3]+"　·　"+groupLong[squad]+"　"+phase
+  byId("reason").textContent="组织度 "+cohesion+"　可战 "+ready+" 人　据掩 "+cover+" 人"+(reason?"。后撤原因是"+reason+"。":"")
+  people.forEach((b,i)=>{
+    const [act,why,hp,energy,supp,ammo,slot,here,safe]=row[i+5]
+    const [name,group]=match.units[i]
+    const material=slot?match.covers[slot]:""
+    const goal=material?((here||safe?"":"→ ")+material):"—"
+    const label=match.actions[act]
+    b.innerHTML=[group,name,label,goal].map((v,index)=>'<span class="'+(index===1?"unit":"")+'">'+v+"</span>").join("")
+    pressed(b,i===person)
+    if(i===person){
+      byId("action").textContent=(name[0]==="重"?"重型志愿兵":"步兵")+name[1]+"　"+match.reasons[why]
+      byId("stats").innerHTML=[["生命",hp],["体力",energy],["压制",supp],["弹药",ammo]].map(([k,v])=>"<span>"+k+"<b>"+v+"</b></span>").join("")
+    }
+  })
+  const ev=match.events.filter(e=>e[0]<=frame&&e[1]===groups[squad]).slice(-4).reverse()
+  byId("events").replaceChildren()
+  if(!ev.length)byId("events").textContent="小队分散接近，尚未接敌。"
+  for(const [t,id,label,desc] of ev){
+    const li=document.createElement("li")
+    byId("events").appendChild(li)
+    button(li,"<time>"+fmt(t/2)+"</time><span class='event'>"+label+"　"+desc+"</span>",()=>{follow.checked=false;jump(t,false)})
+  }
+}
+let generation=0
+function jump(t,play){
+  current=Math.min(360,Math.max(0,t))
+  const p=videos[view], serial=++generation
+  if(!play)p.pause()
+  const time=toSeconds(current)
+  const apply=()=>{
+    if(serial!==generation)return
+    p.currentTime=time
+    if(play)p.play().catch(()=>{})
+  }
+  if(p.readyState>=1)apply()
+  else p.addEventListener("loadedmetadata",apply,{once:true})
+  refresh(true)
+}
+function switchView(v){
+  if(v===view)return
+  const old=videos[view], fresh=videos[v]
+  current=toTick(old.currentTime)
+  const play=!old.paused
+  old.pause()
+  fresh.volume=old.volume
+  fresh.muted=old.muted
+  fresh.playbackRate=old.playbackRate
+  view=v
+  videos.forEach((p,i)=>p.hidden=i!==view)
+  tabs.forEach((b,i)=>pressed(b,i===view))
+  byId("explain").textContent=[
+    "跟拍随战斗进程变速。片段时间按战场计时。可点选小队与队员查看当时的决策。",
+    "原速全景按战场时间连续播放。圆点为步兵，菱形为重型志愿兵。点击队员可查看其行动原因。",
+    "分屏以两倍速度对照村口的两支小队。左侧是蓝二队，右侧是红二队。中间的空地已省略。"
+  ][v]
+  renderChapters()
+  jump(current,play)
+}
+tabs.forEach((b,i)=>b.addEventListener("click",()=>switchView(i)))
+videos.forEach((p,i)=>{
+  const update=()=>{if(i===view&&!dragging){current=toTick(p.currentTime,i);refresh()}}
+  p.addEventListener("timeupdate",update)
+  p.addEventListener("seeked",update)
+  p.addEventListener("error",()=>{if(view===i)byId("notice").hidden=false})
+  p.addEventListener("play",()=>{videos.forEach((v,k)=>{if(k!==i)v.pause()});byId("notice").hidden=true})
+})
+let resume=false
+function startScrub(){
+  if(dragging)return
+  dragging=true
+  resume=!videos[view].paused
+  videos[view].pause()
+}
+seek.addEventListener("input",()=>{startScrub();current=Number(seek.value);refresh(true)})
+seek.addEventListener("change",()=>{dragging=false;jump(Number(seek.value),resume)})
+follow.addEventListener("change",()=>refresh(true))
+byId("prev").onclick=()=>jump(Math.ceil(current-.00001)-1,false)
+byId("next").onclick=()=>jump(Math.floor(current+.00001)+1,false)
+function sync(){
+  if(!videos[view].paused&&!dragging){
+    current=toTick(videos[view].currentTime)
+    refresh()
+  }
+  requestAnimationFrame(sync)
+}
+refresh(true)
+requestAnimationFrame(sync)
+</script>
+</body>
+</html>
