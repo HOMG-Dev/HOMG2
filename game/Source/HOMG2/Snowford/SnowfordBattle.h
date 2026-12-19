@@ -1,0 +1,24 @@
+#pragma once
+#include "Combat/CombatBattle.h"
+#include "Snowford/SnowfordRoutes.h"
+#include "SnowfordBattle.generated.h"
+
+class UStaticMesh;
+class ACombatInfantry;
+
+/** Snowford map adapter. It supplies collision routes and authored map props. */
+UCLASS()
+class HOMG2_API ASnowfordBattle : public ACombatBattleSimulation
+{
+    GENERATED_BODY()
+public:
+    ASnowfordBattle();
+    virtual FCombatRouteProvider* CreateRouteProvider() override { return &Routes; }
+    virtual ACombatInfantry* SpawnInfantry() override;
+protected:
+    virtual void SetupMap() override;
+private:
+    FSnowfordRoutes Routes;
+    UPROPERTY()
+    TArray<TObjectPtr<UStaticMesh>> StreetProps;
+};
