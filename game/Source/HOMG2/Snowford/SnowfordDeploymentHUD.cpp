@@ -18,7 +18,7 @@ FLinearColor Paint(int R,int G,int B,float A=1.f)
     return C;
 }
 const FLinearColor Ivory=Paint(241,229,200),Parchment=Paint(248,248,244),Dim=Paint(205,210,212);
-const FLinearColor BlackWash=Paint(5,10,16,.6f),Rule=Paint(220,228,232,.27f);
+const FLinearColor BlackWash=Paint(5,10,16,.6f),DeploymentDivider=Paint(220,228,232,.27f);
 const FLinearColor Signal[]={Paint(111,194,251),Paint(255,123,102)};
 const FLinearColor Denied=Paint(255,128,100);
 const TCHAR* SideName(int Team){return Team?TEXT("红方"):TEXT("蓝方");}
@@ -273,7 +273,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         P.Area(TabX,Margin,87,23);
         P.Mark(EMark::Flag,TabX+12,Margin+11,13,Signal[Team]);
         P.Label(SideName(Team),TabX+36,Margin+10.8f,10,Parchment);
-        P.Fill(TabX+54,Margin+6,1,11,Rule);
+        P.Fill(TabX+54,Margin+6,1,11,DeploymentDivider);
         P.Label(FString::Printf(TEXT("%d 人"),B.CountActive(Team)),TabX+70,Margin+11,9.2f,Dim);
         for(int32 I=0;I<7;++I)
             P.Badge(B.Units[Team*7+I],X+I*47,Margin+26,44,29,ECtl::Roster);
@@ -285,9 +285,9 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     P.Mark(EMark::Pause,CX-110,Margin+15.5,13,Dim);
     const int32 Time=FMath::RoundToInt(B.Duration);
     P.Label(FString::Printf(TEXT("%02d:%02d"),Time/60,Time%60),CX-78,Margin+15,11.5f,Parchment,true);
-    P.Fill(CX-47,Margin+9,1,13,Rule);
+    P.Fill(CX-47,Margin+9,1,13,DeploymentDivider);
     P.Label(TEXT("战前部署"),CX-1,Margin+14.5,12.5f,Ivory);
-    P.Fill(CX+45,Margin+9,1,13,Rule);
+    P.Fill(CX+45,Margin+9,1,13,DeploymentDivider);
     P.Mark(EMark::Pin,CX+60,Margin+15,12,Dim);
     P.Label(TEXT("雪渡镇"),CX+93,Margin+14.5,10.2f,Dim);
 
@@ -299,7 +299,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     const auto TeamColor=Signal[Unit.Team];
     P.Mark(EMark::Shield,L+87,T+20,18,TeamColor);
     P.Label(FString::Printf(TEXT("%02d"),Unit.Number+1),L+108,T+19,12,TeamColor,true);
-    P.Fill(L+128,T+12,1,16,Rule);
+    P.Fill(L+128,T+12,1,16,DeploymentDivider);
     P.Label(IsHeavy?TEXT("重装兵"):TEXT("步兵"),L+167,T+19,12.2f,Parchment);
     const bool Locating=P.Over(L+250,T+4,34,31);
     P.Mark(EMark::Locate,L+267,T+20,19,Locating?Parchment:Dim);
@@ -317,7 +317,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         if(Hot)Tip=FString::Printf(TEXT("%s    %d / 100"),Name,N);
         P.Mark(Mark,X+8,T+50,15,Hot?TeamColor:Parchment);
         P.Label(FString::FromInt(N),X+31,T+49,10.5f,Parchment,true);
-        P.Fill(X+1,T+63,43,2,Rule);
+        P.Fill(X+1,T+63,43,2,DeploymentDivider);
         P.Fill(X+1,T+63,43*FMath::Clamp(Value*.01f,0.f,1.f),2,
             I==3?Denied:Hot?TeamColor:Parchment.CopyWithNewOpacity(.88f));
     };
@@ -325,13 +325,13 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     Stat(1,EMark::Cohesion,TEXT("组织度"),Unit.Organisation);
     Stat(2,EMark::Stamina,TEXT("体力"),Unit.Stamina);
     Stat(3,EMark::Suppression,TEXT("压制"),Unit.Suppression);
-    P.Fill(L+12,T+75,266,1,Rule);
+    P.Fill(L+12,T+75,266,1,DeploymentDivider);
     const bool GunHot=P.Over(L+5,T+76,116,34);
     P.Weapon(IsHeavy,L+36,T+92,46,GunHot?TeamColor:Parchment);
     P.Label(FString::Printf(TEXT("%d / %d"),Unit.Ammo,Unit.Kit.Capacity()),L+91,T+91,10.5f,Parchment,true);
     if(GunHot)Tip=FString::Printf(TEXT("%s    每分钟 %d 发    点射 %d 至 %d 发"),
         IsHeavy?TEXT("轻机枪"):TEXT("突击步枪"),B.RifleRPM,Unit.Kit.MinBurst(),Unit.Kit.MaxBurst());
-    P.Fill(L+124,T+84,1,16,Rule);
+    P.Fill(L+124,T+84,1,16,DeploymentDivider);
     const auto Kit=[&](float Left,EMark Icon,int32 Count,const TCHAR* Item)
     {
         const bool Hot=P.Over(L+Left-14,T+76,50,34);
