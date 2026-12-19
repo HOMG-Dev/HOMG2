@@ -11,5 +11,6 @@ public class HOMG2EditorTarget : TargetRules
 		DefaultBuildSettings = BuildSettingsVersion.V7;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
 		ExtraModuleNames.Add("HOMG2");
+		ExtraModuleNames.Add("SnowfordEditor");
 	}
 }

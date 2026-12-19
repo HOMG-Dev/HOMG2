@@ -1,0 +1,631 @@
+#include "Snowford/SnowfordMode.h"
+
+#include "Snowford/SnowfordCamera.h"
+#include "Snowford/SnowfordBattle.h"
+#include "Snowford/SnowfordHUD.h"
+#include "InputKeyEventArgs.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/StaticMesh.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "InputCoreTypes.h"
+#if WITH_EDITOR
+#include "AssetCompilingManager.h"
+#include "UnrealClient.h"
+#include "AudioDevice.h"
+#include "Audio.h"
+#include "Misc/FileHelper.h"
+#endif
+
+namespace
+{
+    // Metres above the actual soil surface. These don't place camera widgets in the crops.
+    struct FFieldView
+    {
+        double East, South, FocusHeight, Radius, Heading, DownAngle, FOV;
+    };
+    const FFieldView FieldViews[] = {
+        {330.26,203.45,.27,3.65,-104.,10.,47.},
+        {305.59,155.19,.39,3.38,-65.,12.,42.},
+        {-385.02,423.80,.63,5.72,-123.,12.,47.},
+        {319.,218.,.32,29.,-105.,28.,55.},
+        {64.85,-397.05,.32,5.21,-81.,10.,49.},
+        {-393.38,346.06,.34,8.1,155.,12.,47.},
+        {330.26,203.45,.22,7.8,-103.,65.,46.},
+        {303.,148.,.44,11.,-26.,25.,42.},
+        {-379.,349.,.32,44.,173.,34.,50.},
+        {339.30,206.15,.28,2.54,-113.,11.,46.}
+    };
+}
+
+ASnowfordMode::ASnowfordMode()
+{
+    PlayerControllerClass = ASnowfordController::StaticClass();
+    DefaultPawnClass = nullptr;
+    HUDClass=ASnowfordHUD::StaticClass();
+}
+
+// Inserted into the local map player controller.
+void ASnowfordMode::StartPlay()
+{
+    Super::StartPlay();
+    if(!Battle)
+        Battle=GetWorld()->SpawnActor<ASnowfordBattle>();
+}
+
+ACombatBattleSimulation* ASnowfordController::GetBattle() const
+{
+    if(auto* Mode=GetWorld()->GetAuthGameMode<ASnowfordMode>())return Mode->Battle;
+    return nullptr;
+}
+
+ASnowfordController::ASnowfordController()
+{
+    bAutoManageActiveCameraTarget=false;
+    bShowMouseCursor=true;
+}
+
+void ASnowfordController::BeginPlay()
+{
+    Super::BeginPlay();
+    if(!IsLocalController())return;
+    for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
+        if(It->ActorHasTag(TEXT("SnowfordView"))&&It->Tags.Num()>=4)
+            Locations.Add(FCString::Atoi(*It->Tags[1].ToString()), *It);
+    for (TActorIterator<AActor> It(GetWorld());It;++It)
+    {
+        if(!It->ActorHasTag(TEXT("SF_Ground")))GroundQuery.AddIgnoredActor(*It);
+        auto* Grove=Cast<UInstancedStaticMeshComponent>(It->GetRootComponent());
+        if (Grove&&Grove->GetStaticMesh()&&Grove->GetCollisionEnabled()==ECollisionEnabled::NoCollision)
+        {
+            const FString Name=Grove->GetStaticMesh()->GetName();
+            if (Name.StartsWith(TEXT("SM_Birch"))||Name.StartsWith(TEXT("SM_Spruce")))
+            {
+                for(int I=0;I<Grove->GetInstanceCount();++I)
+                {
+                    FTransform Tr;
+                    if(Grove->GetInstanceTransform(I,Tr,true))Canopies.Add({Grove,Tr,I,false});
+                }
+            }
+        }
+        if(It->ActorHasTag(TEXT("SF_Roof"))||It->ActorHasTag(TEXT("SF_Upper"))||It->ActorHasTag(TEXT("SF_Third")))
+        {
+            Shells.Add(*It);
+            if(FVector::DistSquared2D(It->GetActorLocation(),FVector(300.,-1800.,0.))<100.*100.)
+                HallShells.Add(*It);
+        }
+    }
+    Rig=GetWorld()->SpawnActor<ACameraActor>();
+    Rig->GetCameraComponent()->bConstrainAspectRatio=false;
+    Rig->GetCameraComponent()->SetFieldOfView(62.f);
+    SetViewTarget(Rig);
+    FocusBattle(0);
+    SetInputMode(FInputModeGameAndUI().SetLockMouseToViewportBehavior(EMouseLockMode::LockOnCapture)
+        .SetHideCursorDuringCapture(true));
+#if WITH_EDITOR
+    FParse::Value(FCommandLine::Get(),TEXT("SnowfordShots="),ShotList);
+    FParse::Value(FCommandLine::Get(),TEXT("SnowfordWarmup="),Warmup);
+    FParse::Value(FCommandLine::Get(),TEXT("SnowfordFrames="),TourLength);
+    Warmup=FMath::Clamp(Warmup,10,2000);
+    TourLength=FMath::Clamp(TourLength,0,600);
+    if (!ShotList.IsEmpty() && TourLength>0)
+        IFileManager::Get().MakeDirectory(*(FPaths::ProjectSavedDir()/TEXT("Snowford/Tour")),true);
+    bAudit=FParse::Param(FCommandLine::Get(),TEXT("CombatCheck"));
+    bRecord=FParse::Value(FCommandLine::Get(),TEXT("CombatRecord="),RecordDir);
+    FParse::Value(FCommandLine::Get(),TEXT("CombatAt="),AuditAt);
+    int32 BeginMs=0;
+    if (FParse::Value(FCommandLine::Get(),TEXT("CombatAtMs="),BeginMs))AuditAt=BeginMs*.001f;
+    bListen=FParse::Value(FCommandLine::Get(),TEXT("CombatListen="),ListenFromMs);
+    FParse::Value(FCommandLine::Get(),TEXT("CombatRounds="),CheckRounds);
+    FParse::Value(FCommandLine::Get(),TEXT("CombatScene="),SceneIndex);
+    FParse::Value(FCommandLine::Get(),TEXT("CombatFrames="),FrameCount);
+    bTestCamera=FParse::Param(FCommandLine::Get(),TEXT("CombatCameraCheck"));
+    bSeries=FParse::Param(FCommandLine::Get(),TEXT("CombatSeries"));
+    if(!ShotList.IsEmpty()||bRecord||bAudit)bShowMouseCursor=false;
+    if (bRecord) IFileManager::Get().MakeDirectory(*RecordDir,true);
+#endif
+}
+
+void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
+{
+    if (bAnyClipped)ClearSightline(true);
+    Super::EndPlay(Reason);
+}
+
+void ASnowfordController::ClearSightline(bool Restore)
+{
+    Restore=Restore||EyeHeight>3200.;
+    if (Restore&&!bAnyClipped)return;
+    bAnyClipped=false;
+    const FVector Eye=Restore?FVector::ZeroVector:Rig->GetActorLocation();
+    const FVector Target=Pivot+FVector(0,0,118);
+    TSet<UInstancedStaticMeshComponent*> Changed;
+    for (auto& Tree:Canopies)
+    {
+        const FVector Root=Tree.Original.GetLocation();
+        bool Hide=false;
+        if(!Restore && FVector::DistSquared2D(Pivot,Root)<4200.*4200.)
+        {
+            const double Scale=Tree.Original.GetScale3D().Z;
+            const double Padding=Tree.Hidden?108.:0.;
+            // Select individual visual-only trees intersecting the central viewing ray.
+            const FVector Crown=Root+FVector(0,0,810.*Scale);
+            const double RadiusXY=508.*Scale+Padding;
+            Hide=FMath::PointDistToSegmentSquared(Crown,Eye,Target)<RadiusXY*RadiusXY
+                || FMath::PointDistToSegmentSquared(Root+FVector(0,0,465.*Scale),Eye,Target)<FMath::Square(342.*Scale+Padding);
+        }
+        bAnyClipped|=Hide;
+        if(Tree.Hidden==Hide)continue;
+        if(auto* Grove=Tree.Component.Get())
+        {
+            FTransform Tr=Tree.Original;
+            if(Hide)Tr.AddToTranslation(FVector(0,0,-6000));
+            Grove->UpdateInstanceTransform(Tree.Index,Tr,true,false,true);
+            Changed.Add(Grove);
+            Tree.Hidden=Hide;
+        }
+    }
+    for(auto* Grove:Changed)Grove->MarkRenderStateDirty();
+}
+
+void ASnowfordController::RefreshHall(bool bOpen)
+{
+    if(bHallOpen==bOpen)return;
+    bHallOpen=bOpen;
+    for(auto& Weak:HallShells)
+        if(AActor* A=Weak.Get())
+            A->SetActorHiddenInGame(bOpen);
+}
+void ASnowfordController::FocusBattle(int Index)
+{
+    Look=FRotator(-57,-90,0);
+    ShowStorey(0); bHallOpen=false;
+    Rig->GetCameraComponent()->SetFieldOfView(62.f);
+    Pivot=FVector(0,310,0);
+    EyeHeight=26500.;
+    if(Index==1){EyeHeight=7800.;Pivot=FVector(165,76,0);}
+    if(Index==2){EyeHeight=3110.;Pivot=FVector(300,-1720,0);ShowStorey(1);}
+    if(Index==3){EyeHeight=2410.;Pivot=FVector(160,1849,0);}
+    DesiredHeight=EyeHeight;
+    LocalPanVelocity=FVector2D::ZeroVector;
+    FreeLook(0.f);
+    if(PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
+}
+
+bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
+{
+    const bool Handled=Super::InputKey(P);
+    if(P.Key==EKeys::RightMouseButton)
+    {
+        bOrbit=P.Event!=IE_Released;
+        return true;
+    }
+    if(P.Key==EKeys::MouseX && bOrbit)
+    {
+        PendingTurn+=P.AmountDepressed;
+        return true;
+    }
+    if(P.Key==EKeys::MouseY && bOrbit)
+    {
+        PendingTilt+=P.AmountDepressed;
+        return true;
+    }
+    if(P.Key==EKeys::MouseWheelAxis)
+    {
+        DesiredHeight=SnowfordCamera::Zoom(DesiredHeight,P.AmountDepressed);
+        return true;
+    }
+    return Handled;
+}
+
+void ASnowfordController::FlushPressedKeys()
+{
+    Super::FlushPressedKeys();
+    bOrbit=false;
+    PendingTurn=PendingTilt=0.;
+    LocalPanVelocity=FVector2D::ZeroVector;
+}
+
+void ASnowfordController::FreeLook(float Dt)
+{
+    if(!Rig)return;
+    const float Step=FMath::Min(Dt,.08f);
+    if(Dt>0)
+    {
+        Look.Yaw=SnowfordCamera::WrappedYaw(Look.Yaw,PendingTurn);
+        Look.Pitch=SnowfordCamera::MousePitch(Look.Pitch,PendingTilt);
+        PendingTurn=PendingTilt=0.;
+        EyeHeight=FMath::FInterpTo(EyeHeight,DesiredHeight,Step,12.);
+        const FVector2D Input(double(IsInputKeyDown(EKeys::W))-double(IsInputKeyDown(EKeys::S)),
+            double(IsInputKeyDown(EKeys::D))-double(IsInputKeyDown(EKeys::A)));
+        const double Speed=SnowfordCamera::PanRate(EyeHeight)*(IsInputKeyDown(EKeys::LeftShift)?2.:1.);
+        // Smooth in camera space so holding W through a turn follows the new heading immediately.
+        LocalPanVelocity=FMath::Vector2DInterpTo(LocalPanVelocity,Input.GetSafeNormal()*Speed,Step,13.);
+        const FVector Heading=FRotator(0.,Look.Yaw,0.).Vector();
+        const FVector Right(-Heading.Y,Heading.X,0.);
+        // Beyond vertical the forward projection reverses. At the pole, use yaw as a stable fallback.
+        const FVector Projected=Look.Vector().GetSafeNormal2D();
+        const FVector Forward=Projected.IsNearlyZero()?Heading:Projected;
+        Pivot+=(Forward*LocalPanVelocity.X+Right*LocalPanVelocity.Y)*Step;
+        Pivot.X=FMath::Clamp(Pivot.X,-99900.,99900.);
+        Pivot.Y=FMath::Clamp(Pivot.Y,-99900.,99900.);
+    }
+    FHitResult Hit;
+    if(GetWorld()->LineTraceSingleByChannel(Hit,Pivot+FVector(0,0,16000),Pivot-FVector(0,0,16000),ECC_Visibility,GroundQuery))
+    {
+        const double Level=Hit.ImpactPoint.Z+double(FMath::Max(0,Storey-1))*327.;
+        Pivot.Z=Dt>0?FMath::FInterpTo(Pivot.Z,Level,Step,9.):Level;
+    }
+    Look.Roll=0;
+    // Zoom retains its calibrated elevation curve. Camera pitch can now move
+    // through the horizon without changing the camera's physical height.
+    const double BasePitch=SnowfordCamera::Tilt(EyeHeight)-90.;
+    Radius=EyeHeight/FMath::Max(.01,-FRotator(BasePitch,0.,0.).Vector().Z);
+    if(!Storey)
+        if(const auto* Encounter=GetBattle())
+            RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. && FVector::Dist2D(Pivot,Encounter->Zones[0].Center)<1750.));
+    UpdateRig();
+    ClearSightline();
+}
+
+void ASnowfordController::PlayerTick(float DeltaSeconds)
+{
+    Super::PlayerTick(DeltaSeconds);
+    if(!Rig)return;
+#if WITH_EDITOR
+    if(bTestCamera) CheckCamera();
+    if(!ShotList.IsEmpty()){CaptureTick();return;}
+    if (bAudit||bRecord) { AuditTick(DeltaSeconds);return; }
+#endif
+    if(WasInputKeyJustPressed(EKeys::Home)||WasInputKeyJustPressed(EKeys::Zero))FocusBattle(0);
+    if(WasInputKeyJustPressed(EKeys::One))FocusBattle(1);
+    if(WasInputKeyJustPressed(EKeys::Four))FocusBattle(2);
+    if(WasInputKeyJustPressed(EKeys::Three))FocusBattle(3);
+    const FKey Keys[] = { EKeys::Two,EKeys::Five,EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine,
+        EKeys::F,EKeys::G,EKeys::H,EKeys::J };
+    const int Slots[] = {2,5,6,7,8,9,10,11,12,13};
+    for(int I=0;I<10;++I)if(WasInputKeyJustPressed(Keys[I]))
+    {
+        MoveTo(Slots[I]);
+        EyeHeight=DesiredHeight=FMath::Clamp(-Look.Vector().Z*Radius,SnowfordCamera::Minimum,SnowfordCamera::Maximum);
+        Rig->GetCameraComponent()->SetFieldOfView(62.f);
+        LocalPanVelocity=FVector2D::ZeroVector;
+    }
+    if(WasInputKeyJustPressed(EKeys::R)){ShowStorey((Storey+1)%4);bHallOpen=false;}
+    if(WasInputKeyJustPressed(EKeys::Tab)) bDrawStatus=!bDrawStatus;
+    if(WasInputKeyJustPressed(EKeys::BackSpace))
+        if(auto* B=GetBattle()){B->ResetEncounter();FocusBattle(0);}
+    FreeLook(DeltaSeconds);
+}
+
+#if WITH_EDITOR
+// Only used by opt-in editor captures. WAVs always come from the UE master
+// submix. A real-time audio-only pass can replay the same fixed-clock encounter
+// without any PNG compression stalls on the game thread.
+void ASnowfordController::RecordOutput(bool Start)
+{
+    FAudioDevice* Device=GetWorld()->GetAudioDeviceRaw();
+    if(!Device)
+    {
+        UE_LOG(LogTemp,Error,TEXT("CombatAudio: no mixer device"));
+        return;
+    }
+    if(Start)
+    {
+        Device->StartRecording(nullptr,FrameCount/30.f+1.f);
+        return;
+    }
+    float Channels=0,Rate=0;
+    const auto& Samples=Device->StopRecording(nullptr,Channels,Rate);
+    TArray<int16> PCM;
+    PCM.Reserve(Samples.Num());
+    float Peak=0.f;
+    for(float Sample:Samples)
+    {
+        Peak=FMath::Max(Peak,FMath::Abs(Sample));
+        PCM.Add(int16(FMath::RoundToInt(FMath::Clamp(Sample,-1.f,1.f)*32767.f)));
+    }
+    if(!PCM.IsEmpty() && Channels>0 && Rate>0)
+    {
+        TArray<uint8> Wav;
+        SerializeWaveFile(Wav,reinterpret_cast<const uint8*>(PCM.GetData()),PCM.Num()*sizeof(int16),
+                          int32(Channels),int32(Rate));
+        FFileHelper::SaveArrayToFile(Wav,*(RecordDir/TEXT("Master.wav")));
+    }
+    UE_LOG(LogTemp,Display,TEXT("CombatAudio %d samples @%.0f x %.0f peak %.5f"),Samples.Num(),Rate,Channels,Peak);
+}
+
+void ASnowfordController::AuditTick(float Dt)
+{
+    ACombatBattleSimulation* B=GetBattle();
+    if(!B||B->Units.Num()!=14)return;
+    if(bAudit)
+    {
+        static const bool LivePhysics=FParse::Param(FCommandLine::Get(),TEXT("CombatPhysics"));
+        B->bFastForward=!LivePhysics;
+        if(!LivePhysics)
+            for(int J=0;J<20*ACombatBattleSimulation::ClockHz&&!B->bFinished;++J)B->StepSimulation();
+        if(B->bFinished)
+        {
+            if (--CheckRounds>0) B->ResetEncounter();
+            else FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
+    if(RecordIndex==0)
+    {
+        if(FAssetCompilingManager::Get().GetNumRemainingAssets()!=0)return;
+        B->bFastForward=true;
+        while (B->Time<AuditAt&&!B->bFinished) B->StepSimulation();
+        B->bFastForward=false;
+        FocusBattle(SceneIndex<=3?SceneIndex:1);
+        if(SceneIndex==4){EyeHeight=DesiredHeight=4550.;Pivot=FVector(0,-200,0);}
+        if(SceneIndex==5){EyeHeight=DesiredHeight=1670.;Pivot=FVector(330,-1120,0);}
+        if(SceneIndex==6){EyeHeight=DesiredHeight=1420.;Pivot=FVector(630,1920,0);}
+        if(SceneIndex==7){EyeHeight=DesiredHeight=1980.;Pivot=FVector(460,-1680,41);ShowStorey(1);}
+        if(SceneIndex==8){EyeHeight=DesiredHeight=3600.;Pivot=FVector(-5350,0,0);}
+        if(SceneIndex==9){EyeHeight=DesiredHeight=1100.;Pivot=FVector(-280,1250,0);}
+        if(SceneIndex==24){EyeHeight=DesiredHeight=920.;Pivot=FVector(960,2290,0);Look.Yaw=-45;}
+        if(SceneIndex==25){EyeHeight=DesiredHeight=1780.;Pivot=FVector(0,-431,0);Look.Yaw=-116;}
+        if(SceneIndex==26){EyeHeight=DesiredHeight=1300.;Pivot=FVector(665,-1680,41);ShowStorey(1);}
+        if(SceneIndex==27)
+        {
+            FParse::Value(FCommandLine::Get(),TEXT("CombatX="),Pivot.X);
+            FParse::Value(FCommandLine::Get(),TEXT("CombatY="),Pivot.Y);
+            FParse::Value(FCommandLine::Get(),TEXT("CombatYaw="),Look.Yaw);
+            FParse::Value(FCommandLine::Get(),TEXT("CombatHeight="),EyeHeight);
+            DesiredHeight=EyeHeight;
+        }
+        OriginAim=Pivot;OriginHeight=EyeHeight;OriginYaw=Look.Yaw;
+        if(PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
+    }
+    if(bListen)ShotNumber=FMath::Max(0,FMath::RoundToInt((B->Time-ListenFromMs*.001f)*30.f));
+    const double Alpha=FrameCount>1?FMath::Clamp(double(ShotNumber)/(FrameCount-1),0.,1.):.5;
+    if(SceneIndex==28)
+    {
+        // The opt-in road evacuation recording follows the patient without moving any actor.
+        const auto& D=B->Units[0];
+        const auto& H=B->Units[1];
+        const double Follow=FMath::SmoothStep(2.6,4.8,double(B->Time));
+        const FVector Focus=FMath::Lerp(FVector(-1000,-35,0),(D.Foot+H.Foot)*.5,Follow);
+        Look.Yaw=14.+Alpha*14.;
+        const FVector Goal=Focus-FRotator(0.,Look.Yaw,0.).Vector()*75.;
+        Pivot=RecordIndex==0?Goal:FMath::VInterpTo(Pivot,Goal,Dt,7.);
+        EyeHeight=DesiredHeight=FMath::Lerp(1040.,546.,Follow);
+        Look.Pitch=SnowfordCamera::Tilt(EyeHeight)-90.;
+    }
+    else if (SceneIndex>=10&&SceneIndex<=23)
+    {
+        const auto& F=B->Units[SceneIndex-10];
+        Pivot=F.Foot;
+        DesiredHeight=EyeHeight=FMath::Lerp(625.,478.,Alpha);
+        Look.Yaw=F.Team==0?-127.:-48.;
+        FParse::Value(FCommandLine::Get(),TEXT("CombatYaw="),Look.Yaw);
+        Look.Yaw+=(Alpha-.5)*27.;
+        Rig->GetCameraComponent()->SetFieldOfView(53);
+    }
+    else if (FrameCount>0)
+    {
+        const double T=FMath::SmoothStep(0.,1.,Alpha);
+        Pivot=OriginAim;
+        Look.Yaw=OriginYaw+(T-.5)*(SceneIndex==0?0.:14.);
+        DesiredHeight=EyeHeight=OriginHeight*FMath::Lerp(1.09,.91,T);
+    }
+    ++RecordIndex;
+    FreeLook(Dt);
+    if(bListen)
+    {
+        if(AudioStart<0.f && B->Time>=ListenFromMs*.001f)
+        {
+            AudioStart=B->Time;
+            UE_LOG(LogTemp,Display,TEXT("Audio in %.4f"),AudioStart);
+            RecordOutput(true);
+        }
+        if((AudioStart>=0.f && B->Time-AudioStart>=FrameCount/30.f) || B->bFinished)
+        {
+            if(AudioStart>=0.f)RecordOutput(false);
+            UE_LOG(LogTemp,Display,TEXT("Audio out %.4f"),B->Time);
+            FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
+    if(FrameCount>0)
+    {
+        if(RecordIndex>=Warmup && (RecordIndex-Warmup)%2==0 && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            if(FParse::Param(FCommandLine::Get(),TEXT("CombatAudio")) && (!ShotNumber || ShotNumber>=FrameCount))
+                RecordOutput(!ShotNumber);
+            if(ShotNumber>=FrameCount) {FPlatformMisc::RequestExit(false);return;}
+            if(!ShotNumber)UE_LOG(LogTemp,Display,TEXT("Film in %.4f"),B->Time);
+            FScreenshotRequest::RequestScreenshot(RecordDir/FString::Printf(TEXT("Frame_%04d.png"),ShotNumber),false,false);
+            ++ShotNumber;
+            if(ShotNumber==FrameCount)UE_LOG(LogTemp,Display,TEXT("Film out %.4f"),B->Time);
+        }
+        return;
+    }
+    if(RecordIndex==Warmup)
+    {
+        const int32 U=SceneIndex>=10?FMath::Clamp(SceneIndex-10,0,13):2;
+        auto* A=B->Figures[U].Get();
+        UE_LOG(LogTemp,Display,TEXT("SnowfordView shot %d %.2fs H=%.0f incline=%.1f body=%s muzzle=%s"),SceneIndex,B->Time,EyeHeight,Look.Pitch+90.,
+            *A->GetActorRotation().ToCompactString(),*A->GetActorTransform().InverseTransformPosition(A->Muzzle()).ToCompactString());
+        FScreenshotRequest::RequestScreenshot(RecordDir/FString::Printf(TEXT("View_%02d.png"),SceneIndex),false,false);
+    }
+    if(RecordIndex>Warmup+4 && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        if (bSeries&&Substep<12)
+        {
+            const int32 Indices[]={12,18,8,4,3,6,24,25,1,5,7,26};
+            const float When[]={2.4f,9.5f,25.f,42.f,51.f,55.f,58.f,66.f,72.f,80.f,96.f,107.f};
+            SceneIndex=Indices[Substep]; AuditAt=When[Substep++];
+            RecordIndex=0;
+            Rig->GetCameraComponent()->SetFieldOfView(62);
+        }
+        else FPlatformMisc::RequestExit(false);
+    }
+}
+#endif
+
+void ASnowfordController::ShowStorey(int32 Index)
+{
+    Storey = Index;
+    for (auto& Weak : Shells)
+    {
+        if (AActor* A = Weak.Get())
+        {
+            const bool bCut = Index != 0 && (A->ActorHasTag(TEXT("SF_Roof"))
+                || (Index == 1 && A->ActorHasTag(TEXT("SF_Upper")))
+                || (Index <= 2 && A->ActorHasTag(TEXT("SF_Third"))));
+            A->SetActorHiddenInGame(bCut);
+        }
+    }
+}
+
+void ASnowfordController::MoveTo(int32 Index)
+{
+    if (Rig && Index >= 10 && Index < 10+int32(UE_ARRAY_COUNT(FieldViews)))
+    {
+        const FFieldView& V = FieldViews[Index-10];
+        Pivot = FVector(V.East*100., V.South*100., 0.);
+        FHitResult Hit;
+        if (GetWorld()->LineTraceSingleByChannel(Hit, Pivot + FVector(0,0,12000),
+            Pivot - FVector(0,0,12000), ECC_Visibility, GroundQuery))
+            Pivot.Z = Hit.Location.Z;
+        Pivot.Z += V.FocusHeight*100.;
+        Radius=V.Radius*100.;
+        Look=FRotator(-V.DownAngle,V.Heading,0.);
+        Rig->GetCameraComponent()->SetFieldOfView(V.FOV);
+        ShowStorey(0);
+        UpdateRig();
+        if (PlayerCameraManager) PlayerCameraManager->SetGameCameraCutThisFrame();
+        return;
+    }
+    ACameraActor* Cam = Locations.FindRef(Index).Get();
+    if (!Cam || !Rig) return;
+    Look = Cam->GetActorRotation();
+    Radius = FCString::Atod(*Cam->Tags[2].ToString());
+    Pivot = Cam->GetActorLocation() + Look.Vector() * Radius;
+    Rig->GetCameraComponent()->SetFieldOfView(Cam->GetCameraComponent()->FieldOfView);
+    ShowStorey(FCString::Atoi(*Cam->Tags[3].ToString()));
+    UpdateRig();
+    if (PlayerCameraManager) PlayerCameraManager->SetGameCameraCutThisFrame();
+}
+
+void ASnowfordController::UpdateRig()
+{
+    // Orbit around the ground focus at the requested real altitude, and rotate
+    // the viewing axis independently. This allows looking overhead, level, or
+    // upward while keeping terrain level and the observer above the map.
+    const double Horizontal=FMath::Sqrt(FMath::Max(0.,FMath::Square(Radius)-FMath::Square(EyeHeight)));
+    const FVector Back=FRotator(0.,Look.Yaw,0.).Vector()*-Horizontal;
+    Rig->SetActorLocationAndRotation(Pivot+Back+FVector(0,0,EyeHeight), Look);
+}
+
+#if WITH_EDITOR
+// Opt-in offscreen regression captures, always rendered through the same playable camera.
+void ASnowfordController::CaptureTick()
+{
+    const int32 View = ShotList[0] >= 'A' ? 10 + ShotList[0]-'A' : ShotList[0]-'0';
+    if (ShotFrame == 0)
+    {
+        MoveTo(View);
+        OriginalLook = Look;
+        OriginalRadius = Radius;
+        OriginalPivot = Pivot;
+        UE_LOG(LogTemp, Display, TEXT("Snowford shot %c at %s"), ShotList[0], *Rig->GetActorLocation().ToString());
+    }
+    if (FAssetCompilingManager::Get().GetNumRemainingAssets() > 0 && ShotFrame > 3) return;
+    ++ShotFrame;
+    if (TourLength > 0 && TourFrame < TourLength)
+    {
+        const double Progress = double(TourFrame)/FMath::Max(1,TourLength-1);
+        const double T = .42*Progress + .58*Progress*Progress*(3.-2.*Progress);
+        const double Arc = View>=10 ? (View==11 ? -64. : 51.) : ((View == 6 || View == 7) ? -13. : 11.);
+        Look.Yaw = OriginalLook.Yaw + Arc * (T-.5);
+        Look.Pitch = OriginalLook.Pitch + (View==9 ? 8. : 3.)*(T-.5);
+        Radius = OriginalRadius * (View==9 ? (1.28-.55*T) : (1.09-.164*T));
+        Pivot = OriginalPivot + FRotator(0.,OriginalLook.Yaw,0.).RotateVector(
+            FVector(0.,(T-.5)*OriginalRadius*.064,0.));
+        UpdateRig();
+        if (ShotFrame>=Warmup && ((ShotFrame-Warmup)%2)==0 && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            const FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Snowford/Tour")/
+                FString::Printf(TEXT("Frame_%05d.png"),TourSegment*TourLength+TourFrame));
+            FScreenshotRequest::RequestScreenshot(File,false,false);
+            ++TourFrame;
+        }
+        return;
+    }
+    if (TourLength == 0 && ShotFrame == Warmup)
+    {
+        FString File = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Snowford")/
+            FString::Printf(TEXT("View_%c.png"),ShotList[0]));
+        FScreenshotRequest::RequestScreenshot(File,false,false);
+    }
+    if (ShotFrame > Warmup+4 && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        ShotFrame=0;
+        TourFrame=0;
+        ++TourSegment;
+        ShotList.RightChopInline(1);
+        if (ShotList.IsEmpty()) FPlatformMisc::RequestExit(false);
+    }
+}
+#endif
+
+#if WITH_EDITOR
+// Opt-in input path test, never activated in a normal PIE or packaged game.
+void ASnowfordController::CheckCamera()
+{
+    ++RecordIndex;
+    const auto Key=[this](FKey Button,EInputEvent Event,float Amount=1.f)
+    {
+        FInputKeyEventArgs P;
+        P.Key=Button;P.Event=Event;P.AmountDepressed=Amount;
+        P.InputDevice=INPUTDEVICEID_NONE;
+        P.ControllerId=0;
+        P.NumSamples=1;P.DeltaTime=1.f/60.f;
+        InputKey(P);
+    };
+    const auto Hold=[&](FKey Button,int Start,int End)
+    {
+        if(RecordIndex==Start)Key(Button,IE_Pressed);
+        if(RecordIndex==End)Key(Button,IE_Released,0);
+    };
+    Hold(EKeys::W,8,28);
+    if(RecordIndex==40)Key(EKeys::MouseWheelAxis,IE_Axis,30);
+    Hold(EKeys::RightMouseButton,90,114);
+    if(RecordIndex==91)Key(EKeys::MouseY,IE_Axis,50);
+    if(RecordIndex==92)Key(EKeys::MouseY,IE_Axis,-50);
+    if(RecordIndex>=94 && RecordIndex<114)
+    {
+        Key(EKeys::MouseX,IE_Axis,RecordIndex<104?100:130);
+        Key(EKeys::MouseY,IE_Axis,RecordIndex<104?100:-100);
+    }
+    if(RecordIndex==115){Key(EKeys::MouseX,IE_Axis,200);Key(EKeys::MouseY,IE_Axis,200);}
+    // Keep W pressed through the downwards pole, then test the other axes and a moving turn.
+    Hold(EKeys::W,118,141);
+    Hold(EKeys::RightMouseButton,123,135);
+    if(RecordIndex==124)Key(EKeys::MouseY,IE_Axis,-33.f/.227f);
+    if(RecordIndex==129)Key(EKeys::MouseY,IE_Axis,-30.f/.227f);
+    if(RecordIndex==134)Key(EKeys::MouseY,IE_Axis,63.f/.227f);
+    if(RecordIndex==146)Key(EKeys::MouseWheelAxis,IE_Axis,-17);
+    Hold(EKeys::D,190,210);
+    Hold(EKeys::S,245,265);
+    Hold(EKeys::A,300,320);
+    Hold(EKeys::W,355,380);
+    Hold(EKeys::RightMouseButton,360,375);
+    if(RecordIndex>=362 && RecordIndex<372)Key(EKeys::MouseX,IE_Axis,40);
+    Hold(EKeys::BackSpace,390,391);
+    const FVector Eye=Rig->GetActorLocation();
+    const FVector Forward=Rig->GetActorForwardVector();
+    const FVector Right=Rig->GetActorRightVector();
+    UE_LOG(LogTemp,Display,TEXT("SnowfordInput %d %.3f %.3f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.7f %.7f %.7f %.7f %.7f %.3f"),
+        RecordIndex,EyeHeight,DesiredHeight,Look.Pitch,Look.Yaw,Look.Roll,Pivot.X,Pivot.Y,
+        Eye.X,Eye.Y,Eye.Z-Pivot.Z,Forward.X,Forward.Y,Forward.Z,Right.X,Right.Y,GetBattle()?GetBattle()->Time:0.);
+    if(RecordIndex>=400)FPlatformMisc::RequestExit(false);
+}
+#endif

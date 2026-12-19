@@ -1,0 +1,103 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/GameModeBase.h"
+#include "GameFramework/PlayerController.h"
+#include "SnowfordMode.generated.h"
+
+class ACameraActor;
+class ACombatBattleSimulation;
+class UInstancedStaticMeshComponent;
+
+struct FSnowfordCanopy
+{
+    TWeakObjectPtr<UInstancedStaticMeshComponent> Component;
+    FTransform Original;
+    int32 Index=0;
+    bool Hidden=false;
+};
+
+/** Map-local exploration controls. The M1 menu and match keep their original modes. */
+UCLASS()
+class HOMG2_API ASnowfordMode : public AGameModeBase
+{
+    GENERATED_BODY()
+public:
+    ASnowfordMode();
+    virtual void StartPlay() override;
+    UPROPERTY(Transient)
+    TObjectPtr<ACombatBattleSimulation> Battle;
+};
+
+UCLASS()
+class HOMG2_API ASnowfordController : public APlayerController
+{
+    GENERATED_BODY()
+public:
+    ASnowfordController();
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    virtual void PlayerTick(float DeltaSeconds) override;
+    virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+    virtual void FlushPressedKeys() override;
+    ACombatBattleSimulation* GetBattle() const;
+    bool bDrawStatus=true;
+    bool bDrawScore=true;
+    double GetEyeHeight() const {return EyeHeight;}
+    int32 VisibleFloor() const {return Storey;}
+private:
+    UPROPERTY(Transient)
+    TObjectPtr<ACameraActor> Rig;
+    TMap<int32, TWeakObjectPtr<ACameraActor>> Locations;
+    TArray<TWeakObjectPtr<AActor>> Shells;
+    TArray<TWeakObjectPtr<AActor>> HallShells;
+    TArray<FSnowfordCanopy> Canopies;
+    void ClearSightline(bool Restore=false);
+    bool bAnyClipped=false;
+    FCollisionQueryParams GroundQuery;
+    double EyeHeight = 14500., DesiredHeight=14500., PendingTurn=0., PendingTilt=0.;
+    bool bOrbit=false, bHallOpen=false;
+    FVector2D LocalPanVelocity=FVector2D::ZeroVector;
+    void FreeLook(float DeltaSeconds);
+    void RefreshHall(bool bOpen);
+    void FocusBattle(int Index);
+    FVector Pivot = FVector::ZeroVector;
+    FRotator Look = FRotator(-39., -56., 0.);
+    double Radius = 8500.;
+    int32 Storey = 0;
+    void ShowStorey(int32 Index);
+    void MoveTo(int32 Index);
+    void UpdateRig();
+#if WITH_EDITOR
+    FString ShotList;
+    int32 ShotFrame = 0;
+    int32 Warmup = 75;
+    int32 TourLength = 0;
+    int32 TourFrame = 0;
+    int32 TourSegment = 0;
+    FRotator OriginalLook = FRotator::ZeroRotator;
+    double OriginalRadius = 0.;
+    FVector OriginalPivot = FVector::ZeroVector;
+    void CaptureTick();
+    bool bAudit=false;
+    bool bRecord=false;
+    bool bListen=false;
+    float AudioStart=-1.f;
+    int32 ListenFromMs=0;
+    void RecordOutput(bool Start);
+    float AuditAt=0;
+    int32 RecordIndex=0;
+    int32 CheckRounds=1;
+    int32 SceneIndex=0;
+    int32 FrameCount=0;
+    int32 Substep=0;
+    bool bTestCamera=false;
+    void CheckCamera();
+    int32 ShotNumber=0;
+    FVector OriginAim=FVector::ZeroVector;
+    double OriginHeight=0.,OriginYaw=0.;
+    bool bSeries=false;
+    FString RecordDir;
+    void AuditTick(float Dt);
+#endif
+};

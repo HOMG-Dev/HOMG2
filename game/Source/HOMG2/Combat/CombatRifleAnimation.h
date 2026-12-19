@@ -1,0 +1,31 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Animation/AnimInstance.h"
+#include "CombatRifleAnimation.generated.h"
+
+class UAnimSequence;
+
+struct FRiflePose
+{
+    UAnimSequence* Idle = nullptr;
+    UAnimSequence* Stride = nullptr;
+    UAnimSequence* Action = nullptr;
+    UAnimSequence* Recoil = nullptr;
+    UAnimSequence* Impact = nullptr;
+    float Crouch = 0, IdleTime = 0, StrideTime = 0, SpeedAlpha = 0;
+    float ActionTime = 0, ActionAlpha = 0, FireTime = 0, HitTime = 0;
+    FVector HelpTarget=FVector::ZeroVector;
+    float Reach=0, Treatment=0, Recovery=0;
+    TArray<FTransform> FallenPose;
+};
+
+/** Thread-safe evaluation of the template's in-place and additive mannequin clips. */
+UCLASS(Transient)
+class HOMG2_API UCombatRifleAnimation final : public UAnimInstance
+{
+    GENERATED_BODY()
+public:
+    FRiflePose Frame;
+    virtual FAnimInstanceProxy* CreateAnimInstanceProxy() override;
+    virtual void DestroyAnimInstanceProxy(FAnimInstanceProxy* InProxy) override;
+};
