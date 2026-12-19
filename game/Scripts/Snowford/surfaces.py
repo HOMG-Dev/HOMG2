@@ -94,16 +94,17 @@ def facades(l):
     for i,k in enumerate(('rusty_corrugated_iron','corrugated_iron_02','corrugated_iron_03')):
         s=(1024,1024)
         y,x=np.mgrid[0:1024,0:1024].astype('f')
-        a=tone(read(k),[(121,73,51),(100,98,91),(93,114,123)][i],1.25)
+        a=tone(read(k),[(134,70,43),(79,89,99),(68,104,116)][i],1.25)
         rig=np.cos(x*2*np.pi*30/1024)
         a+= (rig*19+np.sin(x*2*np.pi*60/1024)*5)[:,:,None]
         metaln=read(k,norm=True)
         metaln[:,:,0]=128+49*np.sin(x*2*np.pi*30/1024)+.54*(metaln[:,:,0]-128)
-        snow=tone(read('snow_02'),(232,234,237),1.05)
+        snow=tone(read('snow_02'),(213,220,226),1.15)
         field=fbm(s,205)*.65+noise(s,21,142)*.42-rig*.18+noise(s,3,50)*.08
-        field+=.45*np.cos(y*2*np.pi/1024)+(.29,.64,1.09)[i]
+        field+=.45*np.cos(y*2*np.pi/1024)+(-.16,.17,.59)[i]
         # edges with a few drifts kept on the ridge and near the gutter
-        cover=smooth(field*5)
+        # More snow remains at the eaves and gathers in the grooves of the metal.
+        cover=smooth((field+np.cos(y*2*np.pi/1024)*.135)*3.7)
         nm=mix(metaln,read("snow_02",norm=True),cover)
         nm[:,:,:2]+=(relief(cover,2.5)[:,:,:2]-128)
         pbr(l,('Oxide','Slate','Frost')[i],mix(a,snow,cover),nm,.74)
@@ -132,26 +133,27 @@ def roads(l):
     drift=noise(s,80,160)*.048 + noise(s,130,530)*.072
     chip=fbm(s,62)
     rough=noise(s,4)
-    asphalt=np.tile(tone(read("asphalt_02",(512,512)),(95,94,93),1.12),(4,1,1))
-    grit=np.tile(tone(read('asphalt_snow',(512,512)),(149,143,131),.88),(4,1,1))
-    packed=np.tile(tone(read("snow_01",(512,512)),(205,203,196),1.26),(4,1,1))
+    asphalt=np.tile(tone(read("asphalt_02",(512,512)),(63,66,70),1.25),(4,1,1))
+    grit=np.tile(tone(read('asphalt_snow',(512,512)),(115,106,94),1.12),(4,1,1))
+    packed=np.tile(tone(read("snow_01",(512,512)),(195,199,202),1.37),(4,1,1))
     tire=np.minimum(abs(abs(u+drift)-.95),abs(abs(u+drift)-2.57))
-    ridges=np.exp(-(tire/.22)**2)
-    slush=.23+smooth((abs(u)-2.95)*.93)*.87+.118*chip+.09*rough+.07*noise(s,52,300)-ridges*.18
+    ridges=np.exp(-(tire/.275)**2)
+    slush=.16+smooth((abs(u)-2.83)*.96)*.87+.20*chip+.08*rough+.09*noise(s,52,300)-ridges*.27
+    slush+=.13*np.exp(-(u/.5)**2)
     dirt=mix(asphalt,grit,clamp(.36+.35*chip))
     dashed=(abs(u)<.071)&((y%512)<215)
     lines=(abs(abs(u)-3.38)<.061)
     paint=(dashed|lines)*clamp(1+rough*.38+chip*.24)
     dirt=mix(dirt,np.float32([243,226,171]),paint*.97)
     r=mix(dirt,packed,slush)
-    r-=ridges[:,:,None]*12
+    r-=ridges[:,:,None]*18
     r+=noise(s,1.2,29)[:,:,None]*6
     n=relief(grey(r)*.0022+slush*.26,1.4)
     pbr(l,"Pavement",r,n,.65)
     for i,name in enumerate(("Track","Lane")):
         d=abs(abs(u/1.65+drift*.4)-.79)
         t=np.exp(-(d/.24)**2)
-        a=.62+clamp((abs(u)-2.5)*.62)*.49-t*.46+.18*chip+.10*rough+.11*noise(s,6,84)
+        a=.54+clamp((abs(u)-2.5)*.62)*.57-t*.51+.23*chip+.10*rough+.14*noise(s,6,84)
         a+=.13*np.sin((y+np.abs(d)*48)*np.pi/5.4)*t
         lane=mix(grit*.74,packed*1.08,a)
         pbr(l,name,lane if i==0 else lane*.7+r*.3,relief(a*.71),.76)
@@ -172,17 +174,17 @@ def ground(l):
     grain=grey(read('snow_field_aerial'))
     fine=grey(read('snow_01'))
     detail=clamp(.33+fbm(s,93)*.28)
-    gray=(powder-198)*.39+241+(fine-185)*.26+detail*(granular-176)*.52+(grain-128)*.23
+    gray=(powder-198)*.57+229+(fine-185)*.39+detail*(granular-176)*.67+(grain-128)*.32
     n=mix(read('snow_02',norm=True),read('snow_03',norm=True),detail*.74)
     l.texture('Windblown',np.dstack([gray]*3))
     l.texture('WindblownN',n,True)
     pbr(l,"Powder",tone(read('snow_02'),(232,235,239),.66),read('snow_02',norm=True),.83)
-    a=tone(read('snow_02'),(226,229,234),.65)
+    a=tone(read('snow_02'),(209,216,224),.99)
     r=fbm(s,156)+fbm(s,43)*.55
     pbr(l,'RoofDrift',mix(a,tone(read('snow_03'),(185,184,173),.95),smooth((r-.69)*1.71)),
         read('snow_02',norm=True),.85)
-    pbr(l,"Crunch",tone(read('snow_03'),(211,204,190),.86),read('snow_03',norm=True),.83)
-    r=tone(read('snow_05'),(207,202,193),1.1)
+    pbr(l,"Crunch",tone(read('snow_03'),(177,167,148),1.17),read('snow_03',norm=True),.83)
+    r=tone(read('snow_05'),(163,156,143),1.21)
     pbr(l,"Ruts",r,read('snow_05',norm=True),.87)
     s=(1024,1024)
     k=fbm(s,35)

@@ -12,6 +12,9 @@
 #include "Components/SkyLightComponent.h"
 #include "Engine/BookMark.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/Level.h"
+#include "Engine/RectLight.h"
+#include "Components/RectLightComponent.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
@@ -98,7 +101,7 @@ struct FBuild
         return !Only.IsEmpty() && !Only.Contains(Part);
     }
 
-    void Texture(const FJson& D)
+    void Texture(const FJson& D,bool bRefresh=false)
     {
         const FString Key = D->GetStringField(TEXT("key"));
         const FString Name = TEXT("T_")+Key;
@@ -111,7 +114,10 @@ struct FBuild
                 return;
             }
         }
-        UTexture2D* T = NewObject<UTexture2D>(Package(Path), *Name, RF_Public|RF_Standalone);
+        UTexture2D* T = bRefresh ? LoadObject<UTexture2D>(nullptr,*(Root+Path+TEXT(".")+Name))
+            : NewObject<UTexture2D>(Package(Path), *Name, RF_Public|RF_Standalone);
+        if(!T)UE_LOG(LogSnowford,Fatal,TEXT("Missing winter surface %s"),*Name);
+        if(bRefresh)T->PreEditChange(nullptr);
         const int32 W = D->GetIntegerField(TEXT("w")), H = D->GetIntegerField(TEXT("h"));
         TArray<uint8> Raw;
         if (!FFileHelper::LoadFileToArray(Raw, *(Dir/(Key+TEXT(".bgra")))) || Raw.Num()!=W*H*4)
@@ -129,7 +135,7 @@ struct FBuild
             T->NeverStream = true;
         }
         T->PostEditChange();
-        Save(T);
+        Save(T,false,bRefresh);
         Textures.Add(Key,T);
     }
 
@@ -504,33 +510,90 @@ struct FBuild
         auto* Sun = World->SpawnActor<ADirectionalLight>(FVector(-4000.,3000.,11800.),
             FRotator(-L->GetNumberField(TEXT("elevation")),L->GetNumberField(TEXT("bearing")),0));
         Label(Sun,Lighting,TEXT("Low winter sun"));
-        auto* Beam = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
-        Beam->SetMobility(EComponentMobility::Movable);
-        Beam->SetIntensity(L->GetNumberField(TEXT("sun")));
-        Beam->SetLightColor(FLinearColor(1.0f,.894f,.772f));
-        Beam->SetLightSourceAngle(1.3f);
-        Beam->SetAtmosphereSunLight(true);
-        Beam->SetDynamicShadowDistanceMovableLight(48000.f);
-        Beam->SetShadowBias(.36f);
         auto* Air = World->SpawnActor<ASkyAtmosphere>(FVector(-4100.,3000.,11800.),FRotator::ZeroRotator);
         Label(Air,Lighting,TEXT("Cold clear sky"));
         auto* Sky = World->SpawnActor<ASkyLight>(FVector(-4200.,3000.,11800.),FRotator::ZeroRotator);
         Label(Sky,Lighting,TEXT("Snow bounce and skylight"));
+        auto* Mist = World->SpawnActor<AExponentialHeightFog>(FVector(-4300.,3000.,0.),FRotator::ZeroRotator);
+        Label(Mist,Lighting,TEXT("Valley haze"));
+        auto* Volume = World->SpawnActor<APostProcessVolume>(FVector(-4450.,3000.,11800.),FRotator::ZeroRotator);
+        Label(Volume,Lighting,TEXT("Snow exposure"));
+        WinterLight(L,Sun,Sky,Mist,Volume);
+        HallBounce();
+    }
+
+    void HallBounce()
+    {
+        // Match the first-floor rooms and the narrow east-west corridor. A broad,
+        // short-range emitter approximates ceiling bounce in the cutaway view.
+        for(int Side:{-1,1})
+        {
+            for(int Bay:{0,1})
+            {
+                for(int Row:{-1,0,1})
+                {
+                    const bool Corridor=Row==0;
+                    const FVector Location(300.+Side*(Bay?1190.:497.),-1800.+Row*361.,320.);
+                    const FString Name=FString::Printf(TEXT("Hall bounce %s %d %d"),
+                        Side<0?TEXT("west"):TEXT("east"),Bay+1,Row+2);
+                    ARectLight* LightActor=nullptr;
+                    for(AActor* Candidate:World->PersistentLevel->Actors)
+                        if(Candidate && Candidate->GetActorLabel()==Name)
+                        {
+                            LightActor=Cast<ARectLight>(Candidate);
+                            break;
+                        }
+                    if(!LightActor)
+                    {
+                        FActorSpawnParameters Spawn;
+                        Spawn.OverrideLevel=World->PersistentLevel;
+                        LightActor=World->SpawnActor<ARectLight>(Location,FRotator(-90.,90.,0.),Spawn);
+                        if(!LightActor)continue;
+                        Label(LightActor,TEXT("01 Winter light"),Name);
+                    }
+                    auto* Light=CastChecked<URectLightComponent>(LightActor->GetLightComponent());
+                    Light->SetMobility(EComponentMobility::Movable);
+                    Light->SetRelativeLocationAndRotation(Location,FRotator(-90.,90.,0.));
+                    Light->SetIntensityUnits(ELightUnits::Lumens);
+                    Light->SetIntensity(Corridor?79.f:68.f);
+                    Light->SetLightColor(Corridor?FLinearColor(1.f,.92f,.82f):FLinearColor(1.f,.87f,.70f));
+                    Light->SetCastShadows(false);
+                    Light->SetSourceWidth(465.f);
+                    Light->SetSourceHeight(Corridor?88.f:230.f);
+                    Light->SetAttenuationRadius(545.f);
+                    Light->SetSpecularScale(.12f);
+                    Light->SetIndirectLightingIntensity(0.f);
+                    Light->SetVolumetricScatteringIntensity(0.f);
+                }
+            }
+        }
+    }
+
+    // Share one look between a fresh build and an in-place lighting pass.
+    static void WinterLight(const FJson& L,ADirectionalLight* Sun,ASkyLight* Sky,
+        AExponentialHeightFog* Mist,APostProcessVolume* Volume)
+    {
+        auto* Beam = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
+        Beam->SetMobility(EComponentMobility::Movable);
+        Sun->SetActorRotation(FRotator(-L->GetNumberField(TEXT("elevation")),L->GetNumberField(TEXT("bearing")),0));
+        Beam->SetIntensity(L->GetNumberField(TEXT("sun")));
+        Beam->SetLightColor(FLinearColor(1.f,.925f,.835f));
+        Beam->SetLightSourceAngle(1.45f);
+        Beam->SetAtmosphereSunLight(true);
+        Beam->SetDynamicShadowDistanceMovableLight(48000.f);
+        Beam->SetShadowBias(.36f);
         auto* SkyComp = Sky->GetLightComponent();
         SkyComp->SetMobility(EComponentMobility::Movable);
         SkyComp->SetIntensity(L->GetNumberField(TEXT("sky")));
-        SkyComp->SetLowerHemisphereColor(FLinearColor(.15f,.17f,.20f));
+        SkyComp->SetLightColor(FLinearColor(.87f,.925f,1.f));
+        SkyComp->SetLowerHemisphereColor(FLinearColor(.16f,.19f,.24f));
         SkyComp->SetRealTimeCaptureEnabled(true);
-        auto* Mist = World->SpawnActor<AExponentialHeightFog>(FVector(-4300.,3000.,0.),FRotator::ZeroRotator);
-        Label(Mist,Lighting,TEXT("Valley haze"));
         auto* Fog=Mist->GetComponent();
         Fog->SetFogDensity(L->GetNumberField(TEXT("fog")));
         Fog->SetFogHeightFalloff(.36f);
-        Fog->SetStartDistance(14000.f);
+        Fog->SetStartDistance(16500.f);
         Fog->FogInscatteringLuminance=FLinearColor(.42f,.5f,.62f);
         Fog->FogMaxOpacity=.7f;
-        auto* Volume = World->SpawnActor<APostProcessVolume>(FVector(-4450.,3000.,11800.),FRotator::ZeroRotator);
-        Label(Volume,Lighting,TEXT("Snow exposure"));
         Volume->bUnbound=true;
         FPostProcessSettings& S=Volume->Settings;
         S.bOverride_AutoExposureMinBrightness = S.bOverride_AutoExposureMaxBrightness = true;
@@ -542,13 +605,62 @@ struct FBuild
         S.bOverride_VignetteIntensity=true;
         S.VignetteIntensity=.19f;
         S.bOverride_BloomIntensity=true;
-        S.BloomIntensity=.14f;
+        S.BloomIntensity=.075f;
         S.bOverride_ColorSaturation=true;
-        S.ColorSaturation=FVector4(1.,1.,1.,.88);
+        S.ColorSaturation=FVector4(1.,1.,1.,1.045);
+        S.bOverride_ColorContrast=true;
+        S.ColorContrast=FVector4(1.,1.,1.,1.04);
+        S.bOverride_ColorGainShadows=true;
+        S.ColorGainShadows=FVector4(1.025,1.,.975,1.05);
+        S.bOverride_ColorGainMidtones=true;
+        S.ColorGainMidtones=FVector4(.94,.987,1.055,1.);
+        S.bOverride_ColorGainHighlights=true;
+        S.ColorGainHighlights=FVector4(.98,1.,1.045,1.);
+        S.bOverride_LocalExposureHighlightContrastScale=true;
+        S.LocalExposureHighlightContrastScale=.81f;
+        S.bOverride_LocalExposureShadowContrastScale=true;
+        S.LocalExposureShadowContrastScale=.71f;
         S.bOverride_AmbientOcclusionIntensity=true;
         S.AmbientOcclusionIntensity=1.f;
         S.bOverride_LumenSceneDetail=true;
         S.LumenSceneDetail=1.5f;
+    }
+
+    int32 RefreshWinter(const FJson& Data,bool bLightOnly)
+    {
+        // Only touch Snowford lighting actors and selected surfaces.
+        // Do not replace the level, meshes, gameplay actors or camera bookmarks.
+        World=LoadObject<UWorld>(nullptr,*(Root+Map+TEXT(".")+Map));
+        if(!World || !World->PersistentLevel)return 1;
+        World->GetOutermost()->FullyLoad();
+        ADirectionalLight* Sun=nullptr;
+        ASkyLight* Sky=nullptr;
+        AExponentialHeightFog* Mist=nullptr;
+        APostProcessVolume* Volume=nullptr;
+        for(AActor* A:World->PersistentLevel->Actors)
+        {
+            if(!A)continue;
+            if(A->GetActorLabel()==TEXT("Low winter sun"))Sun=Cast<ADirectionalLight>(A);
+            if(A->GetActorLabel()==TEXT("Snow bounce and skylight"))Sky=Cast<ASkyLight>(A);
+            if(A->GetActorLabel()==TEXT("Valley haze"))Mist=Cast<AExponentialHeightFog>(A);
+            if(A->GetActorLabel()==TEXT("Snow exposure"))Volume=Cast<APostProcessVolume>(A);
+        }
+        if(!Sun || !Sky || !Mist || !Volume)
+        {
+            UE_LOG(LogSnowford,Error,TEXT("Missing authored winter lighting actors"));
+            return 1;
+        }
+        UE_LOG(LogSnowford,Display,TEXT("Existing winter sun %s, actors %d"),
+            *Sun->GetRootComponent()->GetRelativeRotation().ToString(),World->PersistentLevel->Actors.Num());
+        if(!bLightOnly)
+            for(const auto& T:Data->GetArrayField(TEXT("textures")))Texture(T->AsObject(),true);
+        WinterLight(Data->GetObjectField(TEXT("light")),Sun,Sky,Mist,Volume);
+        HallBounce();
+        FAssetCompilingManager::Get().FinishAllCompilation();
+        Save(World,true,true);
+        UE_LOG(LogSnowford,Display,TEXT("Saved winter sun %s, actors %d, surfaces %d"),
+            *Sun->GetRootComponent()->GetRelativeRotation().ToString(),World->PersistentLevel->Actors.Num(),Textures.Num());
+        return 0;
     }
 
     void Views(const FList& Cameras)
@@ -631,8 +743,10 @@ int32 USnowfordBuildCommandlet::Main(const FString& Params)
     FParse::Value(*Params,TEXT("Only="),Build.Only);
     FString Text;
     Snowford::FJson Data;
-    if (!FFileHelper::LoadFileToString(Text,*(Build.Dir/TEXT("level.json"))) ||
+    const bool bWinter=FParse::Param(*Params,TEXT("RefreshWinter"));
+    if (!FFileHelper::LoadFileToString(Text,*(Build.Dir/(bWinter?TEXT("winter.json"):TEXT("level.json")))) ||
         !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text),Data)) return 1;
+    if(bWinter)return Build.RefreshWinter(Data,FParse::Param(*Params,TEXT("LightOnly")));
     Build.CollectNaniteMaterials(Data);
     if(FParse::Param(*Params,TEXT("UpgradeShadows")))return Build.UpgradeShadows(Data);
     Build.Generate(Data);

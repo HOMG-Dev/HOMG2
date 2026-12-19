@@ -15,6 +15,7 @@ void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
 {
     auto& Q=Squads[F.Team];
     if(Q.Helper==F.Id) CancelRescue(F.Team,TEXT("helper_down"));
+    CancelThrow(F,TEXT("down"));
     F.WoundSource=Source;
     F.FailedHelper=F.FailedShelter=INDEX_NONE;
     F.Lift=0;
@@ -28,6 +29,7 @@ void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
     if(F.Burst>0 && !bFastForward)Figures[F.Id]->StopReport();
     F.bDead=Time-F.LastHelped<27.f;
     F.Burst=0;
+    F.bDirectRoomFire=false;
     F.bOverwatch=false;
     SetAction(F,F.bDead?EA::Lost:EA::Wounded);
 }
@@ -83,13 +85,13 @@ void ACombatBattleSimulation::AssignRescue(int Side)
     for(const auto& D:Units)
     {
         if(D.Team!=Side || D.Active() || D.bDead || Time<D.RetryRescueAt ||
-           Time-D.DownAt>24.f-TreatmentTime-.6f)continue;
+           Time-D.DownAt>RescueWindow-TreatmentTime-.6f)continue;
         for(const auto& H:Units)
         {
             if(H.Team!=Side || !H.Active() || H.Health<29 || H.Suppression>62 ||
                H.Stamina<14 || H.Action==EA::Reload || H.Action==EA::Bandage ||
-               H.Exposing() || H.Action==EA::Retract || Time<H.StopUntil)continue;
-            const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Lane!=D.Lane?420.:0.)
+               H.Exposing() || H.Throwing() || H.Action==EA::Retract || Time<H.StopUntil)continue;
+            const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Kit.IsHeavy()?380.:0.)+(H.Lane!=D.Lane?420.:0.)
                 +(D.FailedHelper==H.Id && Time<D.RetryShelterAt?720.:0.);
             if(Cost<Best){Best=Cost;Q.Helper=H.Id;Q.Casualty=D.Id;}
         }
@@ -109,7 +111,7 @@ bool ACombatBattleSimulation::SelectEvacuationRoute(FCombatFighter& H,FCombatFig
 {
     auto& E=Squads[H.Team].Evac;
     // The attacker position is frozen at the hit. No tracking through solid walls.
-    const double Budget=FMath::Min(1840.,(24.-(Time-D.DownAt)-TreatmentTime-1.6)*DragSpeed);
+    const double Budget=FMath::Min(1840.,(RescueWindow-(Time-D.DownAt)-TreatmentTime-1.6)*DragSpeed);
     struct FSpot {int32 Slot; FVector Medic; double Cost;};
     TArray<FSpot> Choices;
     auto Occupied=[this,&H](FVector P)

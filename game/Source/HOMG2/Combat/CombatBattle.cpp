@@ -1,5 +1,6 @@
 #include "Combat/CombatBattle.h"
 #include "Combat/CombatInfantry.h"
+#include "Combat/CombatEffectsComponent.h"
 #include "Engine/World.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -33,6 +34,10 @@ const TCHAR* FCombatFighter::Label() const
 {
     switch(Action)
     {
+        case EA::ThrowFrag:return TEXT("投手雷");
+        case EA::ThrowSmoke:return TEXT("投烟");
+        case EA::Launch:return TEXT("榴弹");
+        case EA::BlindFire:return TEXT("盲射");
         case EA::Deploy:return TEXT("准备");
         case EA::Move:return TEXT("移动");
         case EA::Bound:return TEXT("跃进");
@@ -43,7 +48,7 @@ const TCHAR* FCombatFighter::Label() const
         case EA::Hide:return TEXT("隐蔽");
         case EA::Peek:return TEXT("探身");
         case EA::Retract:return TEXT("缩回");
-        case EA::CoverFire:return TEXT("掩护");
+        case EA::CoverFire:return Kit.IsHeavy()?TEXT("压制"):TEXT("掩护");
         case EA::Shoot:return TEXT("射击");
         case EA::Aim:return TEXT("瞄准");
         case EA::Reload:return TEXT("换弹");
@@ -64,6 +69,7 @@ const TCHAR* FCombatFighter::Label() const
 
 ACombatBattleSimulation::ACombatBattleSimulation()
 {
+    Effects=CreateDefaultSubobject<UCombatEffectsComponent>(TEXT("OrdnanceEffects"));
     PrimaryActorTick.bCanEverTick=true;
     PrimaryActorTick.TickGroup=TG_PrePhysics;
     bReplicates=false;
@@ -105,6 +111,13 @@ void ACombatBattleSimulation::BeginPlay()
     ResetEncounter();
 #if WITH_EDITOR
     bEvacTest=FParse::Param(FCommandLine::Get(),TEXT("CombatEvacTest"));
+    if(FParse::Param(FCommandLine::Get(),TEXT("CombatSupportTest")))
+    {
+        RunSupportTest();
+        SetActorTickEnabled(false);
+        FPlatformMisc::RequestExit(false);
+        return;
+    }
 #endif
     if(FParse::Param(FCommandLine::Get(),TEXT("CombatCQBProbe")))
         bCQBProbe=ConfigureCQBProbe();
@@ -143,7 +156,7 @@ bool ACombatBattleSimulation::ConfigureCQBProbe()
         {
             F.Path.Reset();F.Position={};F.Target=INDEX_NONE;F.bOverwatch=false;
             if(F.Id!=0 && F.Id!=7){F.Health=0;F.bDead=true;SetAction(F,EA::Lost);continue;}
-            F.bDead=false;F.Health=100;F.Ammo=24;F.Suppression=F.Organisation=0;
+            F.bDead=false;F.Health=100;F.Ammo=F.Kit.Capacity();F.Suppression=F.Organisation=0;
             F.Stamina=100;F.Seen={};F.CloseContact={};F.bCQBSearch=false;
             F.CQBGoal=FVector::ZeroVector;F.CQBGoalTarget=INDEX_NONE;
             F.Arrival=F.NextShot=F.LastIncoming=F.StopUntil=0;
@@ -170,9 +183,13 @@ bool ACombatBattleSimulation::ConfigureCQBProbe()
 
 void ACombatBattleSimulation::ResetEncounter()
 {
+    bDeploying=false;
+    PreviewId=INDEX_NONE;
+    DeploymentHistory.Reset();
     Time=Remainder=NextSnapshot=0;
     Winner=-1; bFinished=false; SimFrame=0;
     Score[0]=Score[1]=0;
+    ClearOrdnance();
     Units.Reset(14);
     Shots.Reset();
     Random.Initialize(Seed++);
@@ -206,7 +223,9 @@ void ACombatBattleSimulation::ResetEncounter()
             }
             FCombatFighter F;
             F.Team=Side;F.Number=I;F.Id=Side*7+I;
-            F.Foot=RoutesRef().Nodes[Best].Foot;
+            F.Kit=FCombatLoadout::For(I==3?ECombatRole::Heavy:ECombatRole::Infantry);
+            F.Ammo=F.Kit.Capacity();
+            F.PreviousFoot=F.Foot=RoutesRef().Nodes[Best].Foot;
             F.Lane=I<4?0:1;
             F.Approach=(I==0||I==2||I==6)?I:-1;
             F.Group=(I+Side)%2;
@@ -216,11 +235,14 @@ void ACombatBattleSimulation::ResetEncounter()
             Units.Add(F);
             auto* Fig=Figures[F.Id].Get();
             Fig->SetActorLocation(F.Foot);
-            Fig->InitVisuals(Side);
+            Fig->InitVisuals(Side,F.Kit.IsHeavy());
         }
     }
-    UE_LOG(LogCombat,Display,TEXT("Round %d ready. %d riflemen. HandGrip=%d Muzzle=%d"),Seed-1,Units.Num(),
+    UE_LOG(LogCombat,Display,TEXT("Round %d ready. %d soldiers. HandGrip=%d Muzzle=%d"),Seed-1,Units.Num(),
         Figures[0]->Body->DoesSocketExist(TEXT("HandGrip_R")),Figures[0]->Gun->DoesSocketExist(TEXT("Muzzle")));
+    if(bTrace)for(const auto& F:Units)
+        UE_LOG(LogCombat,Display,TEXT("kit %d %s %d %d %d %d"),F.Id,F.Kit.IsHeavy()?TEXT("heavy"):TEXT("infantry"),
+            F.Ammo,F.Kit.Frags,F.Kit.Smokes,F.Kit.Rounds);
 }
 
 int32 ACombatBattleSimulation::CountActive(int Team) const
@@ -257,7 +279,7 @@ bool ACombatBattleSimulation::FriendlyClear(const FCombatFighter& From,FVector S
 bool ACombatBattleSimulation::ClearShot(const FCombatFighter& A,const FCombatFighter& B) const
 {
     const FVector Start=Raised(A.Foot,A.HeadHeight()-8),End=Raised(B.Foot,B.HeadHeight()-7);
-    return RoutesRef().Sees(Start,End) && FriendlyClear(A,Start,End);
+    return VisibleLine(Start,End) && FriendlyClear(A,Start,End);
 }
 
 void ACombatBattleSimulation::Sense()
@@ -271,6 +293,7 @@ void ACombatBattleSimulation::Sense()
         auto& Q=Squads[F.Team];
         int Target=-1;
         bool bTargetVisible=false;
+        FCombatContact Observation;
         double Best=1.e20;
         for(const auto& E:Units)
         {
@@ -278,7 +301,7 @@ void ACombatBattleSimulation::Sense()
             const double D=Range(F.Foot,E.Foot);
             const double MaxSight=(E.Moving()||Time-E.LastShot<2.f)?32500.:26500.;
             const bool bVisual=D<=MaxSight*(1.-F.Suppression*.0035) &&
-                RoutesRef().Sees(Raised(F.Foot,F.HeadHeight()),Raised(E.Foot,E.HeadHeight()));
+                VisibleLine(Raised(F.Foot,F.HeadHeight()),Raised(E.Foot,E.HeadHeight()));
             // Nearby footsteps and rifle reports carry through an indoor
             // partition. They reveal a search area, never a clear firing lane.
             const bool bLocalAudio=!bVisual && D<1120. && FMath::Abs(F.Foot.Z-E.Foot.Z)<185. &&
@@ -291,17 +314,20 @@ void ACombatBattleSimulation::Sense()
                 Reported.X=FMath::GridSnap(Reported.X,Error);
                 Reported.Y=FMath::GridSnap(Reported.Y,Error);
             }
-            Q.Contacts[E.Number]={Reported,Time,E.Id,bVisual};
+            // A vague sound cannot replace a teammate's recent visual fix.
+            auto& Contact=Q.Contacts[E.Number];
+            if(bVisual || !Contact.bVisual || Time-Contact.Stamp>8.f)
+                Contact={Reported,Time,E.Id,bVisual};
             const double Cost=D*(F.Target==E.Id?.72:1.)*(Time-E.LastShot<1.3?.78:1.)*
                 (IsInside(F.Lane,E.Foot)?.79:1.);
-            if(Cost<Best){Target=E.Id; Best=Cost;bTargetVisible=bVisual;}
+            if(Cost<Best){Target=E.Id;Best=Cost;bTargetVisible=bVisual;Observation={Reported,Time,E.Id,bVisual};}
         }
         F.Target=Target;
         if(Target>=0)
         {
             const bool bContinueSearch=F.bCQBSearch &&
                 F.CloseContact.Enemy==Target && !bTargetVisible;
-            F.Seen=Q.Contacts[Units[Target].Number];
+            F.Seen=Observation;
             F.bCQBSearch=!bTargetVisible && Range(F.Foot,Units[Target].Foot)<1120. &&
                 FMath::Abs(F.Foot.Z-Units[Target].Foot.Z)<185.;
             if(!bContinueSearch)
@@ -354,8 +380,8 @@ void ACombatBattleSimulation::Sense()
                 if(Cost<Best){Best=Cost;F.Seen=C;}
             }
             if(F.Seen.Enemy>=0 && Units.IsValidIndex(F.Seen.Enemy) && !F.Seen.bVisual &&
-               Range(F.Foot,Units[F.Seen.Enemy].Foot)<1120. &&
-               FMath::Abs(F.Foot.Z-Units[F.Seen.Enemy].Foot.Z)<185.)
+               Range(F.Foot,F.Seen.Last)<1120. &&
+               FMath::Abs(F.Foot.Z-F.Seen.Last.Z)<185.)
             {
                 F.Target=F.Seen.Enemy;
                 F.CloseContact=F.Seen;
@@ -396,12 +422,14 @@ void ACombatBattleSimulation::Command(int Side)
         }
         else ++SupportCount;
     }
-    for(auto& F:Units)
+    // Offer the first sustained support position to the machine gunner.
+    for(bool Heavy:{true,false})for(auto& F:Units)
     {
         if(SupportCount>=MaxSupport)break;
+        if(F.Kit.IsHeavy()!=Heavy)continue;
         if(F.Team!=Side || !F.Active() || F.bOverwatch || F.Id==Q.Helper || F.ReserveUntil>Time ||
             !F.Position.bReady || Time-F.LastShot>1.f || F.LastShot<F.Arrival ||
-            Range(F.Foot,Zones[F.Lane].Center)<6400. || Range(F.Foot,F.BurstTarget.Last)<9000.)continue;
+            Range(F.Foot,Zones[F.Lane].Center)<(Heavy?3600.:6400.) || Range(F.Foot,F.BurstTarget.Last)<(Heavy?4800.:9000.))continue;
         F.bOverwatch=true;
         F.SupportSince=Time;
         ++SupportCount;
@@ -426,6 +454,7 @@ void ACombatBattleSimulation::Command(int Side)
         }
     }
     AssignRescue(Side);
+    if(!bCQBProbe)PlanSupport(Side);
     if (Time<Q.ReassignAfter || N<2)return;
     Q.ReassignAfter=Time+6.f;
     // Keep at least one defender at a held point. Reallocate excess strength to the other.
@@ -438,7 +467,7 @@ void ACombatBattleSimulation::Command(int Side)
         int Id=-1;double Best=1.e20;
         for(auto& F:Units)
         {
-            if(F.Team!=Side||!F.Active()||F.Lane!=Opp||F.Id==Q.Helper||F.bOverwatch||F.Exposing())continue;
+            if(F.Team!=Side||!F.Active()||F.Lane!=Opp||F.Id==Q.Helper||F.bOverwatch||F.Exposing()||F.Throwing())continue;
             const double D=Range(F.Foot,Zones[Lane].Center)+F.Suppression*7+(IsInside(Opp,F.Foot)?2700.:0.);
             if (D<Best){Best=D;Id=F.Id;}
         }
@@ -606,7 +635,9 @@ bool ACombatBattleSimulation::StartPeek(FCombatFighter& F)
     for (const auto& C:Q.Contacts)
     {
         const float Age=Time-C.Stamp;
-        if(Age>4.3f || C.Enemy<0 || !C.bVisual)continue;
+        if(C.Enemy<0 || !C.bVisual || Age>8.f)continue;
+        const bool Screened=Obscuration(Raised(P.Hide,145.),Raised(C.Last,146.))>=FCombatSmoke::BlockThreshold;
+        if(Age>4.3f && !Screened)continue;
         // Do not use an invisible enemy's current location as a target.
         const double D=Range(P.Hide,C.Last);
         const double Value=D*.17+Age*720.-(F.Target==C.Enemy?800.:0.);
@@ -637,16 +668,17 @@ bool ACombatBattleSimulation::StartPeek(FCombatFighter& F)
 void ACombatBattleSimulation::PullBack(FCombatFighter& F)
 {
     F.Burst=0;
+    F.bDirectRoomFire=false;
     if(!F.Position.Valid())
     {
         F.Path.Reset();
-        F.NextShot=Time+Random.FRandRange(1.65f,3.48f)+F.Suppression*.014f;
+        F.NextShot=Time+(F.Kit.IsHeavy()?Random.FRandRange(1.35f,2.28f):Random.FRandRange(1.65f,3.48f))+F.Suppression*.014f;
         SetAction(F,EA::Engage);
         return;
     }
     F.Path={F.Position.Hide}; F.Step=0; F.FinalGoal=F.Position.Hide;
     F.TuckUntil=Time+.38f;
-    F.NextShot=Time+Random.FRandRange(1.65f,3.48f)+F.Suppression*.014f;
+    F.NextShot=Time+(F.Kit.IsHeavy()?Random.FRandRange(1.35f,2.28f):Random.FRandRange(1.65f,3.48f))+F.Suppression*.014f;
     F.ExposeUntil=Time+1.8f;
     SetAction(F,EA::Retract);
 }
@@ -672,7 +704,7 @@ bool ACombatBattleSimulation::HandleCover(FCombatFighter& F,FVector Goal)
     if(F.Exposing())
     {
         F.AimPoint=P.Watch.Last;
-        if (Time>=F.ExposeUntil || F.Suppression>69 || Time-P.Watch.Stamp>5.5f)
+        if (Time>=F.ExposeUntil || F.Suppression>69 || Time-P.Watch.Stamp>8.6f)
         {
             PullBack(F);return true;
         }
@@ -686,22 +718,19 @@ bool ACombatBattleSimulation::HandleCover(FCombatFighter& F,FVector Goal)
         if(Time-F.AimFrom<.17f+.0015f*F.Suppression)return true;
         // A new visual can replace the last observation only while the original
         // hide point still protects against the new direction.
-        if(F.Target>=0 && ClearShot(F,Units[F.Target]) && RoutesRef().Sheltered(P.Hide,F.Seen.Last))
+        if(F.Target>=0 && F.Seen.bVisual && ClearShot(F,Units[F.Target]) && RoutesRef().Sheltered(P.Hide,F.Seen.Last))
         {
             P.Watch=F.Seen;
             F.AimPoint=P.Watch.Last;
         }
         const FVector Start=Raised(F.Foot,145.), End=Raised(P.Watch.Last,146.);
-        if(F.Ammo<3 || !RoutesRef().Sees(Start,End) || !FriendlyClear(F,Start,End) ||
+        if(F.Ammo<F.Kit.MinBurst() || !RoutesRef().Sees(Start,End) || !FriendlyClear(F,Start,End) ||
             !RoutesRef().Sheltered(P.Hide,P.Watch.Last))
         {
             PullBack(F);return true;
         }
         F.BurstTarget=P.Watch;
-        F.BurstSize=F.Burst=Random.RandRange(3,FMath::Min(5,F.Ammo));
-        // Independent trigger phases avoid several soldiers keying off the same radio tick.
-        F.NextShot=Time+FixedStep*((F.Id*7+F.Shots*3+F.Number)%17);
-        SetAction(F,F.Target==P.Watch.Enemy && F.Group==Q.MovingGroup?EA::Shoot:EA::CoverFire);
+        StartBurst(F,!F.Kit.IsHeavy() && F.Target==P.Watch.Enemy && F.Group==Q.MovingGroup?EA::Shoot:EA::CoverFire);
         return true;
     }
     if(!F.AtCover())
@@ -728,11 +757,13 @@ bool ACombatBattleSimulation::HandleCover(FCombatFighter& F,FVector Goal)
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("arrived %.2f %d %d %d"),Time,F.Id,P.Slot,RoutesRef().Sheltered(F.Foot,P.Watch.Last));
     }
     if (Time<F.TuckUntil){SetAction(F,EA::Hide);return true;}
-    if(F.Ammo<3 || (F.bDressing && Time-F.LastHit>1.5f) || F.Suppression>58 || F.Stamina<12)
+    if(F.Ammo<F.Kit.MinBurst() || (F.bDressing && Time-F.LastHit>1.5f) || F.Suppression>58 || F.Stamina<12)
         return false;
     const bool Here=IsInside(F.Lane,F.Foot);
+    const bool Screened=Time>=Q.ScreenFrom && Time<Q.ScreenUntil && Q.ScreenGroup==F.Group &&
+        Obscuration(Raised(F.Foot,120),Raised(F.Seen.Last,145))>.35f;
     const bool Supported=Time-Q.LastSupport[1-F.Group]<FireWindow;
-    const bool InTurn=F.Group==Q.MovingGroup && (Supported||Time-F.LastThreat>2.4f);
+    const bool InTurn=Screened || (F.Group==Q.MovingGroup && (Supported||Time-F.LastThreat>2.4f));
     const bool UnderFire=Time-F.LastIncoming<1.25f && F.Suppression>25;
     const bool Unsafe=Time-F.Seen.Stamp<1.8f && !F.bSheltered && (F.Target>=0||UnderFire);
     if(Unsafe && Time>=F.NextCover && Time<F.NextBound &&
@@ -740,9 +771,10 @@ bool ACombatBattleSimulation::HandleCover(FCombatFighter& F,FVector Goal)
     const bool Disengaged=Time-F.Seen.Stamp>MemorySeconds;
     const bool Screen=Zones[F.Lane].Count[F.Team]>0 && Range(F.Foot,Goal)<830. && Time-F.LastShot<5.5f;
     if(!Here && !UnderFire && !F.bOverwatch && !Screen &&
-        (Disengaged || (Time>F.NextBound && (InTurn||Time>F.NextBound+4.f))) &&
+        (Disengaged || (Time>F.NextBound-(Screened?1.8f:0.f) && (InTurn||Time>F.NextBound+4.f))) &&
         F.Suppression<45 && !Q.bWithdrawing)
     {
+        if(Screened && bTrace)UE_LOG(LogCombat,Display,TEXT("screen_move %.2f %d"),Time,F.Id);
         if (!Disengaged && TakeCover(F,Goal,ECoverMove::Advance))return true;
         LetGo(F);
         F.BoundUntil=Time+6.5f;
@@ -754,7 +786,7 @@ bool ACombatBattleSimulation::HandleCover(FCombatFighter& F,FVector Goal)
     {
         if(StartPeek(F))return true;
         if(F.bCQBSearch && F.Health>=27. && F.Stamina>=12. && F.Suppression<58. &&
-           F.Ammo>=3 && !F.bDressing && Time-F.CloseContact.Stamp<1.4f)
+           F.Ammo>=F.Kit.MinBurst() && !F.bDressing && Time-F.CloseContact.Stamp<1.4f)
         {
             LetGo(F);
             return false;
@@ -827,16 +859,17 @@ void ACombatBattleSimulation::Decide(FCombatFighter& F)
     if (!F.Active())return;
     auto& Q=Squads[F.Team];
     if (Time<1.17f)return;
+    if(F.Throwing())return;
     const int Sign=ForwardSign(F.Team);
     const bool Contact=F.Target>=0&&Units[F.Target].Active();
     const bool Recent=Time-F.Seen.Stamp<MemorySeconds;
     FVector Goal=Destination(F);
     const bool CloseAudio=F.bCQBSearch && Time<=F.CQBUntil && Contact &&
         F.CloseContact.Enemy==F.Target && !F.CloseContact.bVisual &&
-        Range(F.Foot,Units[F.Target].Foot)<1120. &&
-        FMath::Abs(F.Foot.Z-Units[F.Target].Foot.Z)<185.;
+        Range(F.Foot,F.CloseContact.Last)<1120. &&
+        FMath::Abs(F.Foot.Z-F.CloseContact.Last.Z)<185.;
     const bool CanPursueCQB=CloseAudio && F.Health>=27. && F.Stamina>=12. &&
-        F.Suppression<58. && F.Ammo>=3 && !F.bDressing && Q.Helper!=F.Id;
+        F.Suppression<58. && F.Ammo>=F.Kit.MinBurst() && !F.bDressing && Q.Helper!=F.Id;
     if(CloseAudio)Goal=F.CloseContact.Last;
     F.AimPoint=Recent?F.Seen.Last:F.Foot+FVector(Sign*1200,0,0);
     const bool Here=IsInside(F.Lane,F.Foot);
@@ -871,8 +904,8 @@ void ACombatBattleSimulation::Decide(FCombatFighter& F)
         if(Time<F.ActionEnd && (!FirstContact || F.AtCover()))return;
         if(Time>=F.ActionEnd)
         {
-        if(F.Action==EA::Reload) F.Ammo=24;
-        else { F.Health=FMath::Min(96.f,F.Health+10); F.bDressing=false; }
+            if(F.Action==EA::Reload) F.Ammo=F.Kit.Capacity();
+            else { F.Health=FMath::Min(96.f,F.Health+10); F.bDressing=false; F.bBandaged=true; }
         }
         SetAction(F,EA::Look);
     }
@@ -885,16 +918,14 @@ void ACombatBattleSimulation::Decide(FCombatFighter& F)
     // surveyed cover slot is available.
     if(!CanPursueCQB && !F.Position.Valid() && !F.Firing() && F.Target>=0 &&
        F.Target<Units.Num() && RoutesRef().IsIndoor(F.Foot) && RoutesRef().IsIndoor(Units[F.Target].Foot) &&
-       F.Health>=27. && F.Stamina>=12. && F.Suppression<58. && F.Ammo>=3 &&
+       F.Health>=27. && F.Stamina>=12. && F.Suppression<58. && F.Ammo>=F.Kit.MinBurst() &&
        !F.bDressing && Q.Helper!=F.Id && Time>=F.NextShot &&
        Range(F.Foot,Units[F.Target].Foot)<1450. &&
-       RoutesRef().Sees(Raised(F.Foot,F.HeadHeight()),Raised(Units[F.Target].Foot,Units[F.Target].HeadHeight())))
+       F.Seen.bVisual && ClearShot(F,Units[F.Target]))
     {
         F.BurstTarget=F.Seen;
-        F.BurstSize=F.Burst=Random.RandRange(3,FMath::Min(5,F.Ammo));
-        F.AimPoint=Units[F.Target].Foot;
-        F.NextShot=Time+FixedStep*((F.Id*7+F.Shots*3+F.Number)%17);
-        SetAction(F,EA::Shoot);
+        F.AimPoint=F.Seen.Last;
+        StartBurst(F,EA::Shoot);
         return;
     }
     if(CanPursueCQB)
@@ -903,7 +934,7 @@ void ACombatBattleSimulation::Decide(FCombatFighter& F)
         const bool bEnteringCQB=F.Action!=EA::Engage;
         F.bOverwatch=false;
         const auto& Enemy=Units[F.Target];
-        const bool bCanSeeEnemy=RoutesRef().Sees(Raised(F.Foot,F.HeadHeight()),Raised(Enemy.Foot,Enemy.HeadHeight()));
+        const bool bCanSeeEnemy=VisibleLine(Raised(F.Foot,F.HeadHeight()),Raised(Enemy.Foot,Enemy.HeadHeight()));
         if(!bCanSeeEnemy && F.CQBGoalTarget!=F.Target && Range(F.Foot,Goal)<1200.)
         {
             FVector Opening;
@@ -997,9 +1028,9 @@ void ACombatBattleSimulation::Decide(FCombatFighter& F)
         F.BoundDistance=FMath::Max(160.f,float(Range(F.Foot,Goal))-1580.f);
     }
     const bool CanRest=F.AtCover()||(!Recent&&!RoutesRef().Road(F.Foot));
-    if (CanRest && F.Ammo<3)
+    if (CanRest && F.Ammo<F.Kit.MinBurst())
     {
-        F.ActionEnd=Time+ReloadSeconds;
+        F.ActionEnd=Time+(F.Kit.IsHeavy()?4.2f:ReloadSeconds);
         SetAction(F,EA::Reload);return;
     }
     if (F.bDressing && CanRest && Time-F.LastHit>1.5f)
@@ -1049,7 +1080,7 @@ void ACombatBattleSimulation::Walk(FCombatFighter& F,float Dt)
     const bool Contact=Time-F.Seen.Stamp<MemorySeconds;
     const float Pace=(SideStep?294.f:Interior?201.f:Contact?532.f:396.f)*
         (.64f+.0036f*F.Health)*(.83f+.0017f*F.Stamina);
-    double Speed=Pace;
+    double Speed=Pace*(F.Kit.IsHeavy()?.86:1.);
     for(const auto& O:Units)
     {
         if(O.Id==F.Id||!O.Active())continue;
@@ -1114,12 +1145,14 @@ void ACombatBattleSimulation::Walk(FCombatFighter& F,float Dt)
 void ACombatBattleSimulation::UpdatePosture(FCombatFighter& F,float Dt)
 {
     float Want=0.f;
-    if (F.Active() && !F.Exposing())
+    if (F.Active() && !F.Exposing() && !F.Throwing())
     {
         if(F.Action==EA::Drag)Want=.78f;
         else if(F.AtCover() || F.Action==EA::Aid || F.Action==EA::Bandage ||
            F.Action==EA::Recover || F.Action==EA::Retract)Want=1.f;
-        else if(Time-F.Seen.Stamp<MemorySeconds)Want=F.Moving()?.32f:.80f;
+        // Use the full-height locomotion clips for bounds and sprints. A
+        // path corner or one blocked step must not trigger a squat.
+        else if(!F.Moving() && Time-F.LastTransit>.18f && Time-F.Seen.Stamp<MemorySeconds)Want=.80f;
     }
     F.Crouch=FMath::FInterpConstantTo(F.Crouch,Want,Dt,Want>F.Crouch?4.6f:3.9f);
 }
@@ -1131,10 +1164,26 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
     // hitting the last visible position. They cannot hit through the wall.
     if(!F.Active() || !F.Firing() || Time+.001f<F.NextShot)return;
     if(F.Burst<=0 || F.Ammo<=0){PullBack(F);return;}
+    if(F.Position.Valid())F.bDirectRoomFire=false;
     auto& E=Units[F.BurstTarget.Enemy];
+    // A direct room-distance response is permitted only while both fighters
+    // remain inside and close. Stop as soon as either crosses the doorway.
+    // This prevents a short interior contact from spilling into exposed street fire.
+    if(!F.Position.Valid() &&
+       F.bDirectRoomFire &&
+       (Range(F.Foot,E.Foot)>1450. || !RoutesRef().IsIndoor(F.Foot) || !RoutesRef().IsIndoor(E.Foot)))
+    {
+        if(bTrace && F.Burst<F.BurstSize)UE_LOG(LogCombat,Display,TEXT("interrupt %.3f %d uncovered"),Time,F.Id);
+        if(F.Burst<F.BurstSize && !bFastForward)Figures[F.Id]->StopReport();
+        PullBack(F);
+        return;
+    }
     const FVector From=Raised(F.Foot,145.);
     FVector Aim=Raised(F.BurstTarget.Last,146.);
-    const bool Visible=E.Active() && Range(F.BurstTarget.Last,E.Foot)<285. && ClearShot(F,E);
+    const float Haze=Obscuration(From,Aim);
+    const bool Blind=Haze>=FCombatSmoke::BlockThreshold;
+    const bool Visible=!Blind && E.Active() && Range(F.BurstTarget.Last,E.Foot)<285. && ClearShot(F,E);
+    if(Blind && F.Action!=EA::BlindFire)SetAction(F,EA::BlindFire);
     if(Visible)
     {
         F.BurstTarget.Last=E.Foot;
@@ -1154,52 +1203,64 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
     F.NextShot=float(SimFrame+RoundTicks)*FixedStep;
     Squads[F.Team].LastSupport[F.Group]=Time;
     const double Distance=Range(F.Foot,Aim)*.01;
+    const float Accuracy=FMath::Lerp(1.f,.14f,Haze);
     const float Probability=FMath::Clamp((.038f+.183f/(1.f+float(Distance)*.023f))
         *(.41f+.0059f*F.Organisation)*(1.f-F.Suppression*.0074f)
-        *(E.Moving()?.69f:1.f)*(E.bSheltered?.72f:1.f),.011f,.35f);
+        *(E.Moving()?.69f:1.f)*(E.bSheltered?.72f:1.f),.011f,.35f)
+        *(F.Kit.IsHeavy()?.73f:1.f)*Accuracy;
     bool Hit=Visible && Random.FRand()<Probability;
     FVector To=Aim;
     if (!Hit)
     {
-        const float Radius=FMath::Clamp(float(Distance)*.72f,42.f,179.f);
+        const float Radius=FMath::Clamp(float(Distance)*.72f,42.f,179.f)*(1.f+Haze*1.25f);
         To+=FVector(Random.FRandRange(-Radius,Radius),Random.FRandRange(-Radius,Radius),
             Random.FRandRange(-Radius*.84f,Radius*.65f));
     }
     FHitResult Block;
     const bool bWallStopped=!RoutesRef().Sees(From,To,&Block);
     if(bWallStopped){To=Block.ImpactPoint;Hit=false;}
+    // With no visual, only the dispersed ray can intersect a body. Never snap
+    // the aim point to the hidden actor or score against an old coordinate.
+    if(Blind && E.Active() && !bWallStopped)
+    {
+        const FVector Center=Raised(E.Foot,E.HeadHeight()*.76);
+        Hit=FMath::PointDistToSegmentSquared(Center,From,To)<38.*38. &&
+            RoutesRef().Sees(From,Center) && FriendlyClear(F,From,To);
+    }
+    if(bTrace && Haze>.001f)
+        UE_LOG(LogCombat,Display,TEXT("smoke_fire %.3f %d %d %.3f %.3f %d %d %.2f %.2f %.2f %.2f"),
+            Time,F.Id,E.Id,Haze,Accuracy,Visible,Hit,Aim.X*.01,Aim.Y*.01,F.BurstTarget.Last.X*.01,F.BurstTarget.Last.Y*.01);
     Shots.Add({F.Id,From,To,Time});
     if (!IsRunningDedicatedServer() && !IsRunningCommandlet() && !bFastForward)
         Figures[F.Id]->Discharge(To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
-    if(E.Active() && (Hit || FVector::Dist2D(To,E.Foot)<330.))
+    if(E.Active() && (Hit || FVector::Dist2D(To,E.Foot)<(F.Kit.IsHeavy()?440.:330.)))
     {
-        E.LastIncoming=Time;
-        E.Suppression=FMath::Min(100.f,E.Suppression+(Hit?16.f:6.4f)*(E.bSheltered?.58f:1.f));
+        E.RecordIncoming(F.Id,Time,Hit);
+        E.Suppression=FMath::Min(100.f,E.Suppression+(Hit?16.f:6.4f)*(F.Kit.IsHeavy()?1.38f:1.f)*(E.bSheltered?.58f:1.f));
         E.Organisation=FMath::Max(0.f,E.Organisation-(Hit?12.f:1.45f));
         if (Time-E.Seen.Stamp>1.25f)
         {
             auto& Q=Squads[E.Team];
             if (Time-Q.Radio.Stamp>1.2f)Q.ContactSince=Time;
-            E.Seen=Q.Radio=Q.Contacts[F.Number]={F.Foot,Time,F.Id,Hit};
+            // An incoming round through smoke supplies no precise counter-spot.
+            const bool Spotted=Hit && VisibleLine(Raised(E.Foot,E.HeadHeight()),From);
+            FVector Reported=F.Foot;
+            if(!Spotted && Haze>.001f)
+            {
+                Reported.X=FMath::GridSnap(Reported.X,740.);
+                Reported.Y=FMath::GridSnap(Reported.Y,740.);
+            }
+            E.Seen=Q.Radio={Reported,Time,F.Id,Spotted};
+            auto& Contact=Q.Contacts[F.Number];
+            if(Spotted || !Contact.bVisual || Time-Contact.Stamp>8.f)Contact=E.Seen;
         }
     }
-    if(Hit)
-    {
-        E.Health=FMath::Max(0.f,E.Health-Random.FRandRange(22.f,41.f));
-        E.bDressing=true;E.LastHit=Time;
-        if (E.Health<=0)
-        {
-            DownFighter(E,F.Foot);
-            for(auto& Ally:Units) if(Ally.Team==E.Team && Ally.Active()&&Range(Ally.Foot,E.Foot)<2700.)
-                Ally.Organisation=FMath::Max(0.f,Ally.Organisation-10);
-            UE_LOG(LogCombat,Display,TEXT("t=%.1f down %d by %d at %.0fm"),Time,E.Id,F.Id,Distance);
-        }
-    }
-    if(bTrace)UE_LOG(LogCombat,Display,TEXT("shot %.3f %d %d %.1f %d %.1f %d %d %d %d %d %d %d %.2f %.2f %.2f %.2f %d %d %.2f %.2f"),
+    if(Hit)ApplyWound(E,Random.FRandRange(22.f,41.f),F.Foot,F.Id);
+    if(bTrace)UE_LOG(LogCombat,Display,TEXT("shot %.3f %d %d %.1f %d %.1f %d %d %d %d %d %d %d %.2f %.2f %.2f %.2f %d %d %.2f %.2f %d"),
         Time,F.Id,E.Id,Distance,Hit,E.Health,F.Group,F.BurstSize-F.Burst,F.BurstSize,F.Position.Slot,
         RoutesRef().Road(F.Foot),RoutesRef().Sheltered(F.Position.Hide,F.Position.Watch.Last),Visible,
         F.Foot.X*.01,F.Foot.Y*.01,E.Foot.X*.01,E.Foot.Y*.01,
-        RoutesRef().IsIndoor(F.Foot)&&RoutesRef().IsIndoor(E.Foot),bWallStopped,To.X*.01,To.Y*.01);
+        RoutesRef().IsIndoor(F.Foot)&&RoutesRef().IsIndoor(E.Foot),bWallStopped,To.X*.01,To.Y*.01,F.bDirectRoomFire);
 }
 
 void ACombatBattleSimulation::ResolveZones(float Dt)
@@ -1226,6 +1287,10 @@ void ACombatBattleSimulation::ResolveZones(float Dt)
     if (!Blue||!Red||Time>=Duration)
     {
         bFinished=true;
+        ClearOrdnance();
+        if(bTrace)for(const auto& F:Units)
+            UE_LOG(LogCombat,Display,TEXT("inventory_end %.2f %d %d %d %d"),Time,F.Id,
+                F.Kit.Frags,F.Kit.Smokes,F.Kit.Rounds);
         Winner=(!Red&&Blue)?0:(!Blue&&Red)?1:FMath::Abs(Score[0]-Score[1])<.1f?-1:(Score[0]>Score[1]?0:1);
         for(int Side=0;Side<2;++Side) if(Squads[Side].Helper>=0)CancelRescue(Side,TEXT("end"));
         for(auto& F:Units)
@@ -1243,7 +1308,7 @@ void ACombatBattleSimulation::ResolveZones(float Dt)
 
 void ACombatBattleSimulation::StepSimulation()
 {
-    if (bFinished)return;
+    if (bFinished || bDeploying)return;
     Time=float(++SimFrame)*FixedStep;
     constexpr int32 MoveTicks=ClockHz/30;
     constexpr int32 ThinkTicks=ClockHz/5;
@@ -1254,12 +1319,14 @@ void ACombatBattleSimulation::StepSimulation()
         for(int J=0;J<Units.Num();++J) Fire(Units[(J+Frame)%Units.Num()]);
         return;
     }
+    TickOrdnance();
     Shots.RemoveAll([this](const auto& S){return Time-S.At>.165f;});
     for(auto& F:Units)
     {
         if (!F.Active())
         {
-            if(!F.bDead && Time-F.DownAt>24.f)
+            // Allow treatment on the last tick, including float rounding at the deadline.
+            if(!F.bDead && Time-F.DownAt>RescueWindow+UE_KINDA_SMALL_NUMBER)
             {
                 if(Squads[F.Team].Casualty==F.Id)CancelRescue(F.Team,TEXT("expired"));
                 F.bDead=true;SetAction(F,EA::Lost);
@@ -1283,6 +1350,7 @@ void ACombatBattleSimulation::StepSimulation()
             for(int J=0;J<Units.Num();++J) Decide(Units[(J+SimFrame/ThinkTicks)%Units.Num()]);
         }
     }
+    for(auto& F:Units)F.PreviousFoot=F.Foot;
     for(int J=0;J<Units.Num();++J) Walk(Units[(J+Frame)%Units.Num()],Dt);
     for (auto& F:Units)UpdatePosture(F,Dt);
     for(int J=0;J<Units.Num();++J) Fire(Units[(J+Frame)%Units.Num()]);
@@ -1301,11 +1369,23 @@ void ACombatBattleSimulation::Present(float Dt)
         if(H.Action==EA::Drag || H.Action==EA::Aid)
             H.AimPoint=Figures[Q.Casualty]->DragAnchor();
     }
-    for(auto& F:Units)Figures[F.Id]->Present(F,Time,Dt);
+    // Display the interval between completed movement samples. Use the
+    // fractional tick too, so the mesh moves smoothly even above 120 FPS.
+    constexpr int32 MoveTicks=ClockHz/30;
+    const float Alpha=bFinished?1.f:FMath::Clamp((float(SimFrame%MoveTicks)+Remainder/FixedStep)/MoveTicks,0.f,1.f);
+    for(const auto& F:Units)Figures[F.Id]->Present(F,Time,Dt,Alpha);
+    if(!IsRunningDedicatedServer() && !IsRunningCommandlet())Effects->Update(*this);
 }
 void ACombatBattleSimulation::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if(bDeploying)
+    {
+        // Only idle animation advances. Never accumulate a backlog for the first live frame.
+        DeploymentIdle+=DeltaSeconds;
+        for(const auto& F:Units)Figures[F.Id]->Present(F,DeploymentIdle,DeltaSeconds,1.f);
+        return;
+    }
     Remainder+=FMath::Min(.25f,DeltaSeconds);
     while(Remainder>=FixedStep)
     {

@@ -228,9 +228,12 @@ def ground_atlas(l,s,center=False):
         tilled=clamp(.087+band[idx,4]+(haze*.11+grit*.113+detail*.07)+rows)
         blend=np.where(planted,tilled,.085+.43*dry+grit*.09+haze*.05)
         blend=clamp(blend+edge[part]/640.+d*.43+footprint*.47+shade*.35)
-        f=blend[:,:,None]
-        rgb=(np.float32((244,244,243))*(1-f)+np.float32((126,110,87))*f)
-        rgb-=(shade*63+footprint*15+d*21+grit*6+detail*3.6)[:,:,None]
+        # Thaw patches reveal warm soil along worn paths, field boundaries and tree bases.
+        thaw=smooth((blend-.42+grit*.17+haze*.04)*3.65)
+        f=clamp((.76*blend+.43*thaw))[:,:,None]
+        earth=np.float32((109,88,64))+(grit*9+detail*6)[:,:,None]
+        rgb=(np.float32((236,242,248))*(1-f)+earth*f)
+        rgb-=(shade*35+footprint*12+d*13+grit*6+detail*3.6)[:,:,None]
         result[part]=u8(rgb)
     key='AtlasVillage' if center else 'AtlasFields'
     l.texture(key,result)

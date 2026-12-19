@@ -13,15 +13,21 @@
 ```text
 Combat/
   CombatTypes.h              战斗状态、班组状态、救援任务数据
+  CombatDeployment.cpp       战前冻结、落点验证、阵型提交、撤销与恢复
   CombatBattle.h/.cpp        通用战斗模拟和决策
   CombatInfantry.h/.cpp      通用步兵表现、布娃娃、拖拽物理
   CombatRescue.cpp           搜索救援者、转移伤员、掩体急救
   CombatRifleAnimation.*     共用步枪动画混合
+  CombatOrdnance.*           兵种库存、投掷选择、烟幕、爆炸效果逻辑
+  CombatEffectsComponent.*   共用弹体、烟雾、爆炸、投掷物和声音表现
   CombatRouteProvider.h      地图必须提供的路线和空间查询接口
 
 Snowford/
   SnowfordBattle.*           Snowford 战斗场景适配器
   SnowfordRoutes.*           这张地图的道路、掩体、室内和目标点实现
+  SnowfordDeployment.*       选人、拖动输入、鼠标射线和可见楼层
+  SnowfordDeploymentHUD.cpp  中文队员卡、地图标记、属性和按钮
+  SnowfordDeploymentTest.cpp 开发版输入回归与录制
   SnowfordInfantry.*         这张地图专用的枪声和枪口效果
   SnowfordHUD.*              这张地图专用的观察界面
   SnowfordRescueTest.cpp     依赖 Snowford 道路坐标的救援场景夹具
@@ -35,6 +41,8 @@ Snowford/
 
 布娃娃启动、停止、物理拖拽和动画恢复都在 `ACombatInfantry`。Snowford 的步兵只添加地图专用音效和特效资源。
 
+普通步兵与重装兵的库存、手雷、烟雾弹、轻机枪压制和榴弹发射由 `Combat` 管理。地图适配层提供地面采样、碰撞和可视射线。烟幕会进入共用视线查询，也会降低穿烟射击精度。系统依据近期可视敌情、友军受压、撤退和救援需求决定是否投掷，并在出手前再次确认需求。攻击投掷物针对有效敌群，单个目标需要有对应的友军中弹或受压记录。来袭者编号只用于关联已有目视报告，瞄准使用报告里的位置。常规机动会保留最后一枚烟雾弹，紧急情况可以使用。没有投掷物消耗配额，局末保留库存属于正常结果。弹体、体积烟和爆炸尘土使用共用表现组件。
+
 当前共用步兵使用 UE Manny 骨架及其 `spine_03` 拖拽锚点。换成不同骨架时，还需为该骨架配置物理资产和拖拽锚点，救援状态机本身不需要复制。
 
 ## 与 M1 状态框架的边界
@@ -46,3 +54,10 @@ Snowford/
 [雪渡复测说明](../game/Scripts/Snowford/README.md#复测)列出了 UE 5.8 下的测试命令。使用 `-CombatPhysics` 进行 12 局对战，并分别检查室内寻敌、墙体遮挡、伤员拖离道路后急救、施救者倒地后松手、重开时物理重置和观战相机。阴影队列测试使用实际渲染。
 
 此次接入的是雪渡 7 对 7 单机争夺战。原有 M2 Mass 模拟、网络同步和结算仍沿用各自的实现。
+
+
+## 战前部署的生命周期
+
+地图在生成遭遇并分配兵种后调用 `BeginDeployment()`。此时战斗时钟为零，只有独立的待机动画时钟前进。拖动预览会同步士兵的前后脚点和显示模型，界面取消或失焦时从已确认的阵型还原。地图处理鼠标射线和楼层剖切，通用战斗层调用地图的路网与碰撞查询验证落点。
+
+点击「开始游戏」后，`StartEncounter()` 在当前阵型上启动模拟，不重置随机数或重新生成士兵。退格键先重置战斗，再进入部署，沿用上一次确认的开局位置。阵型和撤销记录保存在当前遭遇对象内，不写入关卡资产。

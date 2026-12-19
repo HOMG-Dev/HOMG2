@@ -42,4 +42,11 @@ def main():
     ground_atlas(l,s)
     ground_atlas(l,s,True)
     l.finish()
+    winter_manifest(l.data)
+
+def winter_manifest(data):
+    keys={'Windblown','AtlasVillage','AtlasFields','Crunch','Ruts','RoofDrift',
+          'Oxide','Slate','Frost','Pavement','Lane','Track'}
+    surfaces=[t for t in data['textures'] if t['key'].removesuffix('N') in keys]
+    (OUT/'winter.json').write_text(json.dumps(dict(light=DEFAULT_LIGHT,textures=surfaces)))
 if __name__=='__main__':main()

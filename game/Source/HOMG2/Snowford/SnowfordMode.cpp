@@ -48,12 +48,30 @@ ASnowfordMode::ASnowfordMode()
     HUDClass=ASnowfordHUD::StaticClass();
 }
 
-// Inserted into the local map player controller.
+bool ASnowfordMode::WantsDeployment()
+{
+    const TCHAR* Args=FCommandLine::Get();
+    if(FParse::Param(Args,TEXT("CombatAutoStart")) || FParse::Param(Args,TEXT("CombatCQBProbe")))return false;
+#if WITH_EDITOR
+    // Existing autonomous test/recording loops advance the clock without a player.
+    for(const TCHAR* Param:{TEXT("CombatCheck"),TEXT("CombatCameraCheck"),TEXT("CombatEvacTest"),
+        TEXT("CombatSupportTest"),TEXT("CombatPoseTrace")})
+        if(FParse::Param(Args,Param))return false;
+    FString Value;
+    if(FParse::Value(Args,TEXT("CombatRecord="),Value) || FParse::Value(Args,TEXT("CombatListen="),Value)
+        || FParse::Value(Args,TEXT("SnowfordShots="),Value))return false;
+#endif
+    return true;
+}
+
 void ASnowfordMode::StartPlay()
 {
     Super::StartPlay();
     if(!Battle)
+    {
         Battle=GetWorld()->SpawnActor<ASnowfordBattle>();
+        if(Battle && WantsDeployment())Battle->BeginDeployment();
+    }
 }
 
 ACombatBattleSimulation* ASnowfordController::GetBattle() const
@@ -102,6 +120,11 @@ void ASnowfordController::BeginPlay()
     Rig->GetCameraComponent()->bConstrainAspectRatio=false;
     Rig->GetCameraComponent()->SetFieldOfView(62.f);
     SetViewTarget(Rig);
+#if !UE_BUILD_SHIPPING
+    bFilmDeployment=FParse::Param(FCommandLine::Get(),TEXT("CombatDeploymentFilm"));
+    bDeploymentTest=bFilmDeployment || FParse::Param(FCommandLine::Get(),TEXT("CombatDeploymentCheck"));
+    if(bDeploymentTest)bShowMouseCursor=false;
+#endif
     FocusBattle(0);
     SetInputMode(FInputModeGameAndUI().SetLockMouseToViewportBehavior(EMouseLockMode::LockOnCapture)
         .SetHideCursorDuringCapture(true));
@@ -181,11 +204,21 @@ void ASnowfordController::RefreshHall(bool bOpen)
 }
 void ASnowfordController::FocusBattle(int Index)
 {
-    Look=FRotator(-57,-90,0);
+    bFloorPlan=Index==2 && GetBattle() && GetBattle()->IsDeploying();
+    Look=FRotator(bFloorPlan?-72.:-57.,-90,0);
     ShowStorey(0); bHallOpen=false;
     Rig->GetCameraComponent()->SetFieldOfView(62.f);
     Pivot=FVector(0,310,0);
     EyeHeight=26500.;
+    if(Index==0 && ASnowfordMode::WantsDeployment())
+    {
+        // Centre the two spawn groups between the roster and the soldier card.
+        Look.Pitch=-60.;
+        Pivot.Y=1120.;
+        int32 Width,Height;
+        GetViewportSize(Width,Height);
+        if(Height>0)EyeHeight*=FMath::Max(1.,Width/(2.15*Height));
+    }
     if(Index==1){EyeHeight=7800.;Pivot=FVector(165,76,0);}
     if(Index==2){EyeHeight=3110.;Pivot=FVector(300,-1720,0);ShowStorey(1);}
     if(Index==3){EyeHeight=2410.;Pivot=FVector(160,1849,0);}
@@ -198,6 +231,7 @@ void ASnowfordController::FocusBattle(int Index)
 bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 {
     const bool Handled=Super::InputKey(P);
+    if((P.Key==EKeys::LeftMouseButton || P.Key==EKeys::RightMouseButton) && HandleDeploymentInput(P))return true;
     if(P.Key==EKeys::RightMouseButton)
     {
         bOrbit=P.Event!=IE_Released;
@@ -224,6 +258,7 @@ bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 void ASnowfordController::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    CancelDeploymentInput();
     bOrbit=false;
     PendingTurn=PendingTilt=0.;
     LocalPanVelocity=FVector2D::ZeroVector;
@@ -262,7 +297,7 @@ void ASnowfordController::FreeLook(float Dt)
     Look.Roll=0;
     // Zoom retains its calibrated elevation curve. Camera pitch can now move
     // through the horizon without changing the camera's physical height.
-    const double BasePitch=SnowfordCamera::Tilt(EyeHeight)-90.;
+    const double BasePitch=bFloorPlan?-72.:SnowfordCamera::Tilt(EyeHeight)-90.;
     Radius=EyeHeight/FMath::Max(.01,-FRotator(BasePitch,0.,0.).Vector().Z);
     if(!Storey)
         if(const auto* Encounter=GetBattle())
@@ -297,8 +332,21 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     if(WasInputKeyJustPressed(EKeys::R)){ShowStorey((Storey+1)%4);bHallOpen=false;}
     if(WasInputKeyJustPressed(EKeys::Tab)) bDrawStatus=!bDrawStatus;
     if(WasInputKeyJustPressed(EKeys::BackSpace))
-        if(auto* B=GetBattle()){B->ResetEncounter();FocusBattle(0);}
+    {
+        if(auto* B=GetBattle())
+        {
+            CancelDeploymentInput();
+            Deployment={};
+            B->ResetEncounter();
+            if(ASnowfordMode::WantsDeployment())B->BeginDeployment();
+            FocusBattle(0);
+        }
+    }
     FreeLook(DeltaSeconds);
+#if !UE_BUILD_SHIPPING
+    if(bDeploymentTest)CheckDeploymentInput();
+#endif
+    if(auto* B=GetBattle(); B && B->IsDeploying())TickDeployment(DeltaSeconds);
 }
 
 #if WITH_EDITOR
@@ -400,11 +448,17 @@ void ASnowfordController::AuditTick(float Dt)
     else if (SceneIndex>=10&&SceneIndex<=23)
     {
         const auto& F=B->Units[SceneIndex-10];
-        Pivot=F.Foot;
+        Pivot=B->Figures[F.Id]->GetActorLocation();
         DesiredHeight=EyeHeight=FMath::Lerp(625.,478.,Alpha);
         Look.Yaw=F.Team==0?-127.:-48.;
         FParse::Value(FCommandLine::Get(),TEXT("CombatYaw="),Look.Yaw);
         Look.Yaw+=(Alpha-.5)*27.;
+        // Frame the animated torso, even when the spectator's free pitch
+        // differs from the old automatic zoom curve. Capture mode only.
+        FParse::Value(FCommandLine::Get(),TEXT("CombatHeight="),EyeHeight);
+        DesiredHeight=EyeHeight;
+        const double Back=EyeHeight*FMath::Tan(FMath::DegreesToRadians(SnowfordCamera::Tilt(EyeHeight)));
+        Look.Pitch=-FMath::RadiansToDegrees(FMath::Atan2(EyeHeight-101.,Back));
         Rig->GetCameraComponent()->SetFieldOfView(53);
     }
     else if (FrameCount>0)
@@ -413,6 +467,7 @@ void ASnowfordController::AuditTick(float Dt)
         Pivot=OriginAim;
         Look.Yaw=OriginYaw+(T-.5)*(SceneIndex==0?0.:14.);
         DesiredHeight=EyeHeight=OriginHeight*FMath::Lerp(1.09,.91,T);
+        if(SceneIndex==27)Look.Pitch=SnowfordCamera::Tilt(EyeHeight)-90.;
     }
     ++RecordIndex;
     FreeLook(Dt);
@@ -486,6 +541,7 @@ void ASnowfordController::ShowStorey(int32 Index)
 
 void ASnowfordController::MoveTo(int32 Index)
 {
+    bFloorPlan=false;
     if (Rig && Index >= 10 && Index < 10+int32(UE_ARRAY_COUNT(FieldViews)))
     {
         const FFieldView& V = FieldViews[Index-10];
