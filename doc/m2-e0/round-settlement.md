@@ -30,7 +30,7 @@ HQ 判定在整步战斗与移动后同时收集两个布尔事件，再统一�
 - seed 1337 在两次独立 Win64 进程中均为 1900 步、237 发、直射 0 命中 / 146 脱靶、0 人失能；12/12 成员曾选掩体，6/12 曾探身，掩体/探身同时峰值 9/4 人，同阵营重复 claim 峰值 2，最近敌距 311 UU、0 个间距违规步。五类事件 transcript 的 SHA-256 逐文件完全一致。回放位于 `game/Saved/M2E2/Win64/HOMG2/Saved/M2E0Evidence/Seed_1337/Run_1796722660_Step_1900/` 与 `.../Run_1796722770_Step_1900/`。
 - seed 1338 双进程重放也得到相同的逐步 transcript 哈希；1900 步、66 发、直射 0/0、1 人失能，12/12 曾选掩体、4/12 曾探身，0 个间距违规步。
 - 八个不同 seed（1337、1338、1339、1340、1342、1343、1349、1351）共 979 发、573 次直射判定（2 命中、571 脱靶）、5 人次失能；8/8 局为 1900 步，12/12 成员每局曾选掩体，8/8 局间距违规为 0。距离 0–500/500–1000/1000–1400 UU 分箱分别为 2/105、0/93、0/375。seed 级别与按移动/组织度分箱数据见 [`post-fixed-step-seed-batch.csv`](evidence/post-fixed-step-seed-batch.csv) 和 [`post-fixed-step-direct-fire-strata.csv`](evidence/post-fixed-step-direct-fire-strata.csv)。该小样本用于验证可复播与参数行为，不足以代表真实战场率。
-- 同队导航让行按照双方可能同时移动的相对步长判断。42 项 M2 自动化通过；逐步导航检查记录最大重叠 streak=0、分离门限违规 0 步。Win64 自然交战视频 `game/Saved/M2E2/m2-e0-full-battle-seed-1337.mp4` 重录覆盖完整 1900 步，95.04 秒、1440×956。
+- 同队导航让行按照双方可能同时移动的相对步长判断。42 项 M2 自动化通过；逐步导航检查记录最大重叠 streak=0、分离门限违规 0 步。2026-12-15 Win64 自然交战视频重录覆盖完整 1900 步，94.96 秒、1440×956；正式链接见 `doc/m2-e0/evidence/`。
 - 每次对局的逐发 Combat 和 tactical/navigation/coordination/suppression transcript 保存至新的 `Seed_<seed>/Run_<timestamp>_Step_1900/` 目录，不会覆盖先前记录。#106 的现实装备/距离校准与全队轮换对射仍未完成，因此尚不能关闭。
 
 > Attrition 验证属于测试夹具：GameMode 测试在一个 fixed-step 前置入失能状态，以隔离终止边界；Win64 自主战斗 smoke 不改生命值，且没有声称 95 秒自然回合必定发生全员失能。

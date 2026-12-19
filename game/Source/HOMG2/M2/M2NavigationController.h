@@ -29,6 +29,12 @@ struct HOMG2_API FM2NavigationConfiguration
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation", meta = (ClampMin = "1.0"))
     float ArrivalTolerance = 100.f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation", meta = (ClampMin = "100.0"))
+    float SquadCohesionRadiusUU = 650.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation", meta = (ClampMin = "0.0"))
+    float EnemyFrontlineStandoffUU = 250.f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Navigation")
     FVector ProjectionExtent = FVector(160.f, 160.f, 220.f);
 
@@ -78,6 +84,10 @@ struct FM2NavigationParticipantState
     uint32 PathFingerprint = 0;
     int32 LastPlannedStep = INDEX_NONE;
     int32 NoProgressSteps = 0;
+    FVector LastMoveDirection = FVector::ZeroVector;
+    int32 LastMoveStep = INDEX_NONE;
+    int32 ReverseStartStep = INDEX_NONE;
+    int32 ReverseLastStep = INDEX_NONE;
     int32 BlockedSteps = 0;
     int32 ReplanCount = 0;
     float BestDistanceToWaypoint = 0.f;

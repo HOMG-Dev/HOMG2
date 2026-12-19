@@ -15,6 +15,7 @@
 #include "M1/FieldPlayerController.h"
 #include "M2/M2FixedStepSimulation.h"
 #include "M2/M2LocalPerception.h"
+#include "M2/M2TacticalDecision.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
 #include "M2/M2UnitPresentation.h"
@@ -638,6 +639,47 @@ public:
                     !Contact.Location.Equals(FVector(900.f, 450.f, 30.f), 0.1f));
             }
 
+            Test.TestTrue(TEXT("Move relay source to a clear firing lane"),
+                UnitModel->SetUnitLocation(ObserverId, FVector(-2200.f, -1800.f, 100.f)));
+            Test.TestTrue(TEXT("Place same-battalion recipient beyond local relay range and behind the blocker"),
+                UnitModel->SetUnitLocation(AllyId, FVector(-3500.f, -1200.f, 100.f)));
+            RelayBlocker = SpawnPerceptionBlocker(World, FVector(-1850.f, -1200.f, 200.f),
+                FVector(0.35f, 3.f, 2.5f));
+            if (!Test.TestNotNull(TEXT("Spawn contact relay occlusion blocker"), RelayBlocker))
+            {
+                return true;
+            }
+            SceneService->RefreshScene();
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            const FM2LocalUnitObservation* RelayRecipient = Perception->GetObservation(AllyId);
+            Test.TestTrue(TEXT("Contact reporter retains its direct sighting"),
+                Observer && Observer->LocallyVisibleEnemies.ContainsByPredicate([this](const FM2LocalObservedMember& Enemy)
+                    { return Enemy.MemberId == ThreatId; }));
+            Test.TestFalse(TEXT("Recipient's own LOS remains blocked"),
+                RelayRecipient && RelayRecipient->LocallyVisibleEnemies.ContainsByPredicate(
+                    [this](const FM2LocalObservedMember& Enemy) { return Enemy.MemberId == ThreatId; }));
+            Test.TestTrue(TEXT("Same-battalion recipient receives the current shared sighting"),
+                RelayRecipient && HasVisibleEnemy(*RelayRecipient, ThreatId));
+            const FM2LocalObservedMember* SharedContact = RelayRecipient
+                ? RelayRecipient->VisibleEnemies.FindByPredicate([this](const FM2LocalObservedMember& Enemy)
+                    { return Enemy.MemberId == ThreatId; }) : nullptr;
+            Test.TestTrue(TEXT("Shared sighting retains current position and recipient-relative distance"),
+                SharedContact && SharedContact->Location.Equals(FVector(-1200.f, -1200.f, 100.f), 1.f) &&
+                FMath::IsNearlyEqual(SharedContact->Distance,
+                    FVector::Dist2D(RelayRecipient->ObserverLocation, SharedContact->Location), 1.f));
+            const FM2LocalCandidate* RelayCover = RelayRecipient
+                ? FindLocalCandidate(*RelayRecipient, EM2LocalCandidateKind::SeekCover) : nullptr;
+            Test.TestTrue(TEXT("Shared sighting lets the ally seek cover relative to the threat"),
+                RelayCover && RelayCover->bFeasible &&
+                RelayCover->Reason.Contains(TEXT("blocks-visible-threat")));
+
+            RelayBlocker->Destroy();
+            RelayBlocker = nullptr;
+            SceneService->RefreshScene();
+            Test.TestTrue(TEXT("Restore relay fixture positions"), RestoreFixturePositions());
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+
             WireId = FGuid::NewGuid();
             WireActor = SceneService->PlaceWire(FVector(-1800.f, -1150.f, 200.f),
                 FVector(20.f, 300.f, 100.f), FRotator::ZeroRotator, WireId);
@@ -761,7 +803,9 @@ public:
             {
                 return true;
             }
-            Test.TestFalse(TEXT("Inserted WorldStatic blocker removes visible enemy"), HasVisibleEnemy(*Observer, ThreatId));
+            Test.TestFalse(TEXT("Inserted WorldStatic blocker removes the observer's direct sight"),
+                Observer->LocallyVisibleEnemies.ContainsByPredicate([this](const FM2LocalObservedMember& Enemy)
+                    { return Enemy.MemberId == ThreatId; }));
             const FM2LocalEnemyObservation* Occluded = Observer->EnemyObservations.FindByPredicate(
                 [this](const FM2LocalEnemyObservation& Enemy)
                 {
@@ -777,13 +821,126 @@ public:
                 Test.TestEqual(TEXT("Occluded enemy records the inserted blocker actor name"),
                     Occluded->BlockingActorName, BlockerActorName);
             }
-            const FM2LocalCandidate* SeekCover = FindLocalCandidate(*Observer, EM2LocalCandidateKind::SeekCover);
+
+            const FVector LastVisibleThreatLocation(-1200.f, -1200.f, 100.f);
+            Test.TestTrue(TEXT("Isolate the local last-known test from battalion live reports"),
+                MoveNonFixtureMembersOutOfContact());
+            Test.TestTrue(TEXT("Move the occluded threat behind the same blocker"),
+                UnitModel->SetUnitLocation(ThreatId, FVector(-900.f, -1200.f, 100.f)));
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            const FM2LocalEnemyObservation* LastKnown = Observer
+                ? Observer->EnemyObservations.FindByPredicate([this](const FM2LocalEnemyObservation& Enemy)
+                    { return Enemy.Member.MemberId == ThreatId; }) : nullptr;
+            Test.TestTrue(TEXT("Occluded contact retains its last seen position instead of tracking through cover"),
+                LastKnown && !LastKnown->bVisible &&
+                LastKnown->Member.Location.Equals(LastVisibleThreatLocation, 1.f));
+            Test.TestTrue(TEXT("Restore the occluded threat fixture location"),
+                UnitModel->SetUnitLocation(ThreatId, LastVisibleThreatLocation));
+            const FM2LocalCandidate* NoVisibleThreatSeekCover = Observer
+                ? Observer->Candidates.FindByPredicate([](const FM2LocalCandidate& Candidate)
+                    {
+                        return Candidate.Kind == EM2LocalCandidateKind::SeekCover &&
+                            Candidate.Reason.Contains(TEXT("no-visible-threat"));
+                    })
+                : nullptr;
             Test.TestTrue(TEXT("No-visible-threat SeekCover is explicitly infeasible"),
-                SeekCover && !SeekCover->bFeasible && SeekCover->Reason.Contains(TEXT("no-visible-threat")));
+                NoVisibleThreatSeekCover && !NoVisibleThreatSeekCover->bFeasible);
+            const FM2LocalCandidate* LastKnownThreatSeekCover = Observer
+                ? Observer->Candidates.FindByPredicate([](const FM2LocalCandidate& Candidate)
+                    {
+                        return Candidate.Kind == EM2LocalCandidateKind::SeekCover &&
+                            Candidate.Reason.Contains(TEXT("blocks-expected-threat"));
+                    })
+                : nullptr;
+            Test.TestTrue(TEXT("Remembered occluded threat can still guide cover selection"),
+                LastKnownThreatSeekCover && LastKnownThreatSeekCover->bFeasible);
 
             Blocker->Destroy();
             Blocker = nullptr;
             SceneService->RefreshScene();
+
+            // When the selected cover fully occludes contact, C1 must still expose
+            // a validated one-step firing peek from that protected approach.
+            UM2TacticalDecisionSubsystem* Tactical =
+                World->GetSubsystem<UM2TacticalDecisionSubsystem>();
+            FUnitSimulationSnapshot ObserverSample;
+            if (!Test.TestNotNull(TEXT("Occluded-peek tactical subsystem"), Tactical) ||
+                !Test.TestTrue(TEXT("Read occluded-peek observer"),
+                    UnitModel->ReadSimulationUnit(ObserverId, ObserverSample)))
+            {
+                return true;
+            }
+            Test.TestTrue(TEXT("Isolate the protected-peek test from other battalion contacts"),
+                MoveNonFixtureMembersOutOfContact());
+            FM2BattalionOrder OccludedOrder;
+            OccludedOrder.BattalionId = ObserverSample.BattalionId;
+            OccludedOrder.TargetLocation = FVector(-1200.f, -1200.f, 100.f);
+            OccludedOrder.Type = EM2BattalionOrderType::Attack;
+            OccludedOrder.Tactic = EM2TacticalPreference::Conservative;
+            OccludedOrder.bUseFormationLanes = true;
+            Tactical->SetBattalionOrders({OccludedOrder});
+
+            TArray<FVector> OccludedOccupants;
+            TArray<FM2CoverApproachCandidateSnapshot> OccludedCoverCandidates;
+            TArray<FM2CoverCandidateDiagnosticSnapshot> OccludedDiagnostics;
+            SceneService->QueryPotentialCoverCandidates(ObserverSample.Location,
+                OccludedOrder.TargetLocation, OccludedOccupants, 3000.f,
+                OccludedCoverCandidates, OccludedDiagnostics);
+            const FM2CoverApproachCandidateSnapshot* FiringCover = OccludedCoverCandidates.FindByPredicate(
+                [&ObserverSample, &OccludedOrder](const FM2CoverApproachCandidateSnapshot& Candidate)
+                {
+                    return Candidate.bHasFiringLocation &&
+                        FVector::Dist2D(Candidate.FiringLocation, OccludedOrder.TargetLocation) <=
+                            ObserverSample.Equipment.Range;
+                });
+            if (!Test.TestNotNull(TEXT("Occluded expected threat has a reachable firing cover"), FiringCover))
+            {
+                return true;
+            }
+            const FGuid FiringCoverId = FiringCover->CoverId;
+            const FVector ProtectedApproach = FiringCover->ApproachLocation;
+            Test.TestTrue(TEXT("Place observer at the selected protected approach"),
+                UnitModel->SetUnitLocation(ObserverId, ProtectedApproach));
+            Simulation->AdvanceRenderTime(LocalObservationFixedStep);
+            Observer = Perception->GetObservation(ObserverId);
+            if (!Test.TestNotNull(TEXT("Observer has a protected occluded-threat observation"), Observer))
+            {
+                return true;
+            }
+            Test.TestTrue(TEXT("Threat is known but occluded from protected approach"),
+                Observer->bHasExpectedThreatDirection && Observer->bHasLocalOccludedThreat &&
+                !Observer->LocallyVisibleEnemies.ContainsByPredicate([this](const FM2LocalObservedMember& Enemy)
+                    { return Enemy.MemberId == ThreatId; }));
+            const FM2LocalCandidate* ExpectedThreatPeek =
+                FindLocalCandidate(*Observer, EM2LocalCandidateKind::PeekFromCover);
+            FString CandidateSummary;
+            for (const FM2LocalCandidate& Candidate : Observer->Candidates)
+            {
+                CandidateSummary += FString::Printf(TEXT("kind=%d cover=%s feasible=%d goal=(%.0f,%.0f);"),
+                    static_cast<int32>(Candidate.Kind), *Candidate.CoverId.ToString(EGuidFormats::Short),
+                    Candidate.bFeasible ? 1 : 0, Candidate.Location.X, Candidate.Location.Y);
+            }
+            const FM2LocalCoverDiagnostic* SelectedCoverDiagnostic =
+                FindLocalCoverDiagnostic(*Observer, FiringCoverId);
+            const FString SelectedCoverReason = SelectedCoverDiagnostic
+                ? SelectedCoverDiagnostic->Reason : TEXT("missing-diagnostic");
+            Test.TestTrue(FString::Printf(
+                TEXT("Occluded contact creates a feasible firing peek: expected=%d occluded=%d at=(%.0f,%.0f) selectedApproach=(%.0f,%.0f) target=(%.0f,%.0f) cover=%s diagnostic=%s positions=%d/%d/%d candidates=%s"),
+                Observer->bHasExpectedThreatDirection ? 1 : 0, Observer->bHasLocalOccludedThreat ? 1 : 0,
+                Observer->ObserverLocation.X, Observer->ObserverLocation.Y, ProtectedApproach.X,
+                ProtectedApproach.Y, Observer->ExpectedThreatLocation.X, Observer->ExpectedThreatLocation.Y,
+                *FiringCoverId.ToString(EGuidFormats::Short), *SelectedCoverReason, Observer->PotentialCoverCount,
+                Observer->FiringPositionCount, Observer->FiringPositionInRangeCount, *CandidateSummary),
+                ExpectedThreatPeek && ExpectedThreatPeek->bFeasible &&
+                ExpectedThreatPeek->CoverId == FiringCoverId);
+            Test.TestTrue(FString::Printf(
+                TEXT("Occluded firing-position telemetry is populated: positions=%d inRange=%d atApproach=%d"),
+                Observer->FiringPositionCount, Observer->FiringPositionInRangeCount,
+                Observer->AtProtectedApproachCount),
+                Observer->FiringPositionCount > 0 && Observer->FiringPositionInRangeCount > 0 &&
+                Observer->AtProtectedApproachCount > 0);
+
             NavigationSystem->Build();
             BuildStart = FPlatformTime::Seconds();
             Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
@@ -977,9 +1134,33 @@ bool RestoreFixturePositions()
         }
         return true;
     }
+
+    bool MoveNonFixtureMembersOutOfContact()
+    {
+        for (const FGuid& MemberId : MemberIds)
+        {
+            if (MemberId == ObserverId || MemberId == ThreatId)
+            {
+                continue;
+            }
+            FUnitSimulationSnapshot Unit;
+            if (!UnitModel || !UnitModel->ReadSimulationUnit(MemberId, Unit))
+            {
+                return false;
+            }
+            const FVector SafeLocation = Unit.Team == EUnitTeam::Vanguard
+                ? FVector(-5000.f, -5000.f, 100.f) : FVector(5000.f, 5000.f, 100.f);
+            if (!UnitModel->SetUnitLocation(MemberId, SafeLocation))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
     private:
     FAutomationTestBase& Test;
     AM2SceneCover* CoverC = nullptr;
+    AM2SceneBlocker* RelayBlocker = nullptr;
     AM2SceneWire* WireActor = nullptr;
     FGuid BlockerId;
     FString BlockerActorName;

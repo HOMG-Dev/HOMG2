@@ -8,6 +8,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Camera/PlayerCameraManager.h"
 #include "M2/M2FixedStepSimulation.h"
+#include "M2/M2SuppressionSimulation.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -220,6 +221,32 @@ void AM2UnitMarker::Refresh()
         return;
     }
 
+    FString BehaviorStatus;
+    if (FixedStepSimulation.IsValid())
+    {
+        if (const UM2SuppressionSimulationSubsystem* Suppression =
+            FixedStepSimulation->GetSuppressionSimulationSubsystem())
+        {
+            if (const FM2PressureDirective* Directive = Suppression->GetDirective(MemberId))
+            {
+                switch (Directive->State)
+                {
+                case EM2PressureState::Disengaging:
+                    BehaviorStatus = TEXT("WITHDRAWING");
+                    break;
+                case EM2PressureState::Reorganizing:
+                    BehaviorStatus = TEXT("REGROUPING");
+                    break;
+                case EM2PressureState::ConservativeHold:
+                    BehaviorStatus = TEXT("HOLDING");
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    }
+
     SetActorHiddenInGame(!bObserverAuthorizedVisible);
     SetActorLocation(bUseInterpolatedLocation ? Interpolated.InterpolatedLocation : Snapshot.Location);
     if (Snapshot.Team != Team)
@@ -237,10 +264,10 @@ void AM2UnitMarker::Refresh()
         Snapshot.CurrentHealth, Snapshot.MaximumHealth,
         Snapshot.CurrentOrganization, Snapshot.MaximumOrganization);
     bPresentationIncapacitated = PresentationCondition == EUnitCondition::Incapacitated;
-    RefreshPresentation(bIsMoving);
+    RefreshPresentation(bIsMoving, BehaviorStatus);
 }
 
-void AM2UnitMarker::RefreshPresentation(const bool bIsMoving)
+void AM2UnitMarker::RefreshPresentation(const bool bIsMoving, const FString& BehaviorStatus)
 {
     bLastMoving = bIsMoving;
     if (!bPresentationEnabled)
@@ -274,6 +301,13 @@ void AM2UnitMarker::RefreshPresentation(const bool bIsMoving)
     {
         Status = TEXT("INCAPACITATED");
         StatusColor = ConditionColor(EUnitCondition::Incapacitated);
+        bShowRing = true;
+    }
+    else if (!BehaviorStatus.IsEmpty())
+    {
+        Status = BehaviorStatus;
+        StatusColor = FLinearColor(0.82f, 0.55f, 1.f, 1.f);
+        RingColor = StatusColor;
         bShowRing = true;
     }
     else if (FiringPulseRemaining > 0.f)
@@ -340,11 +374,22 @@ void AM2UnitMarker::RefreshStatusLabel()
 void AM2UnitMarker::SetPresentationEnabled(const bool bEnabled)
 {
     bPresentationEnabled = bEnabled;
-    RefreshPresentation(bLastMoving);
+    if (Model.IsValid())
+    {
+        Refresh();
+    }
+    else
+    {
+        RefreshPresentation(bLastMoving, FString());
+    }
 }
 
 void AM2UnitMarker::SetObserverAuthorizedVisible(const bool bVisible)
 {
+    if (bObserverAuthorizedVisible == bVisible)
+    {
+        return;
+    }
     bObserverAuthorizedVisible = bVisible;
     if (Model.IsValid())
     {
@@ -363,7 +408,14 @@ void AM2UnitMarker::ShowFiringPulse(const float DurationSeconds)
         return;
     }
     FiringPulseRemaining = FMath::Max(FiringPulseRemaining, DurationSeconds);
-    RefreshPresentation(bLastMoving);
+    if (Model.IsValid())
+    {
+        Refresh();
+    }
+    else
+    {
+        RefreshPresentation(bLastMoving, FString());
+    }
 }
 
 bool AM2UnitMarker::IsPresentationIncapacitated() const

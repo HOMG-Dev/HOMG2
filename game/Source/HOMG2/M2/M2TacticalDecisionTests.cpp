@@ -4,6 +4,8 @@
 #include "Engine/World.h"
 #include "Framework/Simulation/UnitModel.h"
 #include "M2/M2TacticalDecision.h"
+#include "M2/M2SquadSafety.h"
+#include "M2/M2TeamCoordination.h"
 #include "Tests/AutomationCommon.h"
 
 namespace
@@ -159,8 +161,10 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     }
     UM2TacticalDecisionSubsystem* Utility =
         Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    FM2TacticalConfiguration ScoringConfiguration;
+    ScoringConfiguration.SquadCohesionRadiusUU = 1000.f;
     if (!TestNotNull(TEXT("Tactical utility subsystem exists"), Utility) ||
-        !TestTrue(TEXT("Configure utility"), Utility->Configure(FM2TacticalConfiguration{})))
+        !TestTrue(TEXT("Configure utility"), Utility->Configure(ScoringConfiguration)))
     {
         return false;
     }
@@ -174,9 +178,12 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         MemberId, BattalionId, EUnitTeam::Vanguard, FVector(0.f, 0.f, 60.f), 60.f);
     TArray<FUnitSimulationSnapshot> Samples{Sample};
     const FM2LocalUnitObservation Observation = MakeUtilityObservation(Sample, CoverA, CoverB, true, true);
+    FM2LocalUnitObservation NoContactObservation = Observation;
+    NoContactObservation.VisibleEnemies.Reset();
+    NoContactObservation.bHasLocalOccludedThreat = false;
 
     TMap<FGuid, FM2LocalUnitObservation> Observations;
-    Observations.Add(MemberId, Observation);
+    Observations.Add(MemberId, NoContactObservation);
     const FVector OrderTarget(1800.f, 0.f, 60.f);
 
     Utility->ResetRun();
@@ -260,6 +267,7 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     }
 
     Utility->ResetRun();
+    Observations.Add(MemberId, Observation);
     if (!TestTrue(TEXT("Set conservative order"),
         Utility->SetBattalionOrders({MakeOrder(BattalionId, OrderTarget, EM2TacticalPreference::Conservative)})))
     {
@@ -275,10 +283,14 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         EM2LocalCandidateKind::SeekCover);
     TestTrue(TEXT("Conservative cover belongs to a local feasible candidate"),
         Conservative->CoverId == CoverA || Conservative->CoverId == CoverB);
+    TestEqual(TEXT("Conservative advances to the cover that makes more order progress"),
+        Conservative->CoverId, CoverB);
     const FM2TacticalActionEvaluation* ConservativeAdvance =
         FindEvaluation(*Conservative, EM2LocalCandidateKind::Advance);
     const FM2TacticalActionEvaluation* ConservativeCover =
         FindEvaluation(*Conservative, EM2LocalCandidateKind::SeekCover, CoverA);
+    const FM2TacticalActionEvaluation* ConservativeForwardCover =
+        FindEvaluation(*Conservative, EM2LocalCandidateKind::SeekCover, CoverB);
     const FM2TacticalScoreComponent* ConservativeAdvancePush = nullptr;
     const FM2TacticalScoreComponent* ConservativeCoverPush = nullptr;
     const FM2TacticalScoreComponent* ConservativeCoverAffinity = nullptr;
@@ -293,6 +305,22 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
         ConservativeCoverAffinity = FindComponent(*ConservativeCover, TEXT("cover_preference"));
         TestNotNull(TEXT("Conservative SeekCover push-preference component exists"), ConservativeCoverPush);
         TestNotNull(TEXT("Conservative SeekCover cover-affinity component exists"), ConservativeCoverAffinity);
+    }
+    if (TestNotNull(TEXT("Forward cover is evaluated"), ConservativeForwardCover) && ConservativeCover)
+    {
+        const FM2TacticalScoreComponent* NearCoverProgress =
+            FindComponent(*ConservativeCover, TEXT("progress"));
+        const FM2TacticalScoreComponent* ForwardCoverProgress =
+            FindComponent(*ConservativeForwardCover, TEXT("progress"));
+        TestNotNull(TEXT("Near cover records order-progress score"), NearCoverProgress);
+        TestNotNull(TEXT("Forward cover records order-progress score"), ForwardCoverProgress);
+        if (NearCoverProgress && ForwardCoverProgress)
+        {
+            TestTrue(TEXT("Cover progress favors the route closer to the battalion objective"),
+                ForwardCoverProgress->RawValue > NearCoverProgress->RawValue);
+            TestTrue(TEXT("Forward progress offsets the small extra travel cost"),
+                ConservativeForwardCover->Score > ConservativeCover->Score);
+        }
     }
 
     if (bHasAggressiveAdvancePush && ConservativeAdvancePush)
@@ -361,6 +389,139 @@ bool FM2TacticalUtilityScoringTest::RunTest(const FString&)
     Utility->UpdateDecisions(0, 0xC2000001u, Samples, Observations);
     TestEqual(TEXT("Repeated utility replay checksum is deterministic"), Utility->GetDecisionChecksum(), FirstChecksum);
     TestEqual(TEXT("Repeated utility replay transcript is deterministic"), Utility->GetDecisionTranscript(), FirstTranscript);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalFireSupportPeekTest,
+    "HOMG2.M2.TacticalFireSupportPrefersPeek",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalFireSupportPeekTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create fire-support scoring world"), Wrapper.CreateTestWorld(EWorldType::Game)))
+    {
+        return false;
+    }
+
+    UM2TacticalDecisionSubsystem* Tactical =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    UM2TeamCoordinationSubsystem* Coordination =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TeamCoordinationSubsystem>();
+    if (!TestNotNull(TEXT("Tactical subsystem exists"), Tactical) ||
+        !TestNotNull(TEXT("Coordination subsystem exists"), Coordination) ||
+        !TestTrue(TEXT("Configure tactical subsystem"), Tactical->Configure(FM2TacticalConfiguration{})) ||
+        !TestTrue(TEXT("Configure coordination subsystem"),
+            Coordination->Configure(FM2TeamCoordinationConfiguration{})))
+    {
+        return false;
+    }
+
+    const FGuid BattalionId = TestGuid(UtilityTestBattalion);
+    const FGuid MemberA = TestGuid(UtilityTestMemberA);
+    const FGuid MemberB = TestGuid(0xC2000003u);
+    const FGuid CoverId = TestGuid(0xC2005001u);
+    const FVector LocationA(0.f, 0.f, 60.f);
+    const FVector LocationB(350.f, 100.f, 60.f);
+    const FUnitSimulationSnapshot SampleA = MakeUtilitySample(
+        MemberA, BattalionId, EUnitTeam::Vanguard, LocationA);
+    const FUnitSimulationSnapshot SampleB = MakeUtilitySample(
+        MemberB, BattalionId, EUnitTeam::Vanguard, LocationB);
+    TArray<FUnitSimulationSnapshot> Samples{SampleA, SampleB};
+
+    FM2LocalUnitObservation ObservationA = MakeUtilityObservation(SampleA, CoverId, FGuid(), true, false);
+    // Score an available peek first. The shared-slot case is checked separately below.
+    const FGuid OtherCoverId = TestGuid(0xC2005002u);
+    FM2LocalUnitObservation ObservationB = MakeUtilityObservation(SampleB, OtherCoverId, FGuid(), true, false);
+    // C1 offers a peek only after reaching the protected approach.
+    ObservationA.AtProtectedApproachCount = 1;
+    for (FM2LocalCandidate& Candidate : ObservationA.Candidates)
+    {
+        if (Candidate.Kind == EM2LocalCandidateKind::SeekCover)
+        {
+            Candidate.Location = LocationA;
+            Candidate.PathCost = 0.f;
+        }
+    }
+    ObservationB.Allies.Reset();
+    FM2LocalObservedMember AllyA;
+    AllyA.MemberId = MemberA;
+    AllyA.BattalionId = BattalionId;
+    AllyA.Team = EUnitTeam::Vanguard;
+    AllyA.Location = LocationA;
+    AllyA.Distance = FVector::Dist2D(LocationA, LocationB);
+    ObservationB.Allies.Add(AllyA);
+    ObservationA.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::PeekFromCover,
+        LocationA + FVector(100.f, 250.f, 0.f), 270.f, CoverId, TestGuid(UtilityTestMemberB)));
+    ObservationB.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::PeekFromCover,
+        LocationB + FVector(100.f, 250.f, 0.f), 270.f, OtherCoverId, TestGuid(UtilityTestMemberB)));
+
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberA, ObservationA);
+    Observations.Add(MemberB, ObservationB);
+    Tactical->SetCoordinationSubsystem(Coordination);
+    Tactical->SetBattalionOrders({MakeOrder(BattalionId, FVector(1800.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative)});
+    Coordination->SetTestSharedSignalsEnabled(true);
+
+    uint32 RoleSeed = 0;
+    for (; RoleSeed < 32; ++RoleSeed)
+    {
+        Coordination->ResetRun();
+        Coordination->SetTestSharedSignalsEnabled(true);
+        Coordination->UpdateCoordination(0, 0xF1A00000u + RoleSeed,
+            Samples, Observations, Tactical, nullptr);
+        if (Coordination->GetRole(MemberA) == EM2CoordinationRole::FireSupport)
+        {
+            break;
+        }
+    }
+    if (!TestTrue(TEXT("Fixture assigns a fire-support role"), RoleSeed < 32))
+    {
+        return false;
+    }
+
+    Tactical->UpdateDecisions(0, 0xF1A0C0DEu, Samples, Observations);
+    const FM2TacticalActionDecision* Decision = Tactical->GetDecision(MemberA);
+    if (!TestNotNull(TEXT("Fire-support decision exists"), Decision))
+    {
+        return false;
+    }
+    const FM2TacticalActionEvaluation* Peek = FindEvaluation(
+        *Decision, EM2LocalCandidateKind::PeekFromCover, CoverId);
+    const FM2TacticalActionEvaluation* Hold = FindEvaluation(*Decision, EM2LocalCandidateKind::Hold);
+    if (!TestNotNull(TEXT("Feasible firing peek is evaluated"), Peek) ||
+        !TestNotNull(TEXT("Protected hold is evaluated"), Hold))
+    {
+        return false;
+    }
+    const FM2TacticalScoreComponent* PeekRole = FindComponent(*Peek, TEXT("team_role"));
+    const FM2TacticalScoreComponent* HoldRole = FindComponent(*Hold, TEXT("team_role"));
+    TestNotNull(TEXT("Peek has a team-role score"), PeekRole);
+    TestNotNull(TEXT("Hold has a team-role score"), HoldRole);
+    if (PeekRole && HoldRole)
+    {
+        TestEqual(TEXT("Fire support positively values the firing peek"), PeekRole->RawValue, 1.f);
+        TestEqual(TEXT("Fire support does not penalize remaining in cover"), HoldRole->RawValue, 1.f);
+    }
+    TestTrue(TEXT("Fire support scores a firing peek above passive holding"), Peek->Score > Hold->Score);
+    TestEqual(TEXT("Fire support selects the firing peek"),
+        Decision->Action, EM2LocalCandidateKind::PeekFromCover);
+
+    Tactical->ResetRun();
+    Tactical->SetBattalionOrders({MakeOrder(BattalionId, FVector(1800.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative)});
+    for (FM2LocalCandidate& Candidate : Observations.FindChecked(MemberB).Candidates)
+    {
+        if (Candidate.CoverId.IsValid()) Candidate.CoverId = CoverId;
+    }
+    Tactical->UpdateDecisions(0, 0xF1A0C0DEu, Samples, Observations);
+    const auto* SharedA = Tactical->GetDecision(MemberA);
+    const auto* SharedB = Tactical->GetDecision(MemberB);
+    if (!TestNotNull(TEXT("Support has a decision"), SharedA) ||
+        !TestNotNull(TEXT("Mover has a decision"), SharedB)) return false;
+    TestEqual(TEXT("A firing peek and a cover approach cannot share the same slot"),
+        int32(SharedA->CoverId == CoverId) + int32(SharedB->CoverId == CoverId), 1);
     return true;
 }
 
@@ -485,6 +646,7 @@ bool FM2TacticalHysteresisTest::RunTest(const FString&)
         Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
     FM2TacticalConfiguration Configuration;
     Configuration.SwitchMargin = 0.20f;
+    Configuration.SquadCohesionRadiusUU = 1000.f;
     if (!TestNotNull(TEXT("Tactical utility subsystem exists"), Utility) ||
         !TestTrue(TEXT("Configure hysteresis utility"), Utility->Configure(Configuration)))
     {
@@ -573,6 +735,151 @@ bool FM2TacticalHysteresisTest::RunTest(const FString&)
     TestFalse(TEXT("Duplicate order is rejected atomically"), Utility->SetBattalionOrders(DuplicateOrders, &Diagnostic));
     TestEqual(TEXT("Duplicate order rejection is diagnostic"), Diagnostic, TEXT("duplicate-battalion-order"));
     TestEqual(TEXT("Rejected orders preserve active target"), Utility->GetBattalionOrders()[0].TargetLocation, NewTarget);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2TacticalSquadSafetyTest, "HOMG2.M2.TacticalSquadSafety",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2TacticalSquadSafetyTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create squad-safety world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    UM2TacticalDecisionSubsystem* Tactical =
+        Wrapper.GetTestWorld()->GetSubsystem<UM2TacticalDecisionSubsystem>();
+    if (!TestNotNull(TEXT("Squad-safety tactical subsystem exists"), Tactical) ||
+        !TestTrue(TEXT("Configure squad-safety tactical subsystem"),
+            Tactical->Configure(FM2TacticalConfiguration{})))
+    {
+        return false;
+    }
+    Tactical->SetTestOrderPathOverride(true, 800.f);
+
+    const FGuid BattalionId = TestGuid(0xC2001100u);
+    const FGuid EnemyBattalionId = TestGuid(0xC2001101u);
+    const FGuid MemberId = TestGuid(0xC2000010u);
+    const FGuid EnemyId = TestGuid(0xC2000011u);
+    const FGuid SafeCoverId = TestGuid(0xC2005100u);
+    const FGuid DistantCoverId = TestGuid(0xC2005101u);
+    const FGuid BehindEnemyCoverId = TestGuid(0xC2005102u);
+    const FUnitSimulationSnapshot Member = MakeUtilitySample(
+        MemberId, BattalionId, EUnitTeam::Vanguard, FVector(0.f, 0.f, 60.f));
+    const FUnitSimulationSnapshot Enemy = MakeUtilitySample(
+        EnemyId, EnemyBattalionId, EUnitTeam::Opposition, FVector(4000.f, 0.f, 60.f));
+    TArray<FUnitSimulationSnapshot> Samples{Member, Enemy};
+
+    FM2LocalUnitObservation Observation;
+    Observation.ObserverId = MemberId;
+    Observation.BattalionId = BattalionId;
+    Observation.Team = EUnitTeam::Vanguard;
+    Observation.ObserverLocation = Member.Location;
+    Observation.ObservationRadius = 5000.f;
+    Observation.bSceneBacked = true;
+    FM2LocalObservedMember ObservedEnemy;
+    ObservedEnemy.MemberId = EnemyId;
+    ObservedEnemy.BattalionId = EnemyBattalionId;
+    ObservedEnemy.Team = EUnitTeam::Opposition;
+    ObservedEnemy.Location = Enemy.Location;
+    ObservedEnemy.Distance = FVector::Dist2D(Member.Location, Enemy.Location);
+    Observation.VisibleEnemies.Add(ObservedEnemy);
+    Observation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::Hold, Member.Location, 0.f));
+    Observation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::ApproachVisibleThreat,
+        Enemy.Location, ObservedEnemy.Distance, FGuid(), EnemyId));
+    Observation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::SeekCover,
+        FVector(0.f, 400.f, 60.f), 400.f, SafeCoverId, EnemyId));
+    Observation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::SeekCover,
+        FVector(0.f, 1400.f, 60.f), 1400.f, DistantCoverId, EnemyId));
+    Observation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::SeekCover,
+        FVector(4800.f, 0.f, 60.f), 4800.f, BehindEnemyCoverId, EnemyId));
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(MemberId, Observation);
+
+    FM2BattalionOrder Order = MakeOrder(BattalionId, FVector(8000.f, 0.f, 60.f),
+        EM2TacticalPreference::Conservative);
+    Order.bUseFormationLanes = true;
+    Tactical->SetBattalionOrders({Order});
+    Tactical->UpdateDecisions(0, 0xC200A001u, Samples, Observations);
+
+    const FM2TacticalActionDecision* Decision = Tactical->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Frontline decision exists"), Decision)) return false;
+    const auto* Advance = FindEvaluation(*Decision, EM2LocalCandidateKind::Advance);
+    const auto* Approach = FindRejectedEvaluation(*Decision, EM2LocalCandidateKind::ApproachVisibleThreat);
+    const auto* DistantCover = FindRejectedEvaluation(
+        *Decision, EM2LocalCandidateKind::SeekCover, DistantCoverId);
+    const auto* BehindEnemyCover = FindRejectedEvaluation(
+        *Decision, EM2LocalCandidateKind::SeekCover, BehindEnemyCoverId);
+    if (!TestNotNull(TEXT("A safe command advance remains available"), Advance) ||
+        !TestNotNull(TEXT("Approaching through the enemy is rejected"), Approach) ||
+        !TestNotNull(TEXT("A cover outside the squad radius is rejected"), DistantCover) ||
+        !TestNotNull(TEXT("A cover behind the enemy line is rejected"), BehindEnemyCover))
+    {
+        return false;
+    }
+    TestTrue(TEXT("Command advance stops before the enemy frontline"), Advance->GoalLocation.X < Enemy.Location.X);
+    TestTrue(TEXT("Distant cover reports the cohesion limit"),
+        DistantCover->CandidateReason.Contains(TEXT("squad-cohesion")));
+    TestTrue(TEXT("Behind-enemy cover reports the frontline limit"),
+        BehindEnemyCover->CandidateReason.Contains(TEXT("opposing-frontline")));
+    TestTrue(TEXT("Threat approach reports the frontline limit"),
+        Approach->CandidateReason.Contains(TEXT("opposing-frontline")));
+    TestTrue(TEXT("Selected tactical goal stays before the enemy"), Decision->GoalLocation.X < Enemy.Location.X);
+    TestNotNull(TEXT("A nearby protected position remains selectable"),
+        FindEvaluation(*Decision, EM2LocalCandidateKind::SeekCover, SafeCoverId));
+
+    Tactical->ResetRun();
+    const FGuid WingMemberId = TestGuid(0xC2000012u);
+    const FUnitSimulationSnapshot WingMember = MakeUtilitySample(
+        WingMemberId, BattalionId, EUnitTeam::Vanguard, FVector(2400.f, 0.f, 60.f));
+    const FUnitSimulationSnapshot FarEnemy = MakeUtilitySample(
+        EnemyId, EnemyBattalionId, EUnitTeam::Opposition, FVector(6000.f, 0.f, 60.f));
+    TArray<FUnitSimulationSnapshot> DispersedSamples{Member, WingMember, FarEnemy};
+    FM2LocalUnitObservation MemberObservation = Observation;
+    MemberObservation.VisibleEnemies[0].Location = FarEnemy.Location;
+    MemberObservation.VisibleEnemies[0].Distance = FVector::Dist2D(Member.Location, FarEnemy.Location);
+    MemberObservation.Candidates.Reset();
+    MemberObservation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::Hold, Member.Location, 0.f));
+    MemberObservation.Candidates.Add(MakeCandidate(EM2LocalCandidateKind::SeekCover,
+        Member.Location + FVector(300.f, 0.f, 0.f), 300.f, SafeCoverId, EnemyId));
+    FM2LocalUnitObservation WingObservation = MemberObservation;
+    WingObservation.ObserverId = WingMemberId;
+    WingObservation.ObserverLocation = WingMember.Location;
+    WingObservation.Candidates[0] = MakeCandidate(EM2LocalCandidateKind::Hold, WingMember.Location, 0.f);
+    WingObservation.Candidates[1] = MakeCandidate(EM2LocalCandidateKind::SeekCover,
+        WingMember.Location + FVector(300.f, 0.f, 0.f), 300.f, DistantCoverId, EnemyId);
+    WingObservation.VisibleEnemies[0].Distance = FVector::Dist2D(WingMember.Location, FarEnemy.Location);
+    Observations.Reset();
+    Observations.Add(MemberId, MemberObservation);
+    Observations.Add(WingMemberId, WingObservation);
+    Order.TargetLocation = FVector(8000.f, 0.f, 60.f);
+    Order.bUseFormationLanes = false;
+    Tactical->SetBattalionOrders({Order});
+    Tactical->UpdateDecisions(1, 0xC200A002u, DispersedSamples, Observations);
+
+    const FM2TacticalActionDecision* RegroupDecision = Tactical->GetDecision(MemberId);
+    if (!TestNotNull(TEXT("Dispersed member decision exists"), RegroupDecision)) return false;
+    TestEqual(TEXT("Dispersed member is ordered back into formation"),
+        RegroupDecision->Action, EM2LocalCandidateKind::Advance);
+    TestTrue(TEXT("Regroup action identifies squad formation"),
+        RegroupDecision->Rationale.Contains(TEXT("squad-regroup")));
+    const FVector SquadCenter = (Member.Location + WingMember.Location) * 0.5f;
+    TestTrue(TEXT("Regroup goal returns within the cohesion radius"),
+        FVector::Dist2D(RegroupDecision->GoalLocation, SquadCenter) <= 650.f);
+    FUnitSimulationSnapshot Left = Member;
+    FUnitSimulationSnapshot Right = Enemy;
+    Right.Location.X = 270.f;
+    const TArray<FUnitSimulationSnapshot> Closing{Left, Right};
+    TestTrue(TEXT("Both sides can close half of the remaining gap"),
+        M2SquadSafety::AllowsStep(Left, FVector(10, 0, 60), Closing, 650.f, 250.f) &&
+        M2SquadSafety::AllowsStep(Right, FVector(260, 0, 60), Closing, 650.f, 250.f));
+    TestFalse(TEXT("A simultaneous step cannot consume the other side's margin"),
+        M2SquadSafety::AllowsStep(Right, FVector(259, 0, 60), Closing, 650.f, 250.f));
+    Right = WingMember;
+    Right.Location.X = 1280.f;
+    const TArray<FUnitSimulationSnapshot> Spreading{Left, Right};
+    TestFalse(TEXT("Two moving allies cannot split beyond the squad diameter"),
+        M2SquadSafety::AllowsStep(Left, FVector(-11, 0, 60), Spreading, 650.f, 250.f));
+    TestTrue(TEXT("Separated allies can still move together"),
+        M2SquadSafety::AllowsStep(Left, FVector(20, 0, 60), DispersedSamples, 650.f, 250.f));
     return true;
 }
 

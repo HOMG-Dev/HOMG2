@@ -149,10 +149,18 @@ struct HOMG2_API FM2CombatProjectileEvent
     float ShooterOrganizationRatio = 0.f;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    float ShooterAccuracyMultiplier = 1.f;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     bool bShooterMoving = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     bool bTargetMoving = false;
+
+    // Shared-contact fire is deliberately suppressive: it can affect nearby
+    // enemy pressure but can never resolve as direct damage without local LOS.
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
+    bool bSuppressiveFire = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Combat")
     EM2CombatOutcome Outcome = EM2CombatOutcome::NoDamage;
@@ -247,7 +255,9 @@ public:
     bool ProcessFire(int32 StepIndex, uint32 StepSeed,
         TConstArrayView<FUnitSimulationSnapshot> Samples,
         const TMap<FGuid, FM2LocalUnitObservation>& Observations,
-        const TMap<FGuid, bool>* FireEligibility = nullptr);
+        const TMap<FGuid, bool>* FireEligibility = nullptr,
+        const TMap<FGuid, FGuid>* PreferredFireTargets = nullptr,
+        const TMap<FGuid, float>* FireAccuracyMultipliers = nullptr);
 
     void ResetRun();
 
@@ -279,6 +289,11 @@ public:
         TConstArrayView<FUnitSimulationSnapshot> Samples)
     {
         return ResolveProjectile(Projectile, Samples);
+    }
+
+    void AppendProjectileForTest(const FM2CombatProjectileEvent& Projectile)
+    {
+        AppendProjectileEvent(Projectile);
     }
 #endif
 

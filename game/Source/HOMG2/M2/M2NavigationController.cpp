@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "M2/M2SceneActors.h"
 #include "M2/M2SceneService.h"
+#include "M2/M2SquadSafety.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 
@@ -40,6 +41,10 @@ bool UM2NavigationController::Configure(AM2SceneService* InSceneService,
     if (!IsValid(InSceneService) || !FMath::IsFinite(InFixedStepSeconds) || InFixedStepSeconds < 0.001f ||
         !FMath::IsFinite(InConfiguration.MaxSpeedUUPerSecond) || InConfiguration.MaxSpeedUUPerSecond <= 0.f ||
         !FMath::IsFinite(InConfiguration.AgentRadius) || InConfiguration.AgentRadius <= 0.f ||
+        !FMath::IsFinite(InConfiguration.SquadCohesionRadiusUU) ||
+        InConfiguration.SquadCohesionRadiusUU < InConfiguration.AgentRadius * 2.f ||
+        !FMath::IsFinite(InConfiguration.EnemyFrontlineStandoffUU) ||
+        InConfiguration.EnemyFrontlineStandoffUU < 0.f ||
         InConfiguration.ProjectionExtent.X <= 0.f || InConfiguration.ProjectionExtent.Y <= 0.f ||
         InConfiguration.ProjectionExtent.Z <= 0.f)
     {
@@ -455,6 +460,14 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
 {
     OutIntent.Kind = EM2DecisionKind::Hold;
     OutIntent.TargetLocation = Input.Current.Location;
+#if !UE_BUILD_SHIPPING
+    static const bool bTraceMotion = FParse::Param(FCommandLine::Get(), TEXT("M2TraceMotion"));
+    if (bTraceMotion)
+    {
+        UE_LOG(LogTemp, Display, TEXT("Motion %d %s %.2f %.2f"), Input.StepIndex,
+            *Input.Current.MemberId.ToString(EGuidFormats::Short), Input.Current.Location.X, Input.Current.Location.Y);
+    }
+#endif
     OutIntent.Reason = TEXT("m2_nav_not_configured");
     ++Summary.DecisionCount;
 
@@ -673,6 +686,7 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
     float BestWireSpeedMultiplier = 1.f;
     bool bAnySweepBlocked = false;
     bool bAnyNeighborBlocked = false;
+    bool bSquadBlocked = false;
 
     for (const float AngleDegrees : CandidateAngles)
     {
@@ -711,6 +725,15 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
         }
         Candidate = ProjectedCandidate;
 
+        if ((TacticalDecision || Input.Observation) &&
+            !M2SquadSafety::AllowsStep(Input.Current, Candidate, Input.SampledParticipants,
+                Configuration.SquadCohesionRadiusUU,
+                FMath::Max(Configuration.EnemyFrontlineStandoffUU, 2.f * Configuration.AgentRadius)))
+        {
+            bSquadBlocked = true;
+            continue;
+        }
+
         if (!SweepCandidate(Current, Candidate))
         {
             bAnySweepBlocked = true;
@@ -748,11 +771,33 @@ void UM2NavigationController::BuildDecisionIntent(const FM2ParticipantDecisionIn
                 FString::Printf(TEXT("sweep=%d neighbor=%d blocked=%d"), bAnySweepBlocked ? 1 : 0,
                     bAnyNeighborBlocked ? 1 : 0, State.BlockedSteps));
         }
-        SetReason(bAnySweepBlocked ? TEXT("m2_nav_blocked_sweep") : TEXT("m2_nav_blocked_neighbors"));
+        SetReason(bSquadBlocked ? TEXT("m2_nav_blocked_squad") :
+            bAnySweepBlocked ? TEXT("m2_nav_blocked_sweep") : TEXT("m2_nav_blocked_neighbors"));
         return;
     }
 
     State.BlockedSteps = 0;
+    // Require a sustained turn before walking directly back over the last step.
+    const FVector MoveDirection = (BestCandidate - Current).GetSafeNormal2D();
+    if (!bPressureRetreat && TacticalDecision && State.LastMoveStep != INDEX_NONE &&
+        Input.StepIndex - State.LastMoveStep <= 10 &&
+        FVector::DotProduct(MoveDirection, State.LastMoveDirection) < -0.5)
+    {
+        if (State.ReverseLastStep != Input.StepIndex - 1)
+        {
+            State.ReverseStartStep = Input.StepIndex;
+        }
+        State.ReverseLastStep = Input.StepIndex;
+        if (Input.StepIndex - State.ReverseStartStep < 4)
+        {
+            ++Summary.WaitingDecisionCount;
+            SetReason(TEXT("m2_nav_confirm_turn"));
+            return;
+        }
+    }
+    State.ReverseLastStep = INDEX_NONE;
+    State.LastMoveStep = Input.StepIndex;
+    State.LastMoveDirection = MoveDirection;
     OutIntent.TargetLocation = BestCandidate;
     if (BestWireSpeedMultiplier < 1.f)
     {

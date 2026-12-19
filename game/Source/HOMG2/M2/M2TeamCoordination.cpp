@@ -13,6 +13,11 @@ constexpr float MovementEvidenceThreshold = 1.f;
 bool UM2TeamCoordinationSubsystem::Configure(const FM2TeamCoordinationConfiguration& InConfiguration)
 {
     if (!FMath::IsFinite(InConfiguration.SupportRadius) || InConfiguration.SupportRadius <= 0.f ||
+        !FMath::IsFinite(InConfiguration.UncoveredThreatSelfDefenseRange) ||
+        InConfiguration.UncoveredThreatSelfDefenseRange <= 0.f ||
+        !FMath::IsFinite(InConfiguration.UncoveredMoverSelfDefenseRange) ||
+        InConfiguration.UncoveredMoverSelfDefenseRange <= 0.f ||
+        InConfiguration.MaximumRespondersPerThreat < 1 || InConfiguration.MaximumRespondersPerThreat > 12 ||
         InConfiguration.MinimumRoleSteps <= 0 || InConfiguration.MaximumRoleSteps < InConfiguration.MinimumRoleSteps ||
         InConfiguration.CoverLeaseSteps <= 0 || InConfiguration.EventRingCapacity <= 0 ||
         !FMath::IsFinite(InConfiguration.RoleScoreWeight) || InConfiguration.RoleScoreWeight < 0.f ||
@@ -33,6 +38,11 @@ bool UM2TeamCoordinationSubsystem::IsConfigured() const
 {
     return bConfigured &&
         FMath::IsFinite(Configuration.SupportRadius) && Configuration.SupportRadius > 0.f &&
+        FMath::IsFinite(Configuration.UncoveredThreatSelfDefenseRange) &&
+        Configuration.UncoveredThreatSelfDefenseRange > 0.f &&
+        FMath::IsFinite(Configuration.UncoveredMoverSelfDefenseRange) &&
+        Configuration.UncoveredMoverSelfDefenseRange > 0.f &&
+        Configuration.MaximumRespondersPerThreat >= 1 && Configuration.MaximumRespondersPerThreat <= 12 &&
         Configuration.MinimumRoleSteps > 0 &&
         Configuration.MaximumRoleSteps >= Configuration.MinimumRoleSteps &&
         Configuration.CoverLeaseSteps > 0 &&
@@ -50,6 +60,7 @@ void UM2TeamCoordinationSubsystem::ResetRun()
     PreviousVisibleEnemyIds.Reset();
     CoverLeases.Reset();
     FireEligibility.Reset();
+    PreferredFireTargets.Reset();
     StepEvidence.Reset();
     RoleSwapMembers.Reset();
     Signals.Reset();
@@ -70,6 +81,7 @@ void UM2TeamCoordinationSubsystem::SetSharedSignalsEnabledInternal(const bool bE
         RoleCycles.Reset();
         CoverLeases.Reset();
         FireEligibility.Reset();
+        PreferredFireTargets.Reset();
         StepEvidence.Reset();
         RoleSwapMembers.Reset();
         Signals.Reset();
@@ -128,16 +140,24 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         return;
     }
 
-    BuildLocalPairs(StepIndex, StepSeed, Samples, Observations, Combat);
+    BuildLocalPairs(StepIndex, StepSeed, Samples, Observations, Tactical, Combat);
     RefreshCoverLeases(StepIndex, Tactical);
 
     FireEligibility.Reset();
+    PreferredFireTargets.Reset();
+    TMap<FGuid, bool> SupportCanEngage;
     TArray<FGuid> RoleMembers;
     for (const TPair<FGuid, EM2CoordinationRole>& Pair : Roles)
     {
         if (Pair.Value == EM2CoordinationRole::FireSupport)
         {
-            FireEligibility.Add(Pair.Key, true);
+            const auto* Decision = Tactical ? Tactical->GetDecision(Pair.Key) : nullptr;
+            const auto* Observation = Observations.Find(Pair.Key);
+            const bool bMovingToCover = Decision && Decision->bValid && Observation &&
+                Decision->Action == EM2LocalCandidateKind::SeekCover && Decision->CoverId.IsValid() &&
+                FVector::DistSquared2D(Observation->ObserverLocation, Decision->GoalLocation) > FMath::Square(100.f);
+            SupportCanEngage.Add(Pair.Key, !bMovingToCover);
+            FireEligibility.Add(Pair.Key, false);
         }
         if (Pair.Value != EM2CoordinationRole::None)
         {
@@ -145,6 +165,192 @@ void UM2TeamCoordinationSubsystem::UpdateCoordination(const int32 StepIndex, con
         }
     }
     RoleMembers.Sort([](const FGuid& Left, const FGuid& Right) { return Left < Right; });
+    TMap<FGuid, int32> RespondersPerThreat;
+    const auto RecordThreatResponse = [&RespondersPerThreat](const FGuid& ThreatId)
+    {
+        ++RespondersPerThreat.FindOrAdd(ThreatId);
+    };
+    // Fire-support members select local or shared current contacts. Shared-only
+    // assignments are resolved as suppressive fire by the combat subsystem.
+    // Spread shooters across threats first and cap any one target at two responders.
+    for (const FGuid& SupportId : RoleMembers)
+    {
+        if (Roles.FindRef(SupportId) != EM2CoordinationRole::FireSupport ||
+            !SupportCanEngage.FindRef(SupportId))
+        {
+            continue;
+        }
+        const FGuid MoverId = Partners.FindRef(SupportId);
+        const FM2LocalUnitObservation* SupportObservation = Observations.Find(SupportId);
+        const FUnitSimulationSnapshot* SupportSample = Samples.FindByPredicate(
+            [&SupportId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == SupportId; });
+        if (!MoverId.IsValid() || !SupportObservation || !SupportSample ||
+            !FMath::IsFinite(SupportSample->Equipment.Range) || SupportSample->Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
+        const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
+        for (const FM2LocalObservedMember& SupportThreat : SupportObservation->VisibleEnemies)
+        {
+            const int32 Responders = RespondersPerThreat.FindRef(SupportThreat.MemberId);
+            if (!SupportThreat.MemberId.IsValid() || SupportThreat.Distance > SupportSample->Equipment.Range ||
+                Responders >= Configuration.MaximumRespondersPerThreat)
+            {
+                continue;
+            }
+            if (!BestThreat || SupportThreat.Distance < BestThreat->Distance ||
+                (FMath::IsNearlyEqual(SupportThreat.Distance, BestThreat->Distance, 0.01f) &&
+                    SupportThreat.MemberId < BestThreat->MemberId))
+            {
+                BestThreat = &SupportThreat;
+            }
+            if (Responders == 0 &&
+                (!BestUnclaimedThreat || SupportThreat.Distance < BestUnclaimedThreat->Distance ||
+                    (FMath::IsNearlyEqual(SupportThreat.Distance, BestUnclaimedThreat->Distance, 0.01f) &&
+                        SupportThreat.MemberId < BestUnclaimedThreat->MemberId)))
+            {
+                BestUnclaimedThreat = &SupportThreat;
+            }
+            else if (Responders > 0 &&
+                (!BestUnderCapacityThreat || SupportThreat.Distance < BestUnderCapacityThreat->Distance ||
+                    (FMath::IsNearlyEqual(SupportThreat.Distance, BestUnderCapacityThreat->Distance, 0.01f) &&
+                        SupportThreat.MemberId < BestUnderCapacityThreat->MemberId)))
+            {
+                BestUnderCapacityThreat = &SupportThreat;
+            }
+        }
+        BestThreat = BestUnclaimedThreat ? BestUnclaimedThreat : BestUnderCapacityThreat;
+        if (BestThreat)
+        {
+            PreferredFireTargets.Add(SupportId, BestThreat->MemberId);
+            FireEligibility.Add(SupportId, true);
+            RecordThreatResponse(BestThreat->MemberId);
+        }
+    }
+
+    // The mover normally stays off the firing schedule while its partner covers it.
+    // If a shared contact is not assigned to its supporter,
+    // allow bounded self-defense regardless of which direction the threat approaches.
+    for (const FGuid& MoverId : RoleMembers)
+    {
+        if (Roles.FindRef(MoverId) != EM2CoordinationRole::Mover)
+        {
+            continue;
+        }
+
+        const FGuid SupportId = Partners.FindRef(MoverId);
+        const FM2LocalUnitObservation* MoverObservation = Observations.Find(MoverId);
+        const FUnitSimulationSnapshot* MoverSample = Samples.FindByPredicate(
+            [&MoverId](const FUnitSimulationSnapshot& Sample) { return Sample.MemberId == MoverId; });
+        if (!SupportId.IsValid() || !MoverObservation || !MoverSample ||
+            !FMath::IsFinite(MoverSample->Equipment.Range) || MoverSample->Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        for (const FM2LocalObservedMember& Threat : MoverObservation->VisibleEnemies)
+        {
+            const float SelfDefenseRange = FMath::Min(MoverSample->Equipment.Range,
+                Configuration.UncoveredMoverSelfDefenseRange);
+            if (!Threat.MemberId.IsValid() || RespondersPerThreat.FindRef(Threat.MemberId) >= Configuration.MaximumRespondersPerThreat ||
+                Threat.Distance > SelfDefenseRange)
+            {
+                continue;
+            }
+
+            const bool bSupportCanCoverThreat = FireEligibility.FindRef(SupportId) &&
+                PreferredFireTargets.FindRef(SupportId) == Threat.MemberId;
+            if (bSupportCanCoverThreat)
+            {
+                continue;
+            }
+            if (!BestThreat || Threat.Distance < BestThreat->Distance ||
+                (FMath::IsNearlyEqual(Threat.Distance, BestThreat->Distance, 0.01f) &&
+                    Threat.MemberId < BestThreat->MemberId))
+            {
+                BestThreat = &Threat;
+            }
+        }
+        if (BestThreat)
+        {
+            FireEligibility.Add(MoverId, true);
+            PreferredFireTargets.Add(MoverId, BestThreat->MemberId);
+            RecordThreatResponse(BestThreat->MemberId);
+        }
+    }
+
+    // The battalion commander assigns unpaired members from shared current contacts.
+    // Prefer uncovered targets first, then use the remaining configured response
+    // slot to reinforce a shared or flanking threat without forming a firing mob.
+    TArray<const FUnitSimulationSnapshot*> UnpairedMembers;
+    for (const FUnitSimulationSnapshot& Sample : Samples)
+    {
+        if (!Sample.MemberId.IsValid() || Sample.CurrentHealth <= 0.f ||
+            Roles.Contains(Sample.MemberId) || !FMath::IsFinite(Sample.Equipment.Range) ||
+            Sample.Equipment.Range <= 0.f)
+        {
+            continue;
+        }
+        UnpairedMembers.Add(&Sample);
+    }
+    UnpairedMembers.Sort([](const FUnitSimulationSnapshot& Left, const FUnitSimulationSnapshot& Right)
+    {
+        return Left.MemberId < Right.MemberId;
+    });
+
+    for (const FUnitSimulationSnapshot* SamplePtr : UnpairedMembers)
+    {
+        const FUnitSimulationSnapshot& Sample = *SamplePtr;
+        const FM2LocalUnitObservation* Observation = Observations.Find(Sample.MemberId);
+        if (!Observation)
+        {
+            continue;
+        }
+        const float SelfDefenseRange = FMath::Min(Sample.Equipment.Range,
+            Configuration.UncoveredThreatSelfDefenseRange);
+        const FM2LocalObservedMember* BestThreat = nullptr;
+        const FM2LocalObservedMember* BestUnclaimedThreat = nullptr;
+        const FM2LocalObservedMember* BestUnderCapacityThreat = nullptr;
+        for (const FM2LocalObservedMember& Threat : Observation->VisibleEnemies)
+        {
+            const int32 Responders = RespondersPerThreat.FindRef(Threat.MemberId);
+            if (Threat.MemberId.IsValid() && Responders < Configuration.MaximumRespondersPerThreat &&
+                Threat.Distance <= SelfDefenseRange &&
+                (!BestThreat || Threat.Distance < BestThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestThreat->MemberId)))
+            {
+                BestThreat = &Threat;
+            }
+            if (Threat.MemberId.IsValid() && Threat.Distance <= SelfDefenseRange && Responders < Configuration.MaximumRespondersPerThreat &&
+                Responders == 0 &&
+                (!BestUnclaimedThreat || Threat.Distance < BestUnclaimedThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestUnclaimedThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestUnclaimedThreat->MemberId)))
+            {
+                BestUnclaimedThreat = &Threat;
+            }
+            else if (Threat.MemberId.IsValid() && Responders > 0 && Responders < Configuration.MaximumRespondersPerThreat &&
+                Threat.Distance <= SelfDefenseRange &&
+                (!BestUnderCapacityThreat || Threat.Distance < BestUnderCapacityThreat->Distance ||
+                    (FMath::IsNearlyEqual(Threat.Distance, BestUnderCapacityThreat->Distance, 0.01f) &&
+                        Threat.MemberId < BestUnderCapacityThreat->MemberId)))
+            {
+                BestUnderCapacityThreat = &Threat;
+            }
+        }
+        BestThreat = BestUnclaimedThreat ? BestUnclaimedThreat : BestUnderCapacityThreat;
+        if (BestThreat)
+        {
+            FireEligibility.Add(Sample.MemberId, true);
+            PreferredFireTargets.Add(Sample.MemberId, BestThreat->MemberId);
+            RecordThreatResponse(BestThreat->MemberId);
+        }
+    }
 
     // Emit only directed signals whose source is present in the observer's C1 ally view.
     for (const FGuid& MemberA : RoleMembers)
@@ -259,6 +465,7 @@ void UM2TeamCoordinationSubsystem::ApplyAuthoritativeAvailability(
         RoleStartSteps.Remove(MemberId);
         RoleCycles.Remove(MemberId);
         FireEligibility.Remove(MemberId);
+        PreferredFireTargets.Remove(MemberId);
         CurrentPositions.Remove(MemberId);
         PreviousPositions.Remove(MemberId);
         StepEvidence.Remove(MemberId);
@@ -284,6 +491,7 @@ void UM2TeamCoordinationSubsystem::ApplyAuthoritativeAvailability(
 void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const uint32 StepSeed,
     const TConstArrayView<FUnitSimulationSnapshot> Samples,
     const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+    const UM2TacticalDecisionSubsystem* Tactical,
     const UM2CombatSimulationSubsystem* Combat)
 {
     const TMap<FGuid, EM2CoordinationRole> OldRoles = Roles;
@@ -407,7 +615,7 @@ void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const 
             FGuid ProjectileId;
             FGuid DamageEventId;
             FGuid FireTargetId;
-            const bool bSupportActuallyFired = CoveredTargets && FindPreviousStepDamage(
+            const bool bSupportActuallyFired = CoveredTargets && FindPreviousStepFire(
                 Combat, StepIndex - 1, SupportId, *CoveredTargets, ProjectileId, DamageEventId, FireTargetId);
             const bool bPairComplete = bMoverActuallyMoved && bSupportActuallyFired;
 
@@ -429,7 +637,18 @@ void UM2TeamCoordinationSubsystem::BuildLocalPairs(const int32 StepIndex, const 
 
             const int32 ElapsedRoleSteps = FMath::Max(0, StepIndex - FMath::Max(0, RoleStartStep));
             const bool bEvidenceSwap = ElapsedRoleSteps >= Configuration.MinimumRoleSteps && bPairComplete;
-            const bool bMaximumDwellSwap = ElapsedRoleSteps >= Configuration.MaximumRoleSteps;
+            const FGuid CurrentSupportId = RoleA == EM2CoordinationRole::FireSupport
+                ? Pair.MemberA : Pair.MemberB;
+            const FM2TacticalActionDecision* SupportDecision = Tactical
+                ? Tactical->GetDecision(CurrentSupportId) : nullptr;
+            const FM2LocalUnitObservation* SupportObservation = Observations.Find(CurrentSupportId);
+            const bool bSupportStillMovingToCover = SupportDecision && SupportObservation &&
+                SupportDecision->Action == EM2LocalCandidateKind::SeekCover &&
+                SupportDecision->CoverId.IsValid() &&
+                FVector::DistSquared2D(SupportObservation->ObserverLocation, SupportDecision->GoalLocation) >
+                    FMath::Square(100.f);
+            const bool bMaximumDwellSwap = ElapsedRoleSteps >= Configuration.MaximumRoleSteps &&
+                !bSupportStillMovingToCover;
             if (bEvidenceSwap || bMaximumDwellSwap)
             {
                 RoleA = RoleA == EM2CoordinationRole::Mover
@@ -477,7 +696,7 @@ bool UM2TeamCoordinationSubsystem::IsLocalAlly(const FM2LocalUnitObservation& Ob
     return false;
 }
 
-bool UM2TeamCoordinationSubsystem::FindPreviousStepDamage(const UM2CombatSimulationSubsystem* Combat,
+bool UM2TeamCoordinationSubsystem::FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat,
     const int32 EvidenceStep, const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
     FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const
 {
@@ -489,14 +708,25 @@ bool UM2TeamCoordinationSubsystem::FindPreviousStepDamage(const UM2CombatSimulat
         return false;
     }
 
-    for (const FM2CombatDamageEvent& Damage : Combat->GetDamageEvents())
+    for (const FM2CombatProjectileEvent& Projectile : Combat->GetProjectileEvents())
     {
-        if (Damage.StepIndex == EvidenceStep && Damage.ShooterId == ShooterId &&
-            Damage.DamageEventId.IsValid() && CoveredTargets.Contains(Damage.TargetId))
+        if (Projectile.StepIndex == EvidenceStep && Projectile.ShooterId == ShooterId &&
+            Projectile.ProjectileId.IsValid() && Projectile.Outcome != EM2CombatOutcome::Blocked &&
+            CoveredTargets.Contains(Projectile.PrimaryTargetId))
         {
-            OutProjectileId = Damage.ProjectileId;
-            OutDamageEventId = Damage.DamageEventId;
-            OutTargetId = Damage.TargetId;
+            // A suppressive round is support even when a low-probability shot misses.
+            OutProjectileId = Projectile.ProjectileId;
+            OutTargetId = Projectile.PrimaryTargetId;
+            for (const FM2CombatDamageEvent& Damage : Combat->GetDamageEvents())
+            {
+                if (Damage.StepIndex == EvidenceStep && Damage.ShooterId == ShooterId &&
+                    Damage.ProjectileId == Projectile.ProjectileId && Damage.TargetId == Projectile.PrimaryTargetId &&
+                    Damage.DamageEventId.IsValid())
+                {
+                    OutDamageEventId = Damage.DamageEventId;
+                    break;
+                }
+            }
             return true;
         }
     }

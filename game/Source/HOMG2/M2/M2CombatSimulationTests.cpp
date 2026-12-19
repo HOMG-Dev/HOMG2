@@ -58,6 +58,7 @@ void AddVisibleSnapshot(FM2LocalUnitObservation& Observation, const FUnitSimulat
     Visible.Location = Unit.Location;
     Visible.Distance = FVector::Dist(Observation.ObserverLocation, Unit.Location);
     Observation.VisibleEnemies.Add(Visible);
+    Observation.LocallyVisibleEnemies.Add(Visible);
 }
 
 void AddVisibleUnit(FM2LocalUnitObservation& Observation, UUnitModel* UnitModel, const FGuid& MemberId)
@@ -452,6 +453,43 @@ bool FM2CombatDirectFireTest::RunTest(const FString&)
     TMap<FGuid, FM2LocalUnitObservation> Observations;
     Observations.Add(Shooter, MakeCombatObservation(UnitModel, Shooter,
         {PrimaryTarget, SecondaryTarget, DeadTarget, FarTarget}));
+    FM2LocalUnitObservation& SharedOnlyObservation = Observations.FindChecked(Shooter);
+    SharedOnlyObservation.LocallyVisibleEnemies.Reset();
+    SharedOnlyObservation.PotentialCoverCount = 1;
+    TMap<FGuid, bool> SharedFireEligibility;
+    SharedFireEligibility.Add(Shooter, true);
+    TMap<FGuid, FGuid> SharedFireTarget;
+    SharedFireTarget.Add(Shooter, PrimaryTarget);
+    const uint32 SharedFireSeed = UM2CombatSimulationSubsystem::ComputeStepSeed(0xD100E101u, 0);
+    TestFalse(TEXT("Shared contact cannot trigger fire while the shooter is in the open"),
+        Combat->ProcessFire(0, SharedFireSeed, Samples, Observations, &SharedFireEligibility, &SharedFireTarget));
+    TestTrue(TEXT("Open-field fire is withheld while a cover approach is available"),
+        HasCombatDiagnostic(Combat, EM2CombatDiagnosticCode::CoordinationRestricted, Shooter));
+    SharedOnlyObservation.AtProtectedApproachCount = 1;
+    TestTrue(TEXT("Shared contact triggers suppressive fire after reaching protected cover"),
+        Combat->ProcessFire(1, UM2CombatSimulationSubsystem::ComputeStepSeed(0xD100E101u, 1),
+            Samples, Observations, &SharedFireEligibility, &SharedFireTarget));
+    TestEqual(TEXT("Shared-contact fire never creates direct damage"), Combat->GetDamageEvents().Num(), 0);
+    if (TestEqual(TEXT("One suppressive projectile is emitted from cover"),
+        Combat->GetProjectileEvents().Num(), 1))
+    {
+        TestTrue(TEXT("Projectile is marked suppressive"), Combat->GetProjectileEvents()[0].bSuppressiveFire);
+        TestEqual(TEXT("Suppressive projectile cannot resolve as a hit"),
+            Combat->GetProjectileEvents()[0].Outcome, EM2CombatOutcome::Missed);
+        TestEqual(TEXT("Suppressive shot keeps the commander-selected shared target"),
+            Combat->GetProjectileEvents()[0].PrimaryTargetId, PrimaryTarget);
+    }
+    TestTrue(TEXT("A protected soldier can suppress from shared battalion contacts without a coordinated shooter assignment"),
+        Combat->ProcessFire(4, UM2CombatSimulationSubsystem::ComputeStepSeed(0xD100E101u, 4),
+            Samples, Observations, &SharedFireEligibility));
+    TestEqual(TEXT("Fallback shared-contact suppression still causes no direct damage"),
+        Combat->GetDamageEvents().Num(), 0);
+    TestTrue(TEXT("Fallback shot is marked suppressive"),
+        Combat->GetProjectileEvents().Num() == 2 && Combat->GetProjectileEvents()[1].bSuppressiveFire);
+    Combat->ResetRun();
+    SharedOnlyObservation = MakeCombatObservation(UnitModel, Shooter,
+        {PrimaryTarget, SecondaryTarget, DeadTarget, FarTarget});
+    Observations.Add(Shooter, SharedOnlyObservation);
     AddVisibleSnapshot(Observations.FindChecked(Shooter), NeutralSample);
     const uint32 BaseSeed = 0xD100E101u;
     const uint32 Step0Seed = UM2CombatSimulationSubsystem::ComputeStepSeed(BaseSeed, 0);

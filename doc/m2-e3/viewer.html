@@ -9,7 +9,7 @@
 <nav><select id="seed" aria-label="录像种子"><option>1337</option><option>1338</option></select><button id="play">播放</button><button id="back">回退 3 秒</button><select id="speed" aria-label="播放速度"><option value="1">原速</option><option value="0.5">半速</option><option value="0.25">四分之一速</option></select><button id="zoom">放大中央</button><output id="clock"></output></nav>
 <div id="screen"><video id="movie" muted playsinline preload="metadata"></video></div>
 <input id="seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="录像进度">
-<small id="info"></small><p>录像来自 f4e0b35。放大可能裁掉边缘，复核时可恢复全景。录像帧率低于游戏运行帧率。</p>
+<small id="info"></small><p>录像为 2026-12-15 重录版，约 10 FPS。放大可能裁掉边缘，复核时可恢复全景；短动作仍可能难以辨认。</p>
 </section><article><div id="notes"></div><button class="primary" id="export">生成反馈文本</button>
 <textarea readonly rows="7" aria-label="反馈文本" id="draft" placeholder="生成后可复制到 GitHub #84"></textarea>
 <small>页面不会自动提交或保存。关闭前请复制文本到 <a href="https://github.com/HOMG-Dev/HOMG2/issues/84" target="_blank" rel="noopener">#84</a>。</small></article></main>
@@ -68,7 +68,7 @@ const fields = ['借掩体','交替覆盖','撤退和重组'].map(title => {
 });
 el('export').onclick = () => {
   const text = fields.map(({title,note}) => `**${title}**\n${note.value.trim() || '待反馈'}`);
-  el('draft').value = [`观战记录 · ${new Date().toLocaleDateString('zh-CN')} · f4e0b35`, ...text].join('\n\n');
+  el('draft').value = [`观战记录 · ${new Date().toLocaleDateString('zh-CN')} · bafaf50`, ...text].join('\n\n');
   el('draft').select();
 };
 load();

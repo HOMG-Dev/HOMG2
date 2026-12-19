@@ -38,8 +38,14 @@ struct HOMG2_API FM2TacticalConfiguration
     float SwitchMargin = 0.08f;
     // Shared with FM2NavigationConfiguration::ArrivalTolerance by AFieldGameMode.
     float OrderArrivalTolerance = 100.f;
+    // Retain a feasible cover slot through brief contact and occlusion changes (2s at 20Hz).
+    int32 CoverCommitSteps = 40;
     // Keeps members on distinct approach lanes as they converge on a battalion target.
     float OrderFormationSpacingUU = 400.f;
+    // Keeps tactical goals and navigation inside one compact battalion-sized area.
+    float SquadCohesionRadiusUU = 650.f;
+    // Leaves room between the formation and the opposing frontline.
+    float EnemyFrontlineStandoffUU = 250.f;
     int32 DecisionRingCapacity = 4096;
 };
 
@@ -92,6 +98,9 @@ struct HOMG2_API FM2TacticalActionDecision
 struct HOMG2_API FM2TacticalParticipantState
 {
     FM2TacticalActionDecision Current;
+    FGuid CommittedCoverId;
+    FVector CommittedCoverGoal = FVector::ZeroVector;
+    int32 CoverCommitUntilStep = INDEX_NONE;
     int32 LastPeekStep = INDEX_NONE;
     bool bRequiresReselection = true;
 };
@@ -168,11 +177,13 @@ private:
         FM2TacticalActionEvaluation Current;
         bool bCurrentValid = false;
         bool bRequiresImmediateSwitch = false;
+        bool bRequiresRegroup = false;
+        bool bCommittedGoalUnsafe = false;
         FString Detail;
     };
 
     void BuildEvaluations(const FM2ParticipantDecisionInput& Input, const FM2BattalionOrder& Order,
-        FEvaluationBuildResult& OutResult) const;
+        const TMap<FGuid, FGuid>& ReservedCoverOwners, FEvaluationBuildResult& OutResult) const;
     void AddOrderAdvanceIfNeeded(const FM2ParticipantDecisionInput& Input, const FM2BattalionOrder& Order,
         TArray<FM2TacticalActionEvaluation>& OutEvaluations) const;
     bool QueryCommandTargetPath(const FVector& Start, const FVector& Goal, float& OutPathCost,

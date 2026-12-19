@@ -4,10 +4,12 @@
 #include "FieldHud.generated.h"
 
 class SWidget;
+class STextBlock;
 class UGameViewportClient;
 class ULocalPlayer;
 class UFieldMatchSession;
 class AFieldPlayerController;
+class AFieldGameMode;
 struct FFieldMatchSnapshot;
 
 UCLASS()
@@ -25,7 +27,9 @@ protected:
 	virtual void DrawHUD() override;
 
 private:
+    void DrawM2Spectator(const AFieldGameMode& GameMode, const FFieldMatchSnapshot& Snapshot);
 	void HandleMatchChanged();
+	void HandleClockChanged();
 	void HandleBattalionSelectionChanged(FGuid BattalionId);
 	void RemoveLayout();
 	FReply HandleReadyClicked();
@@ -39,10 +43,12 @@ private:
 	FReply HandleBattalionUpgradeClicked();
 
 	TSharedPtr<SWidget> Layout;
+	TSharedPtr<STextBlock> ClockText;
 	TWeakObjectPtr<UGameViewportClient> ViewportClient;
 	TWeakObjectPtr<ULocalPlayer> LocalPlayer;
 	TWeakObjectPtr<AFieldPlayerController> FieldController;
 	TWeakObjectPtr<UFieldMatchSession> MatchSession;
 	FDelegateHandle MatchChangedHandle;
+	FDelegateHandle ClockChangedHandle;
 	FDelegateHandle BattalionSelectionChangedHandle;
 };

@@ -166,6 +166,7 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     const FGuid MemberA = SuppressionGuid(1);
     const FGuid MemberB = SuppressionGuid(2);
     const FGuid MemberC = SuppressionGuid(3);
+    const FGuid MemberD = SuppressionGuid(4);
     const FGuid Enemy = SuppressionGuid(8);
     const FGuid CoverA = SuppressionGuid(21);
     const FGuid CoverB = SuppressionGuid(22);
@@ -182,6 +183,8 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     Samples.Add(MakeSuppressionSample(MemberA, EUnitTeam::Vanguard, BaseA, 70.f, 20.f));
     Samples.Add(MakeSuppressionSample(MemberB, EUnitTeam::Vanguard, BaseB, 100.f, 50.f));
     Samples.Add(MakeSuppressionSample(MemberC, EUnitTeam::Vanguard, BaseC, 100.f, 100.f));
+    Samples.Add(MakeSuppressionSample(MemberD, EUnitTeam::Vanguard,
+        FVector(900.f, 500.f, 60.f), 100.f, 20.f));
 
     TMap<FGuid, FM2LocalUnitObservation> Observations;
     TArray<FM2LocalCandidate> InitialCovers;
@@ -189,6 +192,20 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     InitialCovers.Add(MakeSuppressionCover(CoverBLocation, CoverB, Enemy, 700.f));
     Observations.Add(MemberA, MakeSuppressionObservation(Samples[0], ThreatA, InitialCovers));
     Observations.Add(MemberB, MakeSuppressionObservation(Samples[1], ThreatA, {}));
+    TArray<FM2LocalCandidate> CalloutCovers;
+    CalloutCovers.Add(MakeSuppressionCover(FVector(1200.f, 300.f, 60.f), CoverC, Enemy, 400.f));
+    FM2LocalUnitObservation CalloutObservation = MakeSuppressionObservation(
+        Samples[3], FVector(1500.f, 500.f, 60.f), CalloutCovers);
+    CalloutObservation.VisibleEnemies.Reset();
+    CalloutObservation.bHasLocalOccludedThreat = true;
+    FM2LocalEnemyObservation SharedContact;
+    SharedContact.Member = MakeSuppressionObserved(
+        Enemy, EUnitTeam::Opposition, FVector(1500.f, 500.f, 60.f), Samples[3].Location);
+    SharedContact.bSharedByAlly = true;
+    SharedContact.LastSeenStep = 0;
+    SharedContact.Reason = TEXT("ally-last-seen-callout:test-reporter");
+    CalloutObservation.EnemyObservations.Add(SharedContact);
+    Observations.Add(MemberD, MoveTemp(CalloutObservation));
 
     if (!TestTrue(TEXT("Inject real D1 received-fire evidence"),
         Combat->AppendExternalDamageEvent(MakeReceivedDirectFire(MemberA, Enemy, 0))))
@@ -200,10 +217,16 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     {
         return false;
     }
+    if (!TestTrue(TEXT("Inject received fire while threat is only an ally callout"),
+        Combat->AppendExternalDamageEvent(MakeReceivedDirectFire(MemberD, Enemy, 0, 50.f, 2))))
+    {
+        return false;
+    }
 
     Suppression->UpdateState(0, 0xC4000001u, Samples, Observations, Combat, nullptr);
     const FM2SuppressionUnitState* StateA = Suppression->GetUnitState(MemberA);
     const FM2SuppressionUnitState* StateB = Suppression->GetUnitState(MemberB);
+    const FM2SuppressionUnitState* StateD = Suppression->GetUnitState(MemberD);
     const FM2PressureDirective* DirectiveA = Suppression->GetDirective(MemberA);
     const FM2PressureDirective* DirectiveB = Suppression->GetDirective(MemberB);
     if (!TestNotNull(TEXT("Member A state exists"), StateA) || !TestNotNull(TEXT("Member B state exists"), StateB) ||
@@ -215,10 +238,19 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     TestEqual(TEXT("High-pressure member disengages"), StateA->State, EM2PressureState::Disengaging);
     TestEqual(TEXT("Same volley partially leaves another member suppressed"), StateB->State,
         EM2PressureState::Suppressed);
+    TestNotNull(TEXT("Occluded-callout member state exists"), StateD);
+    if (StateD)
+    {
+        TestEqual(TEXT("Known last-seen contact and recent fire can trigger retreat without direct sight"),
+            StateD->State, EM2PressureState::Disengaging);
+        TestEqual(TEXT("Callout retreat chooses a real cover goal"), StateD->RetreatCoverId, CoverC);
+    }
     TestTrue(TEXT("Retreat selects the best real cover"), StateA->RetreatCoverId == CoverA);
     TestTrue(TEXT("Retreat directive forces navigation retreat"), DirectiveA->bForceRetreat && DirectiveA->bCanMove);
     TestFalse(TEXT("Retreating member does not fire"), DirectiveA->bCanFire);
     TestTrue(TEXT("Suppressed member holds but can return fire"), DirectiveB->bForceHold && DirectiveB->bCanFire);
+    TestEqual(TEXT("Suppression lowers return-fire hit probability"), DirectiveB->HitProbabilityMultiplier,
+        0.55f);
 
     const int32 FirstCoverRevision = StateA->RetreatGoalRevision;
     Samples[0].Location = BaseA;
@@ -330,6 +362,90 @@ bool FM2SuppressionC4StateMachineTest::RunTest(const FString&)
     TestTrue(TEXT("Transcript contains pressure state transitions"),
         Suppression->GetStateTranscript().Contains(TEXT("Disengaging")) &&
         Suppression->GetStateTranscript().Contains(TEXT("Reorganizing")));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FM2SuppressionContactRecoveryTest,
+    "HOMG2.M2.SuppressionContactRecovery", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FM2SuppressionContactRecoveryTest::RunTest(const FString&)
+{
+    FTestWorldWrapper Wrapper;
+    if (!TestTrue(TEXT("Create contact recovery world"), Wrapper.CreateTestWorld(EWorldType::Game))) return false;
+    auto* Suppression = Wrapper.GetTestWorld()->GetSubsystem<UM2SuppressionSimulationSubsystem>();
+    auto* Combat = Wrapper.GetTestWorld()->GetSubsystem<UM2CombatSimulationSubsystem>();
+    FM2SuppressionConfiguration Config;
+    Config.RetreatThresholdJitter = 0.f;
+    Config.PressureRecoverySteps = 3;
+    Config.EvidenceWindowSteps = 2;
+    if (!TestNotNull(TEXT("Combat exists"), Combat) || !TestNotNull(TEXT("Pressure exists"), Suppression) ||
+        !TestTrue(TEXT("Configure contact recovery"), Suppression->Configure(Config))) return false;
+
+    const FGuid Member = SuppressionGuid(1);
+    const FGuid Other = SuppressionGuid(2);
+    const FGuid Enemy = SuppressionGuid(8);
+    const FVector Threat(1100.f, 0.f, 60.f);
+    const FVector Cover(-400.f, 0.f, 60.f);
+    TArray<FUnitSimulationSnapshot> Samples{
+        MakeSuppressionSample(Member, EUnitTeam::Vanguard, FVector::ZeroVector, 60.f, 10.f),
+        MakeSuppressionSample(Other, EUnitTeam::Vanguard, FVector(150.f, 0.f, 60.f))};
+    TMap<FGuid, FM2LocalUnitObservation> Observations;
+    Observations.Add(Member, MakeSuppressionObservation(Samples[0], Threat,
+        {MakeSuppressionCover(Cover, SuppressionGuid(21), Enemy, 400.f)}));
+    Observations.Add(Other, MakeSuppressionObservation(Samples[1], Threat, {}));
+    auto& Observer = Observations.FindChecked(Member);
+    Observer.LocallyVisibleEnemies = Observer.VisibleEnemies;
+    auto Step = [&](int32 Index)
+    {
+        Suppression->UpdateState(Index, 0xC4000041u + Index, Samples, Observations, Combat, nullptr);
+    };
+    Step(0);
+    TestEqual(TEXT("Exposed member starts withdrawing"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    TestEqual(TEXT("Intact ally is free to cover the withdrawal"), Suppression->GetDirective(Other)->State,
+        EM2PressureState::Steady);
+    Samples[0].Location = Observer.ObserverLocation = Cover;
+    Observer.AtProtectedApproachCount = 1;
+    for (int32 I = 1; I <= 3; ++I) Step(I);
+    TestEqual(TEXT("Direct exposure prevents premature recovery"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    Observer.LocallyVisibleEnemies.Reset();
+    FM2CombatProjectileEvent NearMiss;
+    NearMiss.ProjectileId = SuppressionGuid(51);
+    NearMiss.ShooterId = Enemy;
+    NearMiss.ShooterTeam = EUnitTeam::Opposition;
+    NearMiss.PrimaryTargetId = Member;
+    NearMiss.ShooterLocation = Threat;
+    NearMiss.ImpactLocation = Cover;
+    NearMiss.StepIndex = 4;
+    NearMiss.WeaponKind = EUnitEquipmentKind::DirectFire;
+    NearMiss.bSuppressiveFire = true;
+    NearMiss.Outcome = EM2CombatOutcome::Missed;
+    Combat->AppendProjectileForTest(NearMiss);
+    for (int32 I = 4; I <= 7; ++I) Step(I);
+    TestEqual(TEXT("Recent incoming fire delays recovery"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Disengaging);
+    Step(8);
+    TestEqual(TEXT("Sheltered unit regroups despite a teammate still seeing the contact"),
+        Suppression->GetDirective(Member)->State, EM2PressureState::Reorganizing);
+    Step(9);
+    TestEqual(TEXT("A shared contact alone cannot restart retreat"), Suppression->GetDirective(Member)->State,
+        EM2PressureState::Reorganizing);
+
+    Suppression->ResetRun();
+    Samples[0].CurrentHealth = Samples[0].CurrentOrganization = 100.f;
+    Step(4);
+    const auto* Directive = Suppression->GetDirective(Member);
+    TestEqual(TEXT("Targeted near miss suppresses at cover"), Directive->State, EM2PressureState::Suppressed);
+    TestTrue(TEXT("Suppression allows reduced-accuracy return fire"),
+        Directive->bCanFire && Directive->HitProbabilityMultiplier == Config.SuppressedAccuracyMultiplier);
+    TestEqual(TEXT("Adjacent teammate is not the target"), Suppression->GetDirective(Other)->HitProbabilityMultiplier, 1.f);
+    Observer.AtProtectedApproachCount = 0;
+    Step(5);
+    TestTrue(TEXT("A moving target can still reach shelter"), Suppression->GetDirective(Member)->bCanMove);
+    Step(6);
+    TestEqual(TEXT("Accuracy recovers as the near miss leaves the evidence window"),
+        Suppression->GetDirective(Member)->HitProbabilityMultiplier, 1.f);
     return true;
 }
 

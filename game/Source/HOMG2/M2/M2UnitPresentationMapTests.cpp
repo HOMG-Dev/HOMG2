@@ -38,7 +38,10 @@ namespace
 {
 const TCHAR* D3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float D3FixedStepSeconds = 0.05f;
-constexpr int32 D3ReplayStepCount = 120;
+constexpr int32 D3ReplayStepCount = 480;
+// Preserve the member IDs of the standalone replay. They participate in the
+// deterministic role, cover and projectile seeds, even with a fixed match seed.
+constexpr uint32 D3ReplayGeneration = 2;
 
 UWorld* FindD3PIEWorld()
 {
@@ -156,12 +159,6 @@ public:
         Params.EditorPlaySettings = EditorPlaySettings.Get();
         Params.GlobalMapOverride = D3MapPackage;
         Params.bAllowOnlineSubsystem = false;
-        const FName ServerOptionsProperty(TEXT("AdditionalServerGameOptions"));
-        if (FStrProperty* ServerOptions = CastField<FStrProperty>(
-            ULevelEditorPlaySettings::StaticClass()->FindPropertyByName(ServerOptionsProperty)))
-        {
-            ServerOptions->SetPropertyValue_InContainer(EditorPlaySettings.Get(), TEXT("?M2SingleRound"));
-        }
     }
 
     virtual bool Update() override
@@ -307,11 +304,10 @@ private:
             return false;
         }
 
-        // UE 5.8 editor PIE does not consistently propagate AdditionalServerGameOptions
-        // to an in-process standalone session. This helper enters the exact production
-        // M2 initialization path; it does not install a simulation or presentation substitute.
+        // Always start the same roster through the GameMode's real M2 initialization.
         GameMode->SetM2RoundResolutionEnabledForTest(false);
-        if (GameMode->GetM2MemberIds().IsEmpty() && !GameMode->InitializeM2ForcesForTest())
+        if (!GameMode->GetM2MemberIds().IsEmpty()) GameMode->ClearM2ForcesForTest();
+        if (!GameMode->InitializeM2ForcesForTest(D3ReplayGeneration))
         {
             Test.AddError(TEXT("D3 could not enter the production M2 single-round fixture"));
             return false;
@@ -368,9 +364,9 @@ private:
             AM2UnitMarker* Marker = Presentation->FindMarker(MemberId);
             FM2CombatProjectileEvent UnknownProjectile;
             UnknownProjectile.ShooterId = MemberId;
-            if (!Test.TestTrue(TEXT("D4 unseen Opposition markers are hidden"),
-                    Marker && !Marker->IsObserverAuthorizedVisible()) ||
-                !Test.TestFalse(TEXT("D4 unseen Opposition projectiles are unauthorized"),
+            if (!Test.TestTrue(TEXT("D4 all Opposition markers remain visible without LOS"),
+                    Marker && Marker->IsObserverAuthorizedVisible()) ||
+                !Test.TestTrue(TEXT("D4 Opposition projectiles remain visible without LOS"),
                     Presentation->IsProjectileAuthorizedForObserver(UnknownProjectile)))
             {
                 return false;
@@ -379,7 +375,7 @@ private:
         const FFieldMatchSnapshot D4RosterSnapshot = Session->GetSnapshot();
         if (!Test.TestTrue(TEXT("D4 roster permission shows own Vanguard battalion"),
                 GameMode->IsBattalionVisibleToObserver(D4RosterSnapshot.Battalions[0].Id)) ||
-            !Test.TestFalse(TEXT("D4 roster permission hides Opposition battalion in normal view"),
+            !Test.TestTrue(TEXT("D4 observer sees Opposition battalion in normal view"),
                 GameMode->IsBattalionVisibleToObserver(D4RosterSnapshot.Battalions[1].Id)))
         {
             return false;
@@ -388,7 +384,7 @@ private:
         const uint32 StateBeforeDebug = Resolver->GetStateChecksum();
         const uint64 TerminalBeforeDebug = Simulation->GetTerminalStateChecksum();
         GameMode->SetM2FullMapDebugEnabled(true);
-        if (!Test.TestTrue(TEXT("D4 full-map debug is independently enabled"), GameMode->IsM2FullMapDebugEnabled()) ||
+        if (!Test.TestTrue(TEXT("D4 all markers are visible by default"), AreAllMarkersObserverVisible(GameMode->GetM2UnitMarkers())) ||
             !Test.TestTrue(TEXT("D4 full-map debug exposes all twelve markers"), AreAllMarkersObserverVisible(GameMode->GetM2UnitMarkers())) ||
             !Test.TestTrue(TEXT("D4 full-map debug explicitly grants battalion-map visibility"),
                 GameMode->IsBattalionVisibleToObserver(D4RosterSnapshot.Battalions[1].Id)) ||
@@ -402,9 +398,9 @@ private:
         if (!Test.TestTrue(TEXT("D4 full-map debug can inspect an unknown projectile"),
                 Presentation->IsProjectileAuthorizedForObserver(DebugProjectile))) return false;
         GameMode->SetM2FullMapDebugEnabled(false);
-        if (!Test.TestTrue(TEXT("D4 turning debug off restores event filtering"),
-                !Presentation->IsProjectileAuthorizedForObserver(DebugProjectile)) ||
-            !Test.TestFalse(TEXT("D4 leaving debug hides Opposition battalion again"),
+        if (!Test.TestTrue(TEXT("D4 turning legacy debug off leaves event visibility unchanged"),
+                Presentation->IsProjectileAuthorizedForObserver(DebugProjectile)) ||
+            !Test.TestTrue(TEXT("D4 leaving debug keeps Opposition battalion visible"),
                 GameMode->IsBattalionVisibleToObserver(D4RosterSnapshot.Battalions[1].Id)) ||
             !Test.TestEqual(TEXT("D4 debug does not change D1 checksum"), Combat->GetCombatChecksum(), CombatBeforeDebug) ||
             !Test.TestEqual(TEXT("D4 debug does not change D2 checksum"), Resolver->GetStateChecksum(), StateBeforeDebug) ||
@@ -562,17 +558,28 @@ private:
                         Presentation->IsProjectileAuthorizedForObserver(VisibleShooterEvent))) return false;
                 }
             }
-            if (bFullMapDebugEnabled)
-            {
-                Out.bDebugShowedAllMarkers = Out.bDebugShowedAllMarkers || AreAllMarkersObserverVisible(GameMode->GetM2UnitMarkers());
-            }
+            Out.bDebugShowedAllMarkers = Out.bDebugShowedAllMarkers ||
+                AreAllMarkersObserverVisible(GameMode->GetM2UnitMarkers());
         }
-        if (!Test.TestTrue(TEXT("D4 replay records at least one visible Opposition contact"),
-            bFullMapDebugEnabled || Out.bSawVisibleEnemy) ||
-            !Test.TestTrue(TEXT("D4 full-map debug shows all twelve markers"),
-                !bFullMapDebugEnabled || Out.bDebugShowedAllMarkers)) return false;
-        if (!Test.TestTrue(TEXT("D4 normal session intel contains only observer-known contacts"),
-            bFullMapDebugEnabled || !Session->GetSnapshot().VisibleIntel.IsEmpty())) return false;
+        if (!Test.TestEqual(TEXT("D3 replay advances the full requested fixed-step window"),
+                Simulation->GetStepIndex(), D3ReplayStepCount)) return false;
+        if (!Test.TestTrue(TEXT("D4 replay keeps Opposition contacts visible"), Out.bSawVisibleEnemy) ||
+            !Test.TestTrue(TEXT("D4 replay keeps all twelve markers visible"), Out.bDebugShowedAllMarkers)) return false;
+        const FFieldMatchSnapshot LiveContactSnapshot = Session->GetSnapshot();
+        if (!Test.TestEqual(TEXT("D4 live intel has one current contact per Opposition unit"),
+                LiveContactSnapshot.VisibleIntel.Num(), OppositionIds.Num())) return false;
+        for (const FGuid& EnemyId : OppositionIds)
+        {
+            const FFieldIntelSnapshot* Contact = LiveContactSnapshot.VisibleIntel.FindByPredicate(
+                [&EnemyId](const FFieldIntelSnapshot& Candidate) { return Candidate.SubjectId == EnemyId; });
+            FUnitSimulationSnapshot Unit;
+            if (!Test.TestNotNull(TEXT("D4 current contact exists"), Contact) ||
+                !Test.TestTrue(TEXT("D4 reads current Opposition simulation position"),
+                    UnitModel->ReadSimulationUnit(EnemyId, Unit)) ||
+                !Test.TestFalse(TEXT("D4 current contact never flips to last-known"), Contact->bLastKnown) ||
+                !Test.TestTrue(TEXT("D4 current contact tracks the current unit location"),
+                    Contact->Location.Equals(Unit.Location, 1.f))) return false;
+        }
         Simulation->FreezeSimulation(EM2SimulationEndReason::ManualStop);
 
         const int64 ProjectileCuesBeforeIdle = Presentation->GetSpawnedProjectileCueCount();
@@ -1049,7 +1056,7 @@ private:
                 EnabledRun.CombatTranscript == DebugRun.CombatTranscript) &&
             Test.TestTrue(TEXT("D4 full-map debug leaves D2 transcript unchanged"),
                 EnabledRun.StateTranscript == DebugRun.StateTranscript) &&
-            Test.TestTrue(TEXT("D4 full-map debug does not add contacts to normal intel"),
+            Test.TestTrue(TEXT("D4 legacy debug toggle does not change live contact projection"),
                 EnabledRun.VisibleIntelTranscript == DebugRun.VisibleIntelTranscript) &&
             Test.TestTrue(TEXT("D4 full-map debug preserves settlement knowledge"),
                 EnabledRun.HistoricalIntelTranscript == DebugRun.HistoricalIntelTranscript) &&

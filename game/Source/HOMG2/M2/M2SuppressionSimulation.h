@@ -52,6 +52,10 @@ struct HOMG2_API FM2SuppressionConfiguration
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Suppression", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SentFireEngagementWeight = 0.03f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Suppression",
+        meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float SuppressedAccuracyMultiplier = 0.55f;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Suppression", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PressureWarningThreshold = 0.32f;
 
@@ -116,6 +120,10 @@ struct HOMG2_API FM2SuppressionEvidence
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     int32 NearbyEnemyDirectFireCount = 0;
+
+    // A shared-contact near miss affects its intended recipient without changing Mass health.
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
+    bool bUnderSuppressiveFire = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     int32 NearbyVisibleEnemies = 0;
@@ -203,6 +211,9 @@ struct HOMG2_API FM2PressureDirective
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     bool bForceHold = false;
+
+    UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
+    float HitProbabilityMultiplier = 1.f;
 
     UPROPERTY(BlueprintReadOnly, Category = "M2|Suppression")
     FVector RetreatGoal = FVector::ZeroVector;

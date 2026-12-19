@@ -614,7 +614,9 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
     if (CombatSimulationSubsystem && LocalObservationSubsystem)
     {
         TMap<FGuid, bool> EffectiveFireEligibility;
+        TMap<FGuid, float> FireAccuracyMultipliers;
         const TMap<FGuid, bool>* FireEligibility = nullptr;
+        const TMap<FGuid, FGuid>* PreferredFireTargets = nullptr;
         const bool bHasCoordinationEligibility = CoordinationSubsystem &&
             CoordinationSubsystem->AreSharedSignalsEnabled();
         if (bHasCoordinationEligibility || SuppressionSimulationSubsystem)
@@ -635,13 +637,23 @@ void UM2FixedStepSimulation::ExecuteFixedStep()
                     {
                         bEligible = bEligible && *Suppression;
                     }
+                    if (const FM2PressureDirective* Directive = SuppressionSimulationSubsystem->GetDirective(Sample.MemberId);
+                        Directive && Directive->HitProbabilityMultiplier < 1.f)
+                    {
+                        FireAccuracyMultipliers.Add(Sample.MemberId, Directive->HitProbabilityMultiplier);
+                    }
                 }
                 EffectiveFireEligibility.Add(Sample.MemberId, bEligible);
             }
             FireEligibility = &EffectiveFireEligibility;
         }
+        if (bHasCoordinationEligibility)
+        {
+            PreferredFireTargets = &CoordinationSubsystem->GetPreferredFireTargets();
+        }
         CombatSimulationSubsystem->ProcessFire(
-            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility);
+            InStepIndex, StepSeed, Samples, LocalObservationSubsystem->GetObservations(), FireEligibility,
+            PreferredFireTargets, FireAccuracyMultipliers.IsEmpty() ? nullptr : &FireAccuracyMultipliers);
     }
 
     // Mines run in the same fixed step after the D1 volley and before the sole D2

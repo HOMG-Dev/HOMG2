@@ -45,6 +45,8 @@ bool UM2SuppressionSimulationSubsystem::Configure(const FM2SuppressionConfigurat
         InConfiguration.HealthPressureWeight >= 0.f && InConfiguration.ReceivedFirePressureWeight >= 0.f &&
         InConfiguration.NearbyFirePressureWeight >= 0.f &&
         InConfiguration.LocalDisadvantagePressureWeight >= 0.f && InConfiguration.SentFireEngagementWeight >= 0.f;
+    const bool bAccuracyValid = FMath::IsFinite(InConfiguration.SuppressedAccuracyMultiplier) &&
+        InConfiguration.SuppressedAccuracyMultiplier >= 0.f && InConfiguration.SuppressedAccuracyMultiplier <= 1.f;
     const bool bRangesValid = FMath::IsFinite(InConfiguration.ThreatRadius) && InConfiguration.ThreatRadius > 0.f &&
         FMath::IsFinite(InConfiguration.NearbyFireRadius) && InConfiguration.NearbyFireRadius > 0.f &&
         FMath::IsFinite(InConfiguration.RetreatArrivalTolerance) && InConfiguration.RetreatArrivalTolerance > 0.f &&
@@ -53,7 +55,7 @@ bool UM2SuppressionSimulationSubsystem::Configure(const FM2SuppressionConfigurat
         InConfiguration.ReorganizeDurationSteps > 0 && InConfiguration.ConservativeHoldDurationSteps > 0 &&
         InConfiguration.EventRingCapacity > 0;
 
-    if (!bThresholdsValid || !bWeightsValid || !bRangesValid || !bDurationsValid)
+    if (!bThresholdsValid || !bWeightsValid || !bAccuracyValid || !bRangesValid || !bDurationsValid)
     {
         if (OutDiagnostic) *OutDiagnostic = TEXT("invalid-suppression-configuration");
         bConfigured = false;
@@ -103,7 +105,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         for (const FM2CombatDamageEvent& Event : Combat->GetDamageEvents())
         {
             if (Event.StepIndex < EarliestEvidenceStep || Event.StepIndex > StepIndex ||
-                Event.WeaponKind != EUnitEquipmentKind::DirectFire || !FMath::IsFinite(Event.Damage))
+                (Event.WeaponKind != EUnitEquipmentKind::DirectFire &&
+                    Event.WeaponKind != EUnitEquipmentKind::AreaEffect) || !FMath::IsFinite(Event.Damage))
             {
                 continue;
             }
@@ -122,7 +125,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         for (const FM2CombatProjectileEvent& Projectile : Combat->GetProjectileEvents())
         {
             if (Projectile.StepIndex < EarliestEvidenceStep || Projectile.StepIndex > StepIndex ||
-                Projectile.WeaponKind != EUnitEquipmentKind::DirectFire ||
+                (Projectile.WeaponKind != EUnitEquipmentKind::DirectFire &&
+                    Projectile.WeaponKind != EUnitEquipmentKind::AreaEffect) ||
                 (Projectile.Outcome != EM2CombatOutcome::Hit && Projectile.Outcome != EM2CombatOutcome::Missed) ||
                 !IsOpposing(Projectile.ShooterTeam, Sample.Team))
             {
@@ -135,6 +139,8 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
                 FVector::Dist2D(Sample.Location, Projectile.ImpactLocation) <= Configuration.NearbyFireRadius)
             {
                 ++OutEvidence.NearbyEnemyDirectFireCount;
+                OutEvidence.bUnderSuppressiveFire |= Projectile.bSuppressiveFire &&
+                    Projectile.PrimaryTargetId == Sample.MemberId;
             }
         }
     }
@@ -158,10 +164,9 @@ void UM2SuppressionSimulationSubsystem::ComputeEvidence(const FUnitSimulationSna
         OutEvidence.bVisibleThreat = OutEvidence.NearbyVisibleEnemies > 0;
     }
 
-    const int32 LocalForceCount = OutEvidence.NearbyVisibleEnemies + OutEvidence.NearbyAllies;
-    OutEvidence.LocalDisadvantage = LocalForceCount > 0
+    OutEvidence.LocalDisadvantage = OutEvidence.NearbyVisibleEnemies > 0
         ? FMath::Clamp(static_cast<float>(OutEvidence.NearbyVisibleEnemies - OutEvidence.NearbyAllies) /
-            static_cast<float>(LocalForceCount), 0.f, 1.f) : 0.f;
+            static_cast<float>(OutEvidence.NearbyVisibleEnemies), 0.f, 1.f) : 0.f;
     OutEvidence.bRecentFire = OutEvidence.ReceivedDirectFireHits > 0 ||
         OutEvidence.NearbyEnemyDirectFireCount > 0 || OutEvidence.SentDirectFireHits > 0;
 
@@ -236,9 +241,19 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
         const float DynamicPressure = FMath::Max(0.f, State.Evidence.PressureScore -
             State.Evidence.OrganizationRisk * Configuration.OrganizationPressureWeight -
             State.Evidence.HealthRisk * Configuration.HealthPressureWeight);
-        const bool bPressureReceded = !State.Evidence.bRecentFire && !State.Evidence.bVisibleThreat &&
-            State.Evidence.LocalDisadvantage <= 0.2f &&
+        // Battalion sightings still guide navigation. Once behind cover, another
+        // member's sight line alone cannot trap this member in Disengaging.
+        const bool bPersonallyExposed = Observation && Observation->LocallyVisibleEnemies.ContainsByPredicate(
+            [this](const FM2LocalObservedMember& Enemy) { return Enemy.Distance <= Configuration.ThreatRadius; });
+        const bool bSheltered = Observation && Observation->AtProtectedApproachCount > 0 && !bPersonallyExposed;
+        const bool bHasActionableThreatEvidence = State.Evidence.bRecentFire ||
+            (State.Evidence.bVisibleThreat && !bSheltered);
+        const bool bPressureReceded = !State.Evidence.bRecentFire && !bPersonallyExposed &&
             DynamicPressure <= Configuration.PressureRecoveryThreshold;
+        const bool bSuppressAtCover = State.Evidence.bUnderSuppressiveFire &&
+            Observation && Observation->AtProtectedApproachCount > 0;
+        const bool bSuppressed = bSuppressAtCover ||
+            (DynamicPressure >= Configuration.PressureWarningThreshold && bHasActionableThreatEvidence);
 
         switch (State.State)
         {
@@ -271,7 +286,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
                 }
             }
             else if (State.Evidence.PressureScore >= State.RetreatThreshold &&
-                State.Evidence.bVisibleThreat)
+                bHasActionableThreatEvidence)
             {
                 State.Reason = TEXT("continue-retreat-under-pressure");
             }
@@ -283,7 +298,7 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
             break;
 
         case EM2PressureState::Reorganizing:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("reengage-pressure-returned-retreat"));
@@ -302,14 +317,13 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
             break;
 
         case EM2PressureState::ConservativeHold:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("conservative-hold-pressure-returned-retreat"));
                 RefreshRetreatGoal(Sample, Observation, State);
             }
-            else if (DynamicPressure >= Configuration.PressureWarningThreshold &&
-                (State.Evidence.bVisibleThreat || State.Evidence.bRecentFire))
+            else if (bSuppressed)
             {
                 Transition(State, EM2PressureState::Suppressed, StepIndex,
                     TEXT("conservative-hold-local-pressure-suppressed"));
@@ -329,14 +343,13 @@ void UM2SuppressionSimulationSubsystem::UpdateState(const int32 StepIndex, const
         case EM2PressureState::Steady:
         case EM2PressureState::Incapacitated:
         default:
-            if (State.Evidence.PressureScore >= State.RetreatThreshold && State.Evidence.bVisibleThreat)
+            if (State.Evidence.PressureScore >= State.RetreatThreshold && bHasActionableThreatEvidence)
             {
                 Transition(State, EM2PressureState::Disengaging, StepIndex,
                     TEXT("pressure-threshold-retreat"));
                 RefreshRetreatGoal(Sample, Observation, State);
             }
-            else if (DynamicPressure >= Configuration.PressureWarningThreshold &&
-                (State.Evidence.bVisibleThreat || State.Evidence.bRecentFire))
+            else if (bSuppressed)
             {
                 Transition(State, EM2PressureState::Suppressed, StepIndex,
                     TEXT("local-pressure-hold"));
@@ -499,6 +512,11 @@ void UM2SuppressionSimulationSubsystem::RefreshDirective(const FGuid& MemberId)
     Directive.RetreatCoverId = State->RetreatCoverId;
     Directive.GoalRevision = State->RetreatGoalRevision;
     Directive.Reason = State->Reason;
+    if (State->Evidence.bUnderSuppressiveFire)
+    {
+        // Units in transit can still finish moving to cover.
+        Directive.HitProbabilityMultiplier = Configuration.SuppressedAccuracyMultiplier;
+    }
 
     switch (State->State)
     {
@@ -509,6 +527,12 @@ void UM2SuppressionSimulationSubsystem::RefreshDirective(const FGuid& MemberId)
         Directive.bForceRetreat = true;
         break;
     case EM2PressureState::Suppressed:
+        Directive.bCanAct = true;
+        Directive.bCanMove = false;
+        Directive.bCanFire = true;
+        Directive.bForceHold = true;
+        Directive.HitProbabilityMultiplier = Configuration.SuppressedAccuracyMultiplier;
+        break;
     case EM2PressureState::ConservativeHold:
         Directive.bCanAct = true;
         Directive.bCanMove = false;
@@ -561,6 +585,7 @@ void UM2SuppressionSimulationSubsystem::AppendEvent(const int32 StepIndex, const
     StateChecksum = Mix(StateChecksum, static_cast<uint32>(Event.Evidence.ReceivedDirectFireHits));
     StateChecksum = Mix(StateChecksum, static_cast<uint32>(Event.Evidence.SentDirectFireHits));
     StateChecksum = Mix(StateChecksum, static_cast<uint32>(Event.Evidence.NearbyEnemyDirectFireCount));
+    StateChecksum = Mix(StateChecksum, Event.Evidence.bUnderSuppressiveFire ? 1u : 0u);
     StateChecksum = MixVector(StateChecksum, Event.RetreatGoal);
     StateChecksum = MixGuid(StateChecksum, Event.RetreatCoverId);
     StateChecksum = Mix(StateChecksum, static_cast<uint32>(Event.GoalRevision));

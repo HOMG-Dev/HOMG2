@@ -25,6 +25,16 @@ struct HOMG2_API FM2TeamCoordinationConfiguration
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1.0"))
     float SupportRadius = 900.f;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1.0"))
+    float UncoveredThreatSelfDefenseRange = 3500.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1.0"))
+    float UncoveredMoverSelfDefenseRange = 1800.f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination",
+        meta = (ClampMin = "1", ClampMax = "12"))
+    int32 MaximumRespondersPerThreat = 2;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "M2|Coordination", meta = (ClampMin = "1"))
     int32 MinimumRoleSteps = 3;
 
@@ -130,6 +140,7 @@ public:
 
     EM2CoordinationRole GetRole(const FGuid& MemberId) const;
     const TMap<FGuid, bool>& GetFireEligibility() const { return FireEligibility; }
+    const TMap<FGuid, FGuid>& GetPreferredFireTargets() const { return PreferredFireTargets; }
     bool IsFireEligible(const FGuid& MemberId) const;
 
     const FM2TeamCoordinationSignal* FindLocalSignal(const FGuid& ObserverId,
@@ -177,10 +188,11 @@ private:
     void BuildLocalPairs(int32 StepIndex, uint32 StepSeed,
         TConstArrayView<FUnitSimulationSnapshot> Samples,
         const TMap<FGuid, FM2LocalUnitObservation>& Observations,
+        const UM2TacticalDecisionSubsystem* Tactical,
         const UM2CombatSimulationSubsystem* Combat);
     bool IsLocalAlly(const FM2LocalUnitObservation& Observation, const FGuid& AllyId,
         const FGuid& ObserverId) const;
-    bool FindPreviousStepDamage(const UM2CombatSimulationSubsystem* Combat, int32 EvidenceStep,
+    bool FindPreviousStepFire(const UM2CombatSimulationSubsystem* Combat, int32 EvidenceStep,
         const FGuid& ShooterId, const TSet<FGuid>& CoveredTargets,
         FGuid& OutProjectileId, FGuid& OutDamageEventId, FGuid& OutTargetId) const;
     void RefreshCoverLeases(int32 StepIndex, const UM2TacticalDecisionSubsystem* Tactical);
@@ -200,6 +212,7 @@ private:
     TMap<FGuid, TSet<FGuid>> PreviousVisibleEnemyIds;
     TMap<FGuid, FCoverLeaseState> CoverLeases;
     TMap<FGuid, bool> FireEligibility;
+    TMap<FGuid, FGuid> PreferredFireTargets;
     TMap<FGuid, FStepPairEvidence> StepEvidence;
     TSet<FGuid> RoleSwapMembers;
     TArray<FM2TeamCoordinationSignal> Signals;

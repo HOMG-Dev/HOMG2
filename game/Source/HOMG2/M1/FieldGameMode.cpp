@@ -1,6 +1,11 @@
 #include "FieldGameMode.h"
 
 #include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "FrameGrabber.h"
+#include "Widgets/SViewport.h"
+#include "ImageWriteQueue.h"
+#include "ImageWriteTask.h"
 #include "UnrealClient.h"
 #include "EngineUtils.h"
 #include "M1/FieldCameraPawn.h"
@@ -217,6 +222,22 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
                 GameMode->GetM2UniqueCoverParticipants(), GameMode->GetM2UniquePeekParticipants(),
                 GameMode->GetM2MinimumObservedAllySpacing(), GameMode->GetM2SpacingViolationSteps(),
                 GameMode->GetM2MaxVisibleContactsPerStep(), GameMode->GetM2MinimumEnemyDistance());
+            if (Cycle == 2)
+            {
+                const float RequiredSeparation =
+                    GameMode->GetM2NavigationConfiguration().AgentRadius * 2.f +
+                    GameMode->GetM2NavigationConfiguration().SeparationPadding;
+                if (GameMode->GetM2SpacingViolationSteps() != 0 ||
+                    GameMode->GetM2MinimumObservedAllySpacing() + KINDA_SMALL_NUMBER < RequiredSeparation)
+                {
+                    FailM2SingleRoundSmoke(GameMode, PlayerController,
+                        TEXT("second M2 smoke cycle violated the tactical minimum ally separation"));
+                    return;
+                }
+                UE_LOG(LogTemp, Display,
+                    TEXT("M2 single-round smoke: minimum tactical ally spacing verified at %.1f uu"),
+                    RequiredSeparation);
+            }
             UE_LOG(LogTemp, Display,
                 TEXT("M2 single-round smoke: final settlement retained; completion=%d winner=%d reason=%d steps=%d shots=%d directHits=%d directMisses=%d incap=%d/%d"),
                 M2SingleRoundCompletionCount, static_cast<int32>(Snapshot.RoundResult.Winner),
@@ -429,7 +450,11 @@ EFieldUnitCondition ToFieldCondition(const EUnitCondition Condition)
 					? OppositionObjective : VanguardObjective;
 				if (EnemyObjective && FVector::DistSquared2D(Unit.Location, EnemyObjective->GetActorLocation()) <= FMath::Square(250.f))
 				{
-					OutFailure = TEXT("default units spawned inside the enemy headquarters capture radius");
+					OutFailure = FString::Printf(TEXT("default unit %s team=%d at=(%.1f,%.1f) entered enemy objective=(%.1f,%.1f) radius=250; origin spacing lateral=%.1f rank=%.1f"),
+						*MemberId.ToString(EGuidFormats::Short), static_cast<int32>(Unit.Team),
+						Unit.Location.X, Unit.Location.Y, EnemyObjective->GetActorLocation().X,
+						EnemyObjective->GetActorLocation().Y, Defaults.DeploymentMemberSpacing,
+						Defaults.DeploymentRankSpacing);
 					return false;
 				}
 			}
@@ -1347,7 +1372,9 @@ bool AFieldGameMode::InitializeM2Forces()
 	}
 	if (!FMath::IsFinite(M2DefaultForces.MaximumHealth) || M2DefaultForces.MaximumHealth <= 0.f ||
 		!FMath::IsFinite(M2DefaultForces.MemberSpacing) || M2DefaultForces.MemberSpacing <= 0.f ||
-		!FMath::IsFinite(M2DefaultForces.RankSpacing) || M2DefaultForces.RankSpacing <= 0.f)
+		!FMath::IsFinite(M2DefaultForces.RankSpacing) || M2DefaultForces.RankSpacing <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.DeploymentMemberSpacing) || M2DefaultForces.DeploymentMemberSpacing <= 0.f ||
+		!FMath::IsFinite(M2DefaultForces.DeploymentRankSpacing) || M2DefaultForces.DeploymentRankSpacing <= 0.f)
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 default force formation configuration is invalid"));
 		return false;
@@ -1390,8 +1417,9 @@ bool AFieldGameMode::InitializeM2Forces()
 		for (int32 MemberIndex = 0; MemberIndex < Battalion.Members.Num(); ++MemberIndex)
 		{
 			const int32 Rank = MemberIndex / 2;
-			const float Lateral = (MemberIndex % 2 == 0 ? -0.5f : 0.5f) * M2DefaultForces.MemberSpacing;
-			const FVector FormationOffset(-TowardCenter * Rank * M2DefaultForces.RankSpacing, Lateral, 60.f);
+			const float Lateral = (MemberIndex % 2 == 0 ? -0.5f : 0.5f) * M2DefaultForces.DeploymentMemberSpacing;
+			const FVector FormationOffset(
+				-TowardCenter * Rank * M2DefaultForces.DeploymentRankSpacing, Lateral, 60.f);
 			FUnitSpawnDefinition Definition;
 			Definition.MemberId = Battalion.Members[MemberIndex].Id;
 			Definition.BattalionId = Battalion.Id;
@@ -1482,7 +1510,14 @@ bool AFieldGameMode::InitializeM2Forces()
 bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 {
 	UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
-	if (!Simulation || !Simulation->Configure(M2FixedStepConfiguration))
+	FM2FixedStepConfiguration FixedStepConfiguration = M2FixedStepConfiguration;
+	const bool bRecordFullBattleEvidence = !UE_BUILD_SHIPPING &&
+		FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames"));
+	if (bRecordFullBattleEvidence)
+	{
+		FixedStepConfiguration.DiagnosticRingCapacity = 2048;
+	}
+	if (!Simulation || !Simulation->Configure(FixedStepConfiguration))
 	{
 		return false;
 	}
@@ -1500,13 +1535,24 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 	FM2TacticalConfiguration TacticalConfiguration;
 	TacticalConfiguration.OrderArrivalTolerance = M2NavigationConfiguration.ArrivalTolerance;
 	TacticalConfiguration.OrderFormationSpacingUU = M2DefaultForces.MemberSpacing;
+	TacticalConfiguration.SquadCohesionRadiusUU = M2NavigationConfiguration.SquadCohesionRadiusUU;
+	TacticalConfiguration.EnemyFrontlineStandoffUU = M2NavigationConfiguration.EnemyFrontlineStandoffUU;
+	if (bRecordFullBattleEvidence)
+	{
+		TacticalConfiguration.DecisionRingCapacity = 24576;
+	}
 	if (!TacticalDecision || !TacticalDecision->Configure(TacticalConfiguration))
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 tactical decision subsystem failed to configure"));
 		return false;
 	}
 	UM2TeamCoordinationSubsystem* Coordination = GetM2TeamCoordinationSubsystem();
-	if (!Coordination || !Coordination->Configure(M2TeamCoordinationConfiguration))
+	FM2TeamCoordinationConfiguration CoordinationConfiguration = M2TeamCoordinationConfiguration;
+	if (bRecordFullBattleEvidence)
+	{
+		CoordinationConfiguration.EventRingCapacity = 24576;
+	}
+	if (!Coordination || !Coordination->Configure(CoordinationConfiguration))
 	{
 		UE_LOG(LogTemp, Error, TEXT("M2 team coordination subsystem failed to configure"));
 		return false;
@@ -1537,7 +1583,12 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 		}
 		UM2SuppressionSimulationSubsystem* Suppression = GetM2SuppressionSimulationSubsystem();
 		FString SuppressionDiagnostic;
-		if (!Suppression || !Suppression->Configure(M2SuppressionConfiguration, &SuppressionDiagnostic))
+		FM2SuppressionConfiguration SuppressionConfiguration = M2SuppressionConfiguration;
+		if (bRecordFullBattleEvidence)
+		{
+			SuppressionConfiguration.EventRingCapacity = 24576;
+		}
+		if (!Suppression || !Suppression->Configure(SuppressionConfiguration, &SuppressionDiagnostic))
 		{
 			UE_LOG(LogTemp, Error, TEXT("M2 suppression simulation failed to configure on a scene-backed world: %s"),
 				*SuppressionDiagnostic);
@@ -1564,7 +1615,8 @@ bool AFieldGameMode::ConfigureM2FixedStepSimulation()
 			return false;
 		}
 		Simulation->SetMineSimulationSubsystem(MineSimulation);
-		if (!GIsAutomationTesting) M2NavigationConfiguration.SeparationPadding = 150.f;
+		// Keep several meters between autonomous infantry once field navigation is active.
+		if (!GIsAutomationTesting) M2NavigationConfiguration.SeparationPadding = 250.f;
 		if (UM2NavigationController* NavigationController = GetM2NavigationController();
 			NavigationController && NavigationController->Configure(
 				SceneService, M2NavigationConfiguration, M2FixedStepConfiguration.FixedStepSeconds))
@@ -1620,6 +1672,20 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 #if !UE_BUILD_SHIPPING
 	if (FParse::Param(FCommandLine::Get(), TEXT("M2SingleRoundSmokeTest")) && M2SingleRoundSmokeCycle == 2)
 	{
+		// Capture the normal present. A UI screenshot forces a second Slate draw.
+		if (FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames")) && !GUsingNullRHI && GetWorld()->GetGameViewport())
+		{
+			const auto Widget = GetWorld()->GetGameViewport()->GetGameViewportWidget();
+			const auto View = Widget ? Widget->GetViewportInterface().Pin() : nullptr;
+			if (View && View.Get() == GetWorld()->GetGameViewport()->GetGameViewport())
+			{
+				BattleFrameDirectory = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("M2E0Frames"),
+					FString::Printf(TEXT("seed%d/Run_%lld"), Simulation->GetConfiguration().Seed, FDateTime::UtcNow().GetTicks()));
+				IFileManager::Get().MakeDirectory(*BattleFrameDirectory, true);
+				BattleGrabber = MakeShared<FFrameGrabber>(StaticCastSharedRef<FSceneViewport>(View.ToSharedRef()), View->GetSize());
+				BattleGrabber->StartCapturingFrames();
+			}
+		}
 		FrameIntervals.Reset();
 		LastFrameTime = FPlatformTime::Seconds();
 		FrameSampleHandle = FCoreDelegates::OnEndFrame.AddWeakLambda(this, [this]()
@@ -1627,6 +1693,10 @@ bool AFieldGameMode::StartM2FixedStepSimulation()
 			const double Now = FPlatformTime::Seconds();
 			FrameIntervals.Add((Now - LastFrameTime) * 1000.);
 			LastFrameTime = Now;
+			if (BattleGrabber)
+			{
+				DrainBattleFrames();
+			}
 		});
 	}
 #endif
@@ -1762,14 +1832,14 @@ void AFieldGameMode::SetSelectedBattalionMarker(const FGuid& BattalionId)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-bool AFieldGameMode::InitializeM2ForcesForTest()
+bool AFieldGameMode::InitializeM2ForcesForTest(TOptional<uint32> ReplayGeneration)
 {
 	if (!MatchSession)
 	{
 		MatchSession = NewObject<UFieldMatchSession>(this);
 		MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
 	}
-	MatchSession->ResetFixtureForTest(true);
+	MatchSession->ResetFixtureForTest(true, ReplayGeneration);
 	bSingleRoundMode = true;
 	if (!MatchSession->ConfigureAndStartClock(GetWorld(), 15.f, 95.f, 10.f, true))
 	{
@@ -1996,19 +2066,12 @@ void AFieldGameMode::HandleM2FixedStepCompleted()
             return;
         }
     }
-    if (!UE_BUILD_SHIPPING && M2SingleRoundCompletionCount > 0 &&
-        FParse::Param(FCommandLine::Get(), TEXT("M2RecordBattleFrames")))
+    if (BattleGrabber)
     {
         if (const UM2FixedStepSimulation* Simulation = GetM2FixedStepSimulation();
             Simulation && Simulation->GetStepIndex() % 2 == 0)
         {
-            const int32 FrameSeed = Simulation->GetConfiguration().Seed;
-            const FString FrameDirectory = FPaths::Combine(FPaths::ProjectSavedDir(),
-                TEXT("M2E0Frames"), FString::Printf(TEXT("seed%d"), FrameSeed));
-            IFileManager::Get().MakeDirectory(*FrameDirectory, true);
-            const FString FramePath = FPaths::Combine(FrameDirectory,
-                FString::Printf(TEXT("Battle_%06d.png"), Simulation->GetStepIndex()));
-            FScreenshotRequest::RequestScreenshot(FramePath, true, false);
+            PendingBattleStep = Simulation->GetStepIndex();
         }
     }
     const UUnitModel* UnitModel = GetUnitModel();
@@ -2484,14 +2547,51 @@ void AFieldGameMode::HandleMatchChanged()
 	for (TActorIterator<AFieldBattalionMarker> It(GetWorld()); It; ++It)
 	{
 		const FGuid MarkerId = It->GetBattalionId();
-		const bool bVisible = Snapshot.bDetailsAuthorized && Snapshot.Battalions.ContainsByPredicate(
+        const bool bVisible = (Snapshot.bDetailsAuthorized || bSingleRoundMode) && Snapshot.Battalions.ContainsByPredicate(
 			[MarkerId](const FFieldBattalionSnapshot& Battalion) { return Battalion.Id == MarkerId; });
 		It->SetSelectable(bVisible);
 	}
 }
 
+namespace
+{
+	struct FBattleFramePayload final : IFramePayload
+	{
+		int32 Step = 0;
+	};
+}
+
+void AFieldGameMode::DrainBattleFrames()
+{
+	for (FCapturedFrameData& Frame : BattleGrabber->GetCapturedFrames())
+	{
+		auto Task = MakeUnique<FImageWriteTask>();
+		Task->Filename = FPaths::Combine(BattleFrameDirectory,
+			FString::Printf(TEXT("Battle_%06d.png"), Frame.GetPayload<FBattleFramePayload>()->Step));
+		Task->Format = EImageFormat::PNG;
+		Task->PixelData = MakeUnique<TImagePixelData<FColor>>(Frame.BufferSize, TArray64<FColor>(MoveTemp(Frame.ColorBuffer)));
+		Task->AddPreProcessorToSetAlphaOpaque();
+		IImageWriteQueueModule& Module = FModuleManager::LoadModuleChecked<IImageWriteQueueModule>("ImageWriteQueue");
+		Module.GetWriteQueue().Enqueue(MoveTemp(Task));
+	}
+	if (PendingBattleStep != INDEX_NONE)
+	{
+		auto Payload = MakeShared<FBattleFramePayload>();
+		Payload->Step = PendingBattleStep;
+		BattleGrabber->CaptureThisFrame(Payload);
+		PendingBattleStep = INDEX_NONE;
+	}
+}
+
 void AFieldGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (BattleGrabber)
+	{
+		PendingBattleStep = INDEX_NONE;
+		BattleGrabber->Shutdown();
+		DrainBattleFrames();
+		BattleGrabber.Reset();
+	}
 	GetWorldTimerManager().ClearTimer(FieldPublishTimer);
 	if (FrameSampleHandle.IsValid()) FCoreDelegates::OnEndFrame.Remove(FrameSampleHandle);
 	if (UUnitModel* UnitModel = GetUnitModel())
@@ -2545,12 +2645,11 @@ bool AFieldGameMode::IsBattalionVisibleToObserver(const FGuid& BattalionId) cons
     {
         return false;
     }
-    if (bSingleRoundMode && !bM2FullMapDebugEnabled)
+    if (bSingleRoundMode)
     {
-        return Snapshot.bDetailsAuthorized && !Snapshot.Battalions.IsEmpty() &&
-            Snapshot.Battalions[0].Id == BattalionId;
+        return true;
     }
-    return Snapshot.bDetailsAuthorized || bM2FullMapDebugEnabled;
+    return bSingleRoundMode || Snapshot.bDetailsAuthorized || bM2FullMapDebugEnabled;
 }
 
 void AFieldGameMode::SetM2PresentationEnabled(const bool bEnabled)

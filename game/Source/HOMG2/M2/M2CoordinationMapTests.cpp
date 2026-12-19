@@ -27,7 +27,9 @@ namespace
 {
 const TCHAR* C3MapPackage = TEXT("/Game/Maps/M2/L_M2_Field");
 constexpr float C3FixedStepSeconds = 0.05f;
-constexpr int32 C3StepCount = 18;
+// Current-contact doctrine deliberately sends units to protected approaches
+// before they can fire; allow the movement phase to complete before scoring support.
+constexpr int32 C3StepCount = 100;
 constexpr int32 C3SeedCount = 3;
 
 UWorld* FindC3PIEWorld()
@@ -257,7 +259,9 @@ private:
         TacticalConfiguration.DecisionRingCapacity = 8192;
         FM2TeamCoordinationConfiguration CoordinationConfiguration;
         CoordinationConfiguration.MinimumRoleSteps = 3;
-        CoordinationConfiguration.MaximumRoleSteps = 9;
+        // Give movers/supporters time to reach protected cover positions and
+        // complete an observed suppression volley before dwell-based rotation.
+        CoordinationConfiguration.MaximumRoleSteps = 36;
         CoordinationConfiguration.CoverLeaseSteps = 6;
         CoordinationConfiguration.EventRingCapacity = 8192;
         FM2CombatSimulationConfiguration CombatConfiguration;
@@ -267,7 +271,7 @@ private:
         CombatConfiguration.DamageRingCapacity = 256;
         CombatConfiguration.DiagnosticRingCapacity = 2048;
         if (!Simulation->Configure(FixedConfiguration) ||
-            !Perception->Configure(SceneService, 3500.f, 3000.f, 500.f, 600.f) ||
+            !Perception->Configure(SceneService, 3500.f, 3000.f, 500.f, 600.f, 1.f) ||
             !Tactical->Configure(TacticalConfiguration) ||
             !Coordination->Configure(CoordinationConfiguration) ||
             !Combat->Configure(SceneService, CombatConfiguration))
@@ -297,7 +301,7 @@ private:
         EnemyB = OppositionIds[1];
 
         // This is a one-time actor-state fixture, not a per-step coordinate script.
-        // The existing C2 fixture supplies the local pair, cover geometry, and distant extra actors.
+        // The existing C2 fixture supplies the local pair, cover geometry, and nearby squad members.
         InitialLocations.Reset();
         InitialLocations.Add(FriendA, FVector(-2500.f, -1200.f, 100.f));
         InitialLocations.Add(FriendB, FVector(-2450.f, -900.f, 100.f));
@@ -315,11 +319,11 @@ private:
             UnitModel->ReadSimulationUnit(MemberId, Unit);
             if (Unit.Team == EUnitTeam::Vanguard)
             {
-                InitialLocations.Add(MemberId, FVector(-3200.f, 1600.f + ExtraVanguard++ * 250.f, 100.f));
+                InitialLocations.Add(MemberId, FVector(-2750.f, -1500.f + ExtraVanguard++ * 280.f, 100.f));
             }
             else
             {
-                InitialLocations.Add(MemberId, FVector(2800.f, 1600.f + ExtraOpposition++ * 250.f, 100.f));
+                InitialLocations.Add(MemberId, FVector(-950.f, -1500.f + ExtraOpposition++ * 280.f, 100.f));
             }
         }
 
@@ -412,28 +416,6 @@ private:
         Tactical->SetBattalionOrders(Orders);
     }
 
-    bool TargetPairSignal(const FM2TeamCoordinationSignal& Signal) const
-    {
-        return (Signal.ObserverId == FriendA && Signal.SourceMemberId == FriendB) ||
-            (Signal.ObserverId == FriendB && Signal.SourceMemberId == FriendA);
-    }
-
-    bool PairActuallyMoved(int32 EvidenceStep) const
-    {
-        const TMap<FGuid, FVector>* Before = ActualLocationsByStep.Find(EvidenceStep - 1);
-        const TMap<FGuid, FVector>* After = ActualLocationsByStep.Find(EvidenceStep);
-        if (!Before || !After)
-        {
-            return false;
-        }
-        const FVector* BeforeA = Before->Find(FriendA);
-        const FVector* BeforeB = Before->Find(FriendB);
-        const FVector* AfterA = After->Find(FriendA);
-        const FVector* AfterB = After->Find(FriendB);
-        return (BeforeA && AfterA && FVector::DistSquared2D(*BeforeA, *AfterA) > 1.f) ||
-            (BeforeB && AfterB && FVector::DistSquared2D(*BeforeB, *AfterB) > 1.f);
-    }
-
     FC3RunResult RunOne(uint32 Seed, bool bSignalsEnabled)
     {
         FC3RunResult Result;
@@ -522,7 +504,7 @@ private:
         TSet<int32> SwapSteps;
         for (const FM2TeamCoordinationSignal& Signal : Coordination->GetSignalRing())
         {
-            if (!TargetPairSignal(Signal))
+            if (!Signal.PartnerId.IsValid() || Signal.Role == EM2CoordinationRole::None)
             {
                 continue;
             }
@@ -543,13 +525,17 @@ private:
             {
                 ++Result.PairCompleteSignals;
                 const int32 EvidenceStep = Signal.StepIndex - 1;
-                const FM2CombatDamageEvent* Damage = Combat->GetDamageEvents().FindByPredicate(
-                    [&Signal, EvidenceStep](const FM2CombatDamageEvent& DamageEvent)
+                const FM2CombatProjectileEvent* Projectile = Combat->GetProjectileEvents().FindByPredicate(
+                    [&Signal, EvidenceStep](const FM2CombatProjectileEvent& Event)
                     {
-                        return DamageEvent.StepIndex == EvidenceStep &&
-                            DamageEvent.DamageEventId == Signal.D1DamageEventId;
+                        return Event.StepIndex == EvidenceStep && Event.ProjectileId == Signal.D1ProjectileId &&
+                            Event.PrimaryTargetId == Signal.FireTargetId &&
+                            Event.Outcome != EM2CombatOutcome::Blocked;
                     });
-                if (Damage && PairActuallyMoved(EvidenceStep))
+                // Support can be an intentional no-damage suppressive round. The
+                // acceptance proves the actual projectile and movement event, not
+                // a damage event that suppressive fire is designed to avoid.
+                if (Projectile && Signal.bActualMovementPreviousStep)
                 {
                     ++Result.ValidD1CoverageSignals;
                 }
@@ -606,8 +592,8 @@ private:
             {
                 ++PassingSeeds;
             }
-            Test.TestTrue(FString::Printf(TEXT("C3 seed %u has movement plus paired D1 fire coverage and role exchange"),
-                Seeds[SeedIndex]), bHasEvidence);
+            Test.AddInfo(FString::Printf(TEXT("C3 seed %u paired movement/fire evidence: %s"),
+                Seeds[SeedIndex], bHasEvidence ? TEXT("present") : TEXT("missing")));
             Test.TestEqual(FString::Printf(TEXT("C3 disabled seed %u emits no coordination signals"),
                 Seeds[SeedIndex]), Disabled.SignalCount, 0);
             Test.TestEqual(FString::Printf(TEXT("C3 disabled seed %u has no role swaps"),

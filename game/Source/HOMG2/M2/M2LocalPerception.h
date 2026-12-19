@@ -31,6 +31,8 @@ struct HOMG2_API FM2LocalEnemyObservation
 {
     FM2LocalObservedMember Member;
     bool bVisible = false;
+    bool bSharedByAlly = false;
+    int32 LastSeenStep = INDEX_NONE;
     FGuid BlockingSceneId;
     FString BlockingActorName;
     FString Reason;
@@ -78,6 +80,9 @@ struct HOMG2_API FM2LocalUnitObservation
     int32 AtProtectedApproachCount = 0;
     FString CoverageDiagnostic;
     TArray<FM2LocalEnemyObservation> EnemyObservations;
+    // Direct per-unit LOS results stay separate from battalion-shared current contacts.
+    TArray<FM2LocalObservedMember> LocallyVisibleEnemies;
+    // Current enemy contacts seen by any living member of this battalion.
     TArray<FM2LocalObservedMember> VisibleEnemies;
     TArray<FM2LocalObservedMember> Allies;
     TArray<FM2LocalCandidate> Candidates;
@@ -96,7 +101,7 @@ public:
 
     bool Configure(AM2SceneService* InSceneService, float InObservationRadius = 3500.f,
         float InMaxCoverSearchDistance = 3000.f, float InAdvanceDistance = 500.f,
-        float InDisengageDistance = 600.f);
+        float InDisengageDistance = 600.f, float InContactRelayRadius = 1200.f);
     void ResetObservations();
     bool IsConfigured() const
     {
@@ -104,7 +109,9 @@ public:
             FMath::IsFinite(ObservationRadius) && ObservationRadius > 0.f &&
             FMath::IsFinite(MaxCoverSearchDistance) && MaxCoverSearchDistance > 0.f &&
             FMath::IsFinite(AdvanceDistance) && AdvanceDistance > 0.f &&
-            FMath::IsFinite(DisengageDistance) && DisengageDistance > 0.f;
+            FMath::IsFinite(DisengageDistance) && DisengageDistance > 0.f &&
+            FMath::IsFinite(ContactRelayRadius) && ContactRelayRadius > 0.f &&
+            ContactRelayRadius <= ObservationRadius;
     }
 
     // Called once per fixed simulation step with the authoritative pre-decision sample.
@@ -123,6 +130,13 @@ public:
 #endif
 
 private:
+    struct FLastKnownEnemyContact
+    {
+        FVector Location = FVector::ZeroVector;
+        int32 LastSeenStep = INDEX_NONE;
+        FGuid ReporterId;
+    };
+
     void BuildCandidates(FM2LocalUnitObservation& Observation,
         TConstArrayView<FUnitSimulationSnapshot> Samples) const;
     bool QueryNavigationCoverage(const FVector& Start, const FVector& End, FVector& OutProjectedEnd,
@@ -135,10 +149,13 @@ private:
 
     TWeakObjectPtr<AM2SceneService> SceneService;
     TMap<FGuid, FM2LocalUnitObservation> Observations;
+    TMap<FGuid, TMap<FGuid, FLastKnownEnemyContact>> LastKnownContactsByObserver;
+    TMap<FGuid, TMap<FGuid, FLastKnownEnemyContact>> LastKnownAllyContactsByObserver;
     float ObservationRadius = 3500.f;
     float MaxCoverSearchDistance = 3000.f;
     float AdvanceDistance = 500.f;
     float DisengageDistance = 600.f;
+    float ContactRelayRadius = 1200.f;
     bool bDebugDrawingEnabled = false;
 #if WITH_DEV_AUTOMATION_TESTS
     int32 DebugDrawTickCount = 0;

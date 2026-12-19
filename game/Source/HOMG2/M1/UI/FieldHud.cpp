@@ -16,6 +16,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SNullWidget.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Text/STextBlock.h"
@@ -24,7 +25,7 @@
 
 namespace
 {
-const FLinearColor Panel(0.019f, 0.031f, 0.046f, 0.97f);
+const FLinearColor Panel(0.019f, 0.031f, 0.046f, 1.0f);
 const FLinearColor Row(0.038f, 0.058f, 0.077f);
 const FLinearColor Selection(0.046f, 0.118f, 0.120f);
 const FLinearColor Ink(0.91f, 0.95f, 0.98f);
@@ -66,6 +67,13 @@ TSharedRef<SWidget> Stat(const FText& Label, const FText& Value, const FLinearCo
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight()[Text(Label, 10, Muted, true)]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)[Text(Value, 15, Color, true)];
+}
+
+TSharedRef<SWidget> StatWidget(const FText& Label, const TSharedRef<STextBlock>& Value)
+{
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()[Text(Label, 10, Muted, true)]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)[Value];
 }
 
 FText RoundWinnerLabel(const EFieldRoundWinner Winner)
@@ -173,8 +181,15 @@ FText SkillPreviewLabel(const EFieldSkillType Type, const bool bMaterializedWire
 	}
 }
 
-TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot)
+TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot, TSharedPtr<STextBlock>* OutClockText)
 {
+	const FText ClockValue = FText::FromString(FString::Printf(TEXT("%02d:%02d"),
+		Snapshot.SecondsRemaining / 60, Snapshot.SecondsRemaining % 60));
+	TSharedRef<STextBlock> ClockValueText = Text(ClockValue, 15, Ink, true);
+	if (OutClockText)
+	{
+		*OutClockText = ClockValueText;
+	}
 	return Surface(SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1).VAlign(VAlign_Center)
 		[Text(LOCTEXT("Sector", "Training grounds"), 20, Ink, true)]
@@ -183,7 +198,7 @@ TSharedRef<SWidget> StatusBar(const FFieldMatchSnapshot& Snapshot)
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 26, 0)
 		[Stat(LOCTEXT("Phase", "PHASE"), PhaseLabel(Snapshot.Phase), Accent)]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 26, 0)
-		[Stat(LOCTEXT("Time", "TIME LEFT"), FText::FromString(FString::Printf(TEXT("%02d:%02d"), Snapshot.SecondsRemaining / 60, Snapshot.SecondsRemaining % 60)))]
+		[StatWidget(LOCTEXT("Time", "TIME LEFT"), ClockValueText)]
 		+ SHorizontalBox::Slot().AutoWidth()
 		[Stat(LOCTEXT("Gold", "GOLD"), FText::AsNumber(Snapshot.Gold))], Panel, FMargin(16, 10));
 }
@@ -299,7 +314,7 @@ TSharedRef<SWidget> BattalionList(const FFieldMatchSnapshot& Snapshot, const FGu
 				}))
 		]
 	];
-	if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled())) ||
+	if ((!Snapshot.bDetailsAuthorized && !(GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode()))) ||
         Snapshot.Battalions.IsEmpty())
 	{
 		List->AddSlot().AutoHeight()[Text(LOCTEXT("NoVisibleBattalions", "No visible battalions"), 11, Muted)];
@@ -467,7 +482,7 @@ FText ConditionLabel(const EFieldUnitCondition Condition)
 TSharedRef<SWidget> BattalionDetails(const FFieldMatchSnapshot& Snapshot, const FGuid& SelectedBattalion,
 	UFieldMatchSession* Session, const FOnClicked& UpgradeHandler, const AFieldGameMode* GameMode)
 {
-	if (!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsM2FullMapDebugEnabled()))
+	if (!Snapshot.bDetailsAuthorized && !(GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode())))
 	{
 		return Surface(Text(LOCTEXT("DetailsRevoked", "Unit details unavailable"), 14, Muted, true), Panel, FMargin(12));
 	}
@@ -696,24 +711,28 @@ TSharedRef<SWidget> BuildLayout(const FFieldMatchSnapshot& Snapshot, AFieldPlaye
 	const FOnClicked& RefreshShopHandler,
 	const FOnClicked& UpgradeHandler,
 	const FOnClicked& TrenchHandler, const FOnClicked& WireHandler, const FOnClicked& AntiPersonnelMineHandler,
-	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler)
+	const FOnClicked& AntiTankMineHandler, const FOnClicked& AirSupportHandler,
+	TSharedPtr<STextBlock>* OutClockText)
 {
     const AFieldGameMode* GameMode = Controller && Controller->GetWorld()
         ? Controller->GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
+    const bool bWatching = GameMode && GameMode->IsSingleRoundMode() &&
+        Snapshot.Phase == EFieldMatchPhase::Spectating;
 	return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
 		+ SOverlay::Slot().Padding(12)
 		[
 			SNew(SVerticalBox).Visibility(EVisibility::SelfHitTestInvisible)
-			+ SVerticalBox::Slot().AutoHeight()[StatusBar(Snapshot)]
+			+ SVerticalBox::Slot().AutoHeight()[StatusBar(Snapshot, OutClockText)]
 			+ SVerticalBox::Slot().FillHeight(1).Padding(0, 8)
 			[
 				SNew(SHorizontalBox).Visibility(EVisibility::SelfHitTestInvisible)
 				+ SHorizontalBox::Slot().FillWidth(0.19f)
 				[BattalionList(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Controller, GameMode)]
 				+ SHorizontalBox::Slot().FillWidth(0.57f).VAlign(VAlign_Top)
-				[EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
+				[bWatching ? SNullWidget::NullWidget : EquipmentShopPanel(Snapshot, Controller, RefreshShopHandler)]
 				+ SHorizontalBox::Slot().FillWidth(0.24f)
-				[BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler, GameMode)]
+				[bWatching && !Controller->GetSelectedBattalionId().IsValid() ? SNullWidget::NullWidget :
+					BattalionDetails(Snapshot, Controller ? Controller->GetSelectedBattalionId() : FGuid(), Session, UpgradeHandler, GameMode)]
 			]
 			+ SVerticalBox::Slot().AutoHeight()[ActionBar(Snapshot, Session && Session->IsMatchComplete(), ReadyHandler, RestartSingleRoundHandler, TrenchHandler, WireHandler,
 				AntiPersonnelMineHandler, AntiTankMineHandler, AirSupportHandler)]
@@ -763,6 +782,7 @@ void AFieldHud::BeginPlay()
 			if (MatchSession.IsValid())
 			{
 				MatchChangedHandle = MatchSession->OnChanged().AddUObject(this, &ThisClass::HandleMatchChanged);
+				ClockChangedHandle = MatchSession->OnClockChanged().AddUObject(this, &ThisClass::HandleClockChanged);
 			}
 		}
 
@@ -775,7 +795,7 @@ void AFieldHud::BeginPlay()
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiTankMineClicked),
-			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked));
+			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked), &ClockText);
 		Viewport->AddViewportWidgetForPlayer(Player, Layout.ToSharedRef(), 0);
 	}
 }
@@ -785,6 +805,7 @@ void AFieldHud::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (MatchSession.IsValid())
 	{
 		MatchSession->OnChanged().Remove(MatchChangedHandle);
+		MatchSession->OnClockChanged().Remove(ClockChangedHandle);
 	}
 	if (FieldController.IsValid())
 	{
@@ -838,10 +859,10 @@ void AFieldHud::DrawHUD()
         DrawText(ReasonLine, FLinearColor(0.92f, 0.93f, 0.95f, 1.f), 32.f, 65.f, nullptr, 1.0f);
     }
     const AFieldGameMode* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AFieldGameMode>() : nullptr;
-    if (GameMode && GameMode->IsM2FullMapDebugEnabled())
+    if (GameMode && GameMode->IsSingleRoundMode() && GameMode->IsM2PresentationEnabled() &&
+        Snapshot.Phase == EFieldMatchPhase::Spectating)
     {
-        DrawText(TEXT("FULL MAP DEBUG - UNFILTERED"), FLinearColor(1.f, 0.12f, 0.08f, 1.f),
-            FMath::Max(24.f, Canvas->ClipX - 420.f), 24.f, nullptr, 1.15f);
+        DrawM2Spectator(*GameMode, Snapshot);
     }
 	const TArray<FFieldIntelSnapshot>& Markers = Snapshot.Phase == EFieldMatchPhase::Spectating
 		? Snapshot.VisibleIntel : Snapshot.HistoricalIntel;
@@ -874,17 +895,20 @@ void AFieldHud::DrawHUD()
 			}
 		}
 	}
-	for (const FFieldIntelSnapshot& Marker : Markers)
+	if (!GameMode || !GameMode->IsSingleRoundMode())
 	{
-		FVector2D Screen;
-		if (Controller->ProjectWorldLocationToScreen(Marker.Location, Screen))
+		for (const FFieldIntelSnapshot& Marker : Markers)
 		{
-            const FLinearColor ContactColor = Marker.bLastKnown
-                ? FLinearColor(0.55f, 0.62f, 0.68f, 0.75f) : MarkerColor;
-			DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
+			FVector2D Screen;
+			if (Controller->ProjectWorldLocationToScreen(Marker.Location, Screen))
+			{
+				const FLinearColor ContactColor = Marker.bLastKnown
+					? FLinearColor(0.55f, 0.62f, 0.68f, 0.75f) : MarkerColor;
+				DrawText(Marker.Label.ToString(), ContactColor, Screen.X, Screen.Y, nullptr, 1.1f);
+			}
 		}
 	}
-	if (Snapshot.bDetailsAuthorized || (GameMode && GameMode->IsM2FullMapDebugEnabled()))
+	if (Snapshot.bDetailsAuthorized || (GameMode && (GameMode->IsM2FullMapDebugEnabled() || GameMode->IsSingleRoundMode())))
 	{
 		for (const FFieldBattalionSnapshot& Battalion : Snapshot.Battalions)
 		{
@@ -943,7 +967,8 @@ void AFieldHud::DrawHUD()
 		}
 	for (const FFieldBattalionOrderSnapshot& Committed : Snapshot.CommittedBattalionOrders)
 	{
-		if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Committed.BattalionId))) continue;
+		if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode())) ||
+			(GameMode && !GameMode->IsBattalionVisibleToObserver(Committed.BattalionId))) continue;
             FVector2D SavedScreen;
 		if (!Controller->ProjectWorldLocationToScreen(Committed.TargetLocation, SavedScreen))
 		{
@@ -961,7 +986,8 @@ void AFieldHud::DrawHUD()
 	}
 		for (const FFieldBattalionOrderSnapshot& Draft : Snapshot.DraftBattalionOrders)
 		{
-			if (!Snapshot.bDetailsAuthorized || (GameMode && !GameMode->IsBattalionVisibleToObserver(Draft.BattalionId))) continue;
+			if ((!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode())) ||
+				(GameMode && !GameMode->IsBattalionVisibleToObserver(Draft.BattalionId))) continue;
             FVector2D DraftScreen;
 			if (!Controller->ProjectWorldLocationToScreen(Draft.TargetLocation, DraftScreen))
 			{
@@ -981,7 +1007,7 @@ void AFieldHud::DrawHUD()
 	}
 	for (const FFieldSkillPreview& Preview : Snapshot.SkillPreviews)
 	{
-		if (Preview.bRemoved || !Snapshot.bDetailsAuthorized) continue;
+		if (Preview.bRemoved || (!Snapshot.bDetailsAuthorized && !(GameMode && GameMode->IsSingleRoundMode()))) continue;
 		FVector2D Screen;
 		if (Controller->ProjectWorldLocationToScreen(Preview.Location, Screen))
 		{
@@ -1025,9 +1051,20 @@ void AFieldHud::HandleMatchChanged()
 			FOnClicked::CreateUObject(this, &ThisClass::HandleWireClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiPersonnelMineClicked),
 			FOnClicked::CreateUObject(this, &ThisClass::HandleAntiTankMineClicked),
-			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked));
+			FOnClicked::CreateUObject(this, &ThisClass::HandleAirSupportClicked), &ClockText);
 		ViewportClient->AddViewportWidgetForPlayer(LocalPlayer.Get(), Layout.ToSharedRef(), 0);
 	}
+}
+
+void AFieldHud::HandleClockChanged()
+{
+	if (!ClockText.IsValid() || !MatchSession.IsValid())
+	{
+		return;
+	}
+	const int32 SecondsRemaining = MatchSession->GetSnapshot().SecondsRemaining;
+	ClockText->SetText(FText::FromString(FString::Printf(TEXT("%02d:%02d"),
+		SecondsRemaining / 60, SecondsRemaining % 60)));
 }
 
 void AFieldHud::HandleBattalionSelectionChanged(const FGuid BattalionId)
@@ -1106,6 +1143,7 @@ void AFieldHud::RemoveLayout()
 		ViewportClient->RemoveViewportWidgetForPlayer(LocalPlayer.Get(), Layout.ToSharedRef());
 	}
 	Layout.Reset();
+	ClockText.Reset();
 }
 
 #undef LOCTEXT_NAMESPACE

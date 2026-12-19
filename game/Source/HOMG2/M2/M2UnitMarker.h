@@ -36,6 +36,7 @@ public:
     bool IsObserverAuthorizedVisible() const { return bObserverAuthorizedVisible; }
     void ShowFiringPulse(float DurationSeconds);
     bool IsFiringPulseActive() const { return FiringPulseRemaining > 0.f; }
+    bool IsPresentationMoving() const { return bLastMoving; }
     bool IsPresentationIncapacitated() const;
     EUnitCondition GetPresentationCondition() const { return PresentationCondition; }
     FString GetPresentationStatusText() const { return PresentationStatusText; }
@@ -49,7 +50,7 @@ protected:
 private:
     void HandleModelChanged(FGuid ChangedMemberId);
     void Refresh();
-    void RefreshPresentation(bool bIsMoving);
+    void RefreshPresentation(bool bIsMoving, const FString& BehaviorStatus);
     void RefreshStatusLabel();
     void UpdateLabelsFacingCamera();
 
