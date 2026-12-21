@@ -509,7 +509,15 @@ bool ACombatBattleSimulation::RunSupportTest()
     Units[0].Foot=RangeOrigin+FVector(5000.,1100.,0);
     Verify(FVector::Dist2D(Units[0].Foot,NearWall.End)>1155. && !AlliesSafe(NearWall),
         TEXT("friendly safety checks the actual forecast impact before a near-target wall"));
+    Units[0].Foot=Initial[0].Foot;
+    TArray<FVector> Sectors;
+    SampleRocketReach(3,32,Sectors);
+    const FVector BehindWall=RangeOrigin+FVector(9000.,0.,0.);
+    Verify(Sectors.Num()==32 && FVector::Dist2D(RangeOrigin,Sectors[0])<=5000. &&
+        IssueRocketStrike(0,{3},BehindWall).Check==ERocketCheck::Blocked && !Units[3].Strike.Active(),
+        TEXT("preview perimeter and click reject a wall before the designated point"));
     NearTargetPanel->DestroyComponent();
+    Verify(CheckRocketStrike(0,{3},BehindWall).Valid(),TEXT("destroyed obstruction opens a strike direction"));
 
     OpenFirePosition();
     auto Crossing=NearWall;
@@ -541,6 +549,171 @@ bool ACombatBattleSimulation::RunSupportTest()
         TEXT("RPG damage decreases continuously across the enlarged ten metre radius"));
     Verify(Units[10].Suppression>0.f,
         TEXT("RPG suppression reaches beyond the damaging radius"));
+
+    // The designation is a single inventory transaction, independent of the
+    // ordinary order, support contacts and whether a launch pose is interrupted.
+    const FVector Mark=RangeOrigin+FVector(14000.,0.,0.);
+    const auto QuietRange=[&]()
+    {
+        OpenFirePosition();
+        Q={};
+        auto& F=Units[3];
+        F.Order={ECombatOrder::Move,RangeOrigin+FVector(0.,1000.,0.),RangeOrigin+FVector(0.,1000.,0.)};
+    };
+    QuietRange();
+    Verify(!IssueRocketStrike(0,{0,7,10,INDEX_NONE},Mark).Valid() &&
+        !IssueRocketStrike(1,{3},Mark).Valid(),TEXT("rocket command requires a friendly active heavy"));
+    Verify(CheckRocketStrike(0,{3},RangeOrigin+FVector(2449.,0,0)).Check==ERocketCheck::TooClose &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(2450.,0,0)).Valid() &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(32000.,0,0)).Valid() &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(32001.,0,0)).Check==ERocketCheck::TooFar,
+        TEXT("strike and launcher use the same inclusive 24.5 to 320 metre band"));
+    Verify(!CheckRocketStrike(0,{3},Mark+FVector(0.,0.,320.)).Valid() &&
+        !Units[3].Strike.Active() && Unspent(),TEXT("preview cannot snap a roof onto the ground or consume a round"));
+    Units[3].Kit.Rounds=0;
+    Verify(IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Empty && !Units[3].Strike.Active(),
+        TEXT("empty launcher cannot accept a task"));
+    QuietRange();
+    Units[0].Foot=Mark+FVector(0.,900.,0.);
+    Verify(IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Friendly &&
+        !Units[3].Strike.Active(),TEXT("friendly in intended footprint prevents designation"));
+    QuietRange();
+    SecondHeavy();
+    Units[OtherHeavy].Suppression=80.f;
+    const TArray<int32> Selected{OtherHeavy,3,3,1,10};
+    const auto Preview=CheckRocketStrike(0,Selected,Mark);
+    const auto Chosen=IssueRocketStrike(0,Selected,Mark);
+    Verify(Preview.Valid() && Preview.Shooter==Chosen.Shooter && Chosen.Shooter==3 &&
+        !Units[OtherHeavy].Strike.Active() && Units[3].Strike.Target==Mark && Unspent(),
+        TEXT("mixed selection and preview agree on exactly one available gunner"));
+    Verify(IssueRocketStrike(0,Selected,Mark).Check==ERocketCheck::Assigned && !Units[OtherHeavy].Strike.Active(),
+        TEXT("a repeated mixed selection cannot fan out onto the second heavy"));
+    Verify(IssueRocketStrike(0,{3},Mark+FVector(0.,2300.,0.)).Check==ERocketCheck::Assigned &&
+        Units[3].Strike.Target==Mark,TEXT("second click cannot replace or queue another strike"));
+    const auto SavedOrder=Units[3].Order;
+    PlanSupport(0);
+    Verify(Units[3].Pending.IsPlayerStrike() && Units[3].Pending.Beneficiary==INDEX_NONE &&
+        Units[3].Pending.RocketAim==Mark && Units[3].Kit.Rounds==8,
+        TEXT("no sighting or live enemy required, windup reserves without spending"));
+    Release();
+    Verify(!Units[3].Strike.Active() && Units[3].Strike.LastLaunch==Time &&
+        Projectiles.Num()==1 && Projectiles[0].IsPlayerStrike() && Projectiles[0].RocketAim==Mark &&
+        Units[3].Kit.Rounds==7 && Units[OtherHeavy].Kit.Rounds==8,
+        TEXT("one actual launch consumes one task and one rocket"));
+    Time+=.55f;
+    TickOrdnance();
+    Projectiles.Reset();
+    for(int32 I=0;I<40;++I){Time+=.2f; PlanSupport(0); TickOrdnance();}
+    Verify(Units[3].Order.Kind==SavedOrder.Kind && Units[3].Order.Slot==SavedOrder.Slot &&
+        Units[3].Order.Anchor==SavedOrder.Anchor && Units[3].Kit.Rounds==7 && Projectiles.IsEmpty(),
+        TEXT("ordinary move intent retained, no automatic second shot at an empty designation"));
+    Verify(IssueRocketStrike(0,{3},Mark).Valid(),TEXT("a new click can order another strike after launch"));
+    PlanSupport(0);
+    Release();
+    Verify(Units[3].Kit.Rounds==6 && Projectiles.Num()==1,TEXT("second explicit task spends exactly one more"));
+
+    // Do not promise the last round if a normal autonomous launch is already
+    // winding up. A new task must not consume or cancel that older throw.
+    OpenFirePosition();
+    PlanSupport(0);
+    Units[3].Kit.Rounds=1;
+    Verify(Units[3].Pending.IsRocket() && !Units[3].Pending.IsPlayerStrike() &&
+        IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Empty && !Units[3].Strike.Active(),
+        TEXT("an autonomous launch has priority over double booking its last round"));
+    Units[3].Kit.Rounds=8;
+    Verify(IssueRocketStrike(0,{3},Mark).Valid() && !Units[3].Pending.IsPlayerStrike(),
+        TEXT("another round can be designated while autonomous launch is pending"));
+    Release();
+    Verify(Units[3].Kit.Rounds==7 && Units[3].Strike.Target==Mark && Units[3].Strike.LastLaunch<0.f,
+        TEXT("an earlier autonomous release cannot complete a new player designation"));
+    QuietRange();
+    SecondHeavy();
+    Units[3].Kit.Rounds=0;
+    Verify(IssueRocketStrike(0,Selected,Mark).Shooter==OtherHeavy && Units[OtherHeavy].Strike.Active(),
+        TEXT("selection skips an empty launcher and assigns a loaded one"));
+    Units[3].Kit.Rounds=8;
+    Verify(IssueRocketStrike(0,{3},Mark).Valid() && Units[OtherHeavy].Strike.Active(),
+        TEXT("separate commands to individual heavies are independent"));
+    CancelRocketStrike(0,OtherHeavy);
+    Verify(Units[3].Strike.Active() && !Units[OtherHeavy].Strike.Active() && Unspent(),
+        TEXT("cancelling one selected owner leaves the other assignment intact"));
+
+    QuietRange();
+    Units[3].Kit.Rounds=1;
+    Units[3].Pressure.CloseUntil=Time+3.f;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1 &&
+        Units[3].Foot==RangeOrigin && !Units[3].HasRoute(),TEXT("close pressure never forces a rush or a launch"));
+    Time+=3.1f;
+    Q.Helper=3;
+    PlanSupport(0);
+    Verify(!Units[3].Throwing() && Units[3].Strike.Active(),TEXT("strike waits for rescue duty"));
+    Q.Helper=INDEX_NONE;
+    PlanSupport(0);
+    Verify(Units[3].Pending.IsPlayerStrike(),TEXT("last round is available to a deliberate player command"));
+    Units[3].Suppression=85.f;
+    Time+=.1f;
+    TickOrdnance();
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1,
+        TEXT("danger aborts a windup before release, retaining the command"));
+    Units[3].Suppression=0.f;
+    Time+=2.f;
+    PlanSupport(0);
+    Units[0].Foot=Mark;
+    Release();
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1 && Projectiles.IsEmpty(),
+        TEXT("friend arriving at release postpones the same task"));
+    Units[0].Foot=Initial[0].Foot;
+    Time+=2.f;
+    PlanSupport(0);
+    Release();
+    Verify(Projectiles.Num()==1 && Units[3].Kit.Rounds==0 && !Units[3].Strike.Active(),
+        TEXT("safe retry releases once even after multiple interruptions"));
+
+    QuietRange();
+    Units[3].Order.Kind=ECombatOrder::Attack;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    CancelRocketStrike(0,3);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active() && Units[3].Order.Attacking(),
+        TEXT("cancel just the queued strike while preserving the attack order"));
+    QuietRange();
+    Units[3].Order={};
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    IssueOrder(0,{3},ECombatOrder::Auto,FVector::ZeroVector);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active(),TEXT("return to AI cancels an unreleased strike even without movement orders"));
+    QuietRange();
+    Units[3].Position={};
+    Units[3].Path={SavedOrder.Slot};
+    Units[3].Move=FVector(0.,310.,0.);
+    Units[3].Action=EA::Move;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Release();
+    Verify(Units[3].Kit.Rounds==7 && Units[3].Foot==RangeOrigin && Units[3].HasRoute() &&
+        Units[3].Path[0]==SavedOrder.Slot,TEXT("unopposed movement can pause briefly without redirecting the path"));
+    QuietRange();
+    Units[3].Position={};
+    Units[3].Action=EA::Move;
+    Units[3].Pressure.bLocalDanger=true;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Verify(Unspent() && Units[3].Strike.Active(),TEXT("exposed gunner under threat does not stop moving to shoot"));
+    QuietRange();
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Units[3].Health=0;
+    DownFighter(Units[3],Mark);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active(),TEXT("incapacitation clears a pending strike with no ammo loss"));
+    QuietRange();
+    IssueRocketStrike(0,{3},Mark);
+    ClearOrdnance();
+    Verify(!Units[3].Strike.Active(),TEXT("no player strike survives a round boundary"));
 
     RangeFloor->DestroyComponent();
 

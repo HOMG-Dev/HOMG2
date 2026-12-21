@@ -159,7 +159,11 @@ ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int
     for(int32 I=0;I<Members.Num();++I)
     {
         auto& F=Units[Members[I]];
-        if(Kind==ECombatOrder::Auto && !F.Order.Active())continue;
+        if(Kind==ECombatOrder::Auto)
+        {
+            CancelRocketStrike(Side,F.Id);
+            if(!F.Order.Active())continue;
+        }
         F.Order={Kind,Anchor,Slots.IsEmpty()?FVector::ZeroVector:Slots[Allocation[I]],Objective};
         F.bOverwatch=false;
         F.SearchUntil=0;

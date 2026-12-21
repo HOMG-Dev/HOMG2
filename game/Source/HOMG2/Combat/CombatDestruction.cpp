@@ -15,6 +15,8 @@ namespace CombatFracture
 using EKind=ECombatStructure;
 using FProc=TWeakObjectPtr<UProceduralMeshComponent>;
 enum EFinish { Stone, Wood, Iron, Plaster, Roof, Brick };
+#include "CombatMasonry.inl"
+#include "CombatWallFall.inl"
 
 struct FPart
 {
@@ -28,6 +30,7 @@ struct FPart
     float Damage=0;
     bool Gone=false;
     TArray<int32> PatchSlots;
+    TArray<FWallSite> Walls;
 
     void Show(bool Visible)
     {
@@ -82,7 +85,7 @@ struct FRuin
     float Damage=0;
 };
 
-static bool Closest(const FSections& Mesh,FVector Origin,FVector& Point,double& Distance,double Floor,bool& Vertical)
+static bool Closest(const FSections& Mesh,FVector Origin,FVector& Point,double& Distance,double Floor,FVector& Normal)
 {
     double Best=FMath::Square(Distance);
     bool Found=false;
@@ -99,7 +102,10 @@ static bool Closest(const FSections& Mesh,FVector Origin,FVector& Point,double& 
             const FVector P=FMath::ClosestPointOnTriangleToPoint(Origin,A.Position,B.Position,C.Position);
             const double D=FVector::DistSquared(P,Origin);
             if(D>=Best)continue;
-            Best=D;Point=P;Vertical=FMath::Abs(A.Normal.Z)<.65;Found=true;
+            Best=D;Point=P;Found=true;
+            Normal=A.Normal.GetSafeNormal();
+            // The convex shell has outward normals. An embedded explosive
+            // can lie inside it, and must not invert the cut toward free air.
         }
     }
     Distance=FMath::Sqrt(Best);
@@ -108,12 +114,15 @@ static bool Closest(const FSections& Mesh,FVector Origin,FVector& Point,double& 
 
 static void Carve(FSections& Sections,const FCut& Cut,double Floor,FSections* Detached=nullptr)
 {
-    FSection Outside,Inside,Reveal;
+    FSection Outside,Reveal;
     for(auto& Pair:Sections)
+    {
+        FSection Inside;
         Subtract(Pair.Value,Cut,Floor,Outside,Inside,Reveal);
+        if(Detached && Inside.ProcIndexBuffer.Num())Detached->Add(Pair.Key,MoveTemp(Inside));
+    }
     if(!Outside.ProcIndexBuffer.IsEmpty())Sections.Add(-1000-Sections.Num(),MoveTemp(Outside));
-    if(Detached && !Inside.ProcIndexBuffer.IsEmpty())Detached->Add(-2000-Detached->Num(),MoveTemp(Inside));
-    if(!Reveal.ProcIndexBuffer.IsEmpty())Sections.Add(-3000-Sections.Num(),MoveTemp(Reveal));
+    if(Detached && Reveal.ProcIndexBuffer.Num())Detached->Add(-3000-Sections.Num(),MoveTemp(Reveal));
 }
 }
 
@@ -127,6 +136,7 @@ struct FCombatDestructionState
     TArray<FProc> Remains;
     TMap<const UInstancedStaticMeshComponent*,TMap<int32,FProc>> Cutaways;
     TArray<FDebris> Motion;
+    TArray<FWallBatch> Crumbling;
     TArray<FTreeFall> Falls;
     TArray<FRuin> Ruins;
     TSet<int32> Modified;
@@ -186,6 +196,7 @@ struct FCombatDestructionState
     }
 
     void Scatter(FVector Centre,FVector Origin,double Floor,int Finish,bool Large,float Now,FRandomStream& R);
+    void LaunchBrick(FPart& Source,FBrickPiece& Piece,FRandomStream& R,bool Breach);
     void LaunchDetached(const FSections& Pieces,FVector Pivot,FVector Origin,float Now,FRandomStream& R,
         float Lift=95.f,bool Solid=false);
     void Collapse(int32 HouseId,const FCombatBlast& Blast,FRandomStream& R,const TArray<FCombatFighter>& People,
@@ -433,7 +444,7 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
         const double Alt=FMath::Max(0.,P.Box.Min.Z-Base.Z);
         const bool Draw=FApp::CanEverRender() && !IsRunningCommandlet();
         // Consume the same random sequence with rendering disabled.
-        const int Columns=FMath::Clamp(FMath::RoundToInt(House.Local.GetSize().X/650.),2,6);
+        const int Columns=FMath::Clamp(FMath::RoundToInt(House.Local.GetSize().X/340.),2,12);
         const int Rows=House.Local.GetSize().Y>810.?2:1;
         const int Num=Columns*Rows;
         const FVector Axis=T.TransformVectorNoScale(FVector(1.,R.FRandRange(-.17,.17),.055));
@@ -445,13 +456,30 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
         if(Draw)
         {
             const auto Original=Geometry(P);
+            FSections Facades;
+            FRandomStream Local(uint32(GetTypeHash(P.Box.Min))^uint32(R.GetCurrentSeed()));
+            TMap<int32,TArray<FWallChip>> Fragments;
             for(const auto& Pair:Original)
             {
                 const auto& V=Pair.Value.ProcVertexBuffer;
                 const auto& Ind=Pair.Value.ProcIndexBuffer;
+                const bool Finish=Pair.Key<0 || (Pair.Key<64 && (P.Profile.WallMaterials & (uint64(1)<<Pair.Key))!=0);
                 for(int J=0;J<Ind.Num();J+=3)
                 {
                     const auto& A=V[Ind[J]];const auto& E=V[Ind[J+1]];const auto& C=V[Ind[J+2]];
+                    if(Finish && FMath::Abs(A.Normal.Z)<.08 && FMath::Max3(A.Position.Z,E.Position.Z,C.Position.Z)>Base.Z+43.)
+                    {
+                        const FVector Pos=T.InverseTransformPosition((A.Position+E.Position+C.Position)/3.);
+                        const FVector N=T.InverseTransformVectorNoScale(A.Normal);
+                        const auto Size=House.Local.GetExtent();
+                        const bool FacingX=FMath::Abs(N.X)>.985 && FMath::Abs(Pos.X)>Size.X-95.;
+                        const bool FacingY=FMath::Abs(N.Y)>.985 && FMath::Abs(Pos.Y)>Size.Y-215.;
+                        if((FacingX || FacingY) && Pos.Dot(N)>0.)
+                        {
+                            BatchWall(A,E,C,Facades.FindOrAdd(Pair.Key),Fragments.FindOrAdd(Pair.Key),B.Origin,Base,B.Born,Local);
+                            continue;
+                        }
+                    }
                     const double Min=FMath::Min3(A.Position.Dot(Axis),E.Position.Dot(Axis),C.Position.Dot(Axis));
                     const double Max=FMath::Max3(A.Position.Dot(Axis),E.Position.Dot(Axis),C.Position.Dot(Axis));
                     const int Begin=FMath::Clamp(FMath::FloorToInt((Min-Zero)/Step),0,Columns-1);
@@ -472,6 +500,21 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
                     }
                 }
             }
+            auto* Wall=Publish(Owner,Facades,[&](int Slot){return Surface(P,Slot);},false,TEXT("Combat.WallChips"));
+            if(Wall)
+            {
+                Remains.Add(Wall);
+                int Section=0,Count=0;
+                for(auto& Pair:Facades)
+                {
+                    auto& Chips=Fragments.FindChecked(Pair.Key);
+                    Count+=Chips.Num();
+                    auto& Batch=Crumbling.AddDefaulted_GetRef();
+                    Batch.Mesh=Wall;Batch.Section=Section++;Batch.Last=B.Born;
+                    Batch.Chips=MoveTemp(Chips);
+                }
+                if(Trace)UE_LOG(LogCombat,Display,TEXT("fracture wall batch %s shards=%d"),*P.Source->GetStaticMesh()->GetName(),Count);
+            }
         }
         if(P.Patch.IsValid())P.Patch->DestroyComponent();
         for(int K=0;K<Num;++K)
@@ -488,7 +531,11 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
             if(!Draw)continue;
             auto* Mesh=Publish(P.Source->GetOwner(),Bins[K],[&](int Slot){return Surface(P,Slot);},
                 false,TEXT("Combat.Falling"),false,Pivot);
-            if(Mesh)Motion.Add({Mesh,Pivot,Drift,SpinAxis,Angle,Drop,0.,Start,Duration,false,true,true});
+            if(Mesh)
+            {
+                Remains.Add(Mesh);
+                Motion.Add({Mesh,Pivot,Drift,SpinAxis,Angle,Drop,0.,Start,Duration,false,true,true});
+            }
         }
     }
 
@@ -539,23 +586,24 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
             FSections Stump;
             // Fractured silhouette: offset courses with one torn end, mortar
             // core and exposed brick on both faces, plus a sloping apron.
-            const int High=R.RandRange(1,4);
+            const int Columns=FMath::Max(4,FMath::RoundToInt(2.*W/FWallSite::Width));
+            const int High=R.RandRange(1,Columns-2);
             const int Lean=R.RandRange(0,1)?1:-1;
             const int BaseTone=R.RandRange(105,164);
-            Block(Stump.FindOrAdd(Stone),World+FVector(0,0,H*.4-6.),FVector(W*.92,27,H*.4+10.),Q,
+            Block(Stump.FindOrAdd(Stone),World+FVector(0,0,H*.4-6.),FVector(W*.92,14,H*.4+10.),Q,
                 FColor(BaseTone,BaseTone-7,BaseTone-16),R,.14);
-            for(int Col=0;Col<6;++Col)
+            for(int Col=0;Col<Columns;++Col)
             {
-                const double Offset=W*((Col+.5)*2./6.-1.);
-                const double Crest=H+R.FRandRange(-10.f,14.f)-FMath::Abs(Col-High)*8.+Lean*(Col-2)*3.;
+                const double Offset=W*((Col+.5)*2./Columns-1.);
+                const double Crest=H+R.FRandRange(-10.f,14.f)-FMath::Abs(Col-High)*4.+Lean*(Col-Columns*.5)*1.6;
                 const double Top=FMath::Max(H*.68,Crest);
-                const int Courses=FMath::CeilToInt(Top/19.);
+                const int Courses=FMath::CeilToInt(Top/FWallSite::Height);
                 for(int Row=0;Row<Courses;++Row)
                 {
-                    const FVector C=World+Q.RotateVector(FVector(Offset+((Row%2)-.5)*9.,R.FRandRange(-4,4),9.+Row*18.));
+                    const FVector C=World+Q.RotateVector(FVector(Offset+((Row%2)-.5)*9.,R.FRandRange(-4,4),4.+Row*FWallSite::Height));
                     const int Shade=R.RandRange(106,202);
                     const FQuat Tilt=Q*FRotator(R.FRandRange(-6,6),R.FRandRange(-6,6),R.FRandRange(-5,5)).Quaternion();
-                    Block(Stump.FindOrAdd(Brick),C,FVector(W/6.+2.,34.,10.5),Tilt,FColor(Shade,Shade-10,Shade-21),R,.18);
+                    Block(Stump.FindOrAdd(Brick),C,FVector(W/Columns+.65,17.,4.7),Tilt,FColor(Shade,Shade-10,Shade-21),R,.18);
                 }
             }
             for(int J=0;J<42;++J)
@@ -563,7 +611,7 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
                 const double X0=R.FRandRange(-W,W),Y0=R.FRandRange(-82.f,82.f);
                 const double Z=R.FRandRange(4.f,22.f)+(1.-FMath::Abs(Y0)/82.)*R.FRandRange(2,55);
                 const FVector C=World+Q.RotateVector(FVector(X0,Y0,Z));
-                Block(Stump.FindOrAdd(J%3?Stone:Plaster),C,FVector(R.FRandRange(14,39),23,15),
+                Block(Stump.FindOrAdd(J%3?Stone:Plaster),C,FVector(R.FRandRange(5,13),9,6),
                     FRotator(R.FRandRange(-44,44),R.FRandRange(0,180),R.FRandRange(-42,42)).Quaternion(),FColor(163,151,142),R,.36);
             }
             auto* Mesh=Debris(Stump,true);
@@ -623,7 +671,7 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
     for(int I=0;I<Amount;++I)
     {
         const int Mat=I%17==0?Wood:(I%7==0?Roof:(I%3?Stone:Brick));
-        const double Size=R.FRandRange(7,33);
+        const double Size=R.FRandRange(5,Mat==Brick?9:22);
         FVector L(R.FRandRange(-X,X),R.FRandRange(-Y,Y),R.FRandRange(0,6));
         const double Edge=FMath::Max(FMath::Abs(L.X/X),FMath::Abs(L.Y/Y));
         if(Edge>.76)L.Z+=R.FRandRange(1,14);
@@ -641,6 +689,9 @@ void FCombatDestructionState::Collapse(int32 Id,const FCombatBlast& B,FRandomStr
 FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,int32 Seed,const TArray<FCombatFighter>& People)
 {
     FCombatGeometryChange Change;
+#if WITH_EDITOR
+    LastBrickCount=0;LargestBrickCm=0.;
+#endif
     if(!State || B.Kind==ECombatPayload::Smoke)return Change;
     auto& S=*State;
     const bool Rocket=B.Kind==ECombatPayload::RPG;
@@ -672,6 +723,25 @@ FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,
         Ruin.Mesh->DestroyComponent();
         S.Scatter(Ruin.Box.GetCenter(),B.Origin,Ruin.Box.Min.Z+6.,Stone,true,B.Born,R);
     }
+    // Claim at most one directly hit face for this explosion. Choose it
+    // against the pre-edit mesh, so a second section on the far side of a
+    // corner cannot receive a free strike from the same rocket.
+    int WallId=INDEX_NONE;
+    double WallGap=39.;
+    FVector Contact=B.Origin,SurfaceNormal=B.Normal;
+    FSections ContactMesh;
+    if(Rocket)for(int Id:Hits)
+    {
+        const auto& P=S.Parts[Id];
+        const auto Type=P.Profile.Type;
+        if(Type!=EKind::Building && Type!=EKind::Masonry && Type!=EKind::Panel)continue;
+        if(P.Gone || !P.Source.IsValid() || P.Box.ComputeSquaredDistanceToPoint(B.Origin)>WallGap*WallGap)continue;
+        auto Mesh=S.Geometry(P);
+        const double Floor=Type==EKind::Building?P.Pose.GetLocation().Z+48.:-UE_BIG_NUMBER;
+        if(!Closest(Mesh,B.Origin,Contact,WallGap,Floor,SurfaceNormal))continue;
+        ContactMesh=MoveTemp(Mesh);
+        WallId=Id;
+    }
     for(int Id:Hits)
     {
         auto& P=S.Parts[Id];
@@ -682,18 +752,23 @@ FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,
         const bool Cuttable=Building || Type==EKind::Panel || Type==EKind::Cable || Type==EKind::Masonry;
         FVector Hit=P.Box.GetClosestPointTo(B.Origin);
         double D=FVector::Dist(Hit,B.Origin);
-        bool Vertical=false;
+        FVector Normal=B.Normal;
         FSections Model;
         const double Floor=Building?Base.Z+48.:-UE_BIG_NUMBER;
         if(Cuttable)
         {
-            if(!Rocket && Type!=EKind::Cable)continue;
-            // A hit on the first floor must not break the next storey
-            // merely because the floor slabs share an XY footprint.
-            if(Building && D>138.)continue;
-            Model=S.Geometry(P);
-            D=Reach;
-            if(!Closest(Model,B.Origin,Hit,D,Floor,Vertical))continue;
+            if(Type==EKind::Cable)
+            {
+                Model=S.Geometry(P);
+                D=Reach;
+                if(!Closest(Model,B.Origin,Hit,D,Floor,Normal))continue;
+            }
+            else
+            {
+                if(Id!=WallId)continue;
+                Hit=Contact;Normal=SurfaceNormal;D=WallGap;
+                Model=MoveTemp(ContactMesh);
+            }
         }
         if(Type==EKind::Tree)
         {
@@ -712,49 +787,85 @@ FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,
         const double Force=1.-D/Reach;
         if(Cuttable)
         {
-            if((Building && D>138.) || (Type!=EKind::Cable && D>245.))continue;
-            const double Radius=(Type==EKind::Cable?185.:(Type==EKind::Masonry?114.:153.))*
-                FMath::Max(.38,1.-D/345.)*R.FRandRange(.90f,1.13f);
-            if(Type==EKind::Masonry)
+            if(Type==EKind::Masonry || Building || Type==EKind::Panel)
             {
-                // Brickwork is cumulative. The first two RPG hits only
-                // detach local brick triangles and leave the wall blocking.
-                P.Damage+=Force*.48f;
-                FSections Chips;
-                CollectNear(Model,Hit,Radius*.82,Chips);
-                if(!Chips.IsEmpty())S.LaunchDetached(Chips,Hit,B.Origin,B.Born,R,48.f,true);
-                if(!Rocket || P.Damage<1.f)
+                // Splash does not spend a hit on the next panel, floor or
+                // room behind the contact. Wall strikes and actual re-hits
+                // are evaluated against the previously clipped mesh.
+                FWallSite* Site=nullptr;
+                double Best=51.*51.;
+                for(auto& Existing:P.Walls)
                 {
-                    Change.Bounds+=FBox(Hit-FVector(Radius),Hit+FVector(Radius));
-                    if(S.Trace)UE_LOG(LogCombat,Display,TEXT("fracture masonry chip %s damage=%.2f"),
-                        *P.Source->GetStaticMesh()->GetName(),P.Damage);
+                    const auto Offset=B.Origin-Existing.Origin;
+                    const double Along=Offset.Dot(Existing.Normal);
+                    const double Across=(Offset-Existing.Normal*Along).SizeSquared();
+                    if(FMath::Abs(Along)>35. || Across>Best)continue;
+                    // A hit on a recessed return still counts toward the
+                    // patch, but a fresh orthogonal face has its own health.
+                    if(FMath::Abs(Normal.Dot(Existing.Normal))<.7 && Across>16.*16.)continue;
+                    Site=&Existing;Best=Across;
+                }
+                if(!Site)
+                {
+                    if(Normal.IsNearlyZero())continue;
+                    Site=&P.Walls.Emplace_GetRef(Hit,Normal);
+                }
+                if(Site->Stage>=3)
+                {
+                    if(Best<23.*23.)continue;
+                    // Subsequent shots at the rim start on fresh material.
+                    Site=&P.Walls.Emplace_GetRef(Hit,Normal);
+                }
+                ++Site->Stage;
+                int Removed=0;
+                auto Bricks=ExtractBricks(Model,*Site,R,Floor,Removed);
+                if(Bricks.IsEmpty())
+                {
+                    --Site->Stage;
+                    if(!Site->Stage)P.Walls.RemoveAtSwap(int(Site-P.Walls.GetData()));
                     continue;
                 }
+                const bool Open=Site->Stage>=3;
+                const auto Impact=Site->Origin;
+                double Largest=0.;
+#if WITH_EDITOR
+                LastBrickCount=Bricks.Num();
+#endif
+                for(auto& Piece:Bricks)
+                {
+                    Largest=FMath::Max(Largest,Bounds(Piece.Faces).GetSize().Length());
+                    S.LaunchBrick(P,Piece,R,Open);
+                }
+                S.Replace(Id,Model);
+                Change.Bounds+=FBox(Impact-FVector(85.),Impact+FVector(85.));
+                if(Open)Change.Access.Add(Impact);
+                if(Building)
+                {
+                    auto& H=S.Houses[P.Building];
+                    const double Span=H.Local.GetSize().X+H.Local.GetSize().Y;
+                    const double Capacity=FMath::Max(2.35,Span/840.)*P.Profile.Size;
+                    const double Height=Impact.Z-Base.Z;
+                    const double Level=Height<325.?1.:(Height<640.?.56:.28);
+                    const double Load=FMath::Abs(Site->Normal.Z)<.65?1.:.21;
+                    const double Loss=Site->Stage==1?.065:Site->Stage==2?.145:.79;
+                    H.Support+=Loss*Level*Load/Capacity;
+                    if(H.Support>=1.)Unstable.AddUnique(P.Building);
+                }
+#if WITH_EDITOR
+                LargestBrickCm=Largest;
+#endif
+                if(S.Trace)UE_LOG(LogCombat,Display,TEXT("masonry %s step=%d cells=%d pieces=%d max_cm=%.2f x=%.1f y=%.1f z=%.1f support=%.3f"),
+                    *P.Source->GetStaticMesh()->GetName(),Site->Stage,Removed,Bricks.Num(),Largest,
+                    Impact.X,Impact.Y,Impact.Z,Building?S.Houses[P.Building].Support:0.);
+                continue;
             }
+            const double Radius=185.*FMath::Max(.38,1.-D/345.)*R.FRandRange(.90f,1.13f);
             const FCut Cut(Hit,Radius,R);
             FSections Detached;
             Carve(Model,Cut,Floor,&Detached);
             if(!Detached.IsEmpty())S.LaunchDetached(Detached,Hit,B.Origin,B.Born,R,65.f,true);
             S.Replace(Id,Model);
             Change.Bounds+=FBox(Hit-FVector(Radius*1.55),Hit+FVector(Radius*1.55));
-            if(Type!=EKind::Cable)
-            {
-                Change.Access.Add(Hit);
-                S.Scatter(Hit,B.Origin,Building?Base.Z+40.:Hit.Z-FMath::Min(112.,Radius),Brick,true,B.Born,R);
-            }
-            if(Building)
-            {
-                auto& H=S.Houses[P.Building];
-                const double Span=H.Local.GetSize().X+H.Local.GetSize().Y;
-                const double Capacity=FMath::Max(2.35,Span/840.)*P.Profile.Size;
-                const double Height=Hit.Z-Base.Z;
-                const double Level=Height<325.?1.:(Height<640.?.56:.28);
-                const double Load=Vertical?1.:.21;
-                H.Support+=FMath::Square(Radius/150.)*Level*Load/Capacity;
-                if(H.Support>=1.)Unstable.AddUnique(P.Building);
-                if(S.Trace)UE_LOG(LogCombat,Display,TEXT("fracture breach %s radius=%.2f supportLoss=%.3f vertical=%d"),
-                    *P.Source->GetStaticMesh()->GetName(),Radius,H.Support,Vertical);
-            }
             continue;
         }
         double Power=0.;
@@ -871,6 +982,8 @@ void UCombatDestructionComponent::Animate(float Now)
 {
     if(!State)return;
     auto& S=*State;
+    for(int I=S.Crumbling.Num()-1;I>=0;--I)
+        if(S.Crumbling[I].Update(Now,GetWorld()->GetGravityZ()))S.Crumbling.RemoveAtSwap(I);
     for(int I=S.Falls.Num()-1;I>=0;--I)
     {
         const auto& F=S.Falls[I];
@@ -926,13 +1039,39 @@ bool UCombatDestructionComponent::Restore()
         if(P.Gone || !P.PatchSlots.IsEmpty())P.Show(true);
         if(P.Trunk>=0 && P.Gone && S.Trunks.IsValid())
             S.Trunks->UpdateInstanceTransform(P.Trunk,S.Upright[P.Trunk],true,true,true);
-        P.Damage=0;P.Gone=false;P.PatchSlots.Reset();P.Patch.Reset();
+        P.Damage=0;P.Gone=false;P.PatchSlots.Reset();P.Patch.Reset();P.Walls.Reset();
     }
     for(auto& H:S.Houses){H.Down=false;H.Support=0.;}
     for(auto& Log:S.Logs)if(Log.IsValid())Log->DestroyComponent();
     S.Logs.Reset();
-    S.Motion.Reset();S.Remains.Reset();S.Ruins.Reset();S.Falls.Reset();S.Modified.Reset();S.Felled.Reset();
+    S.Crumbling.Reset();S.Motion.Reset();S.Remains.Reset();S.Ruins.Reset();S.Falls.Reset();S.Modified.Reset();S.Felled.Reset();
     return true;
+}
+
+void FCombatDestructionState::LaunchBrick(FPart& Source,FBrickPiece& Piece,FRandomStream& R,bool Breach)
+{
+    const auto Box=Bounds(Piece.Faces);
+    const auto Pivot=Box.GetCenter();
+    const auto N=Piece.Outward;
+    const auto Out=N*R.FRandRange(118.,Breach?330.:205.)+R.VRand()*R.FRandRange(35.,124.)+
+        FVector(0,0,R.FRandRange(39.,Breach?174.:108.));
+    const auto Spin=R.VRand()*R.FRandRange(2.6,11.);
+    // No visual physics are needed for an accelerated match without a renderer.
+    // These small fragments never participate in tactical traces.
+    if(!FApp::CanEverRender() || IsRunningCommandlet())return;
+    const FVector E=Box.GetExtent().ComponentMax(FVector(1.35))*.86;
+    TArray<FVector> Hull;
+    for(int I=0;I<8;++I)Hull.Add(E*FVector(I&1?1.:-1.,I&2?1.:-1.,I&4?1.:-1.));
+    auto* Mesh=Publish(Owner,Piece.Faces,[&](int Slot){return Surface(Source,Slot);},
+        false,TEXT("Combat.Brick"),false,Pivot,&Hull);
+    if(!Mesh)return;
+    Remains.Add(Mesh);
+    Mesh->SetWorldLocation(Pivot+N*(Piece.Depth+.9),false,nullptr,ETeleportType::TeleportPhysics);
+    Mesh->SetLinearDamping(.11f);
+    Mesh->SetAngularDamping(.91f);
+    Mesh->SetSimulatePhysics(true);
+    Mesh->SetPhysicsLinearVelocity(Out);
+    Mesh->SetPhysicsAngularVelocityInRadians(Spin);
 }
 
 void FCombatDestructionState::LaunchDetached(const FSections& Pieces,FVector Pivot,FVector Origin,
@@ -951,6 +1090,7 @@ void FCombatDestructionState::LaunchDetached(const FSections& Pieces,FVector Piv
     const FVector Axis=R.VRand().GetSafeNormal();
     const double Drop=FMath::Max(0.,Start.Z-(Box.Min.Z-Lift*.28));
     const float Duration=FMath::Clamp(float(FMath::Sqrt(2.*FMath::Max(30.,Lift+Drop)/980.)),.35f,1.8f);
+    Remains.Add(Mesh);
     Motion.Add({Mesh,Pivot,Drift,Axis,R.FRandRange(.12f,.45f),Drop,Lift,Now,Duration,false,true,Solid});
 }
 

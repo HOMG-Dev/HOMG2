@@ -144,23 +144,6 @@ static FBox Bounds(const FSections& Sections)
     return Box;
 }
 
-static void CollectNear(const FSections& Source,FVector Centre,double Radius,FSections& Out)
-{
-    const double Limit=FMath::Square(Radius);
-    for(const auto& Pair:Source)
-    {
-        const auto& S=Pair.Value;
-        const auto& V=S.ProcVertexBuffer;
-        const auto& I=S.ProcIndexBuffer;
-        for(int32 N=0;N+2<I.Num();N+=3)
-        {
-            const FVector P=(V[I[N]].Position+V[I[N+1]].Position+V[I[N+2]].Position)/3.;
-            if(FVector::DistSquared(P,Centre)>Limit)continue;
-            Triangle(Out.FindOrAdd(Pair.Key),V[I[N]],V[I[N+1]],V[I[N+2]]);
-        }
-    }
-}
-
 static void Subtract(FSection& S,const FCut& Cut,double PreserveZ,FSection& OutsideReveal,
     FSection& Detached,FSection& InsideReveal)
 {
@@ -227,7 +210,7 @@ static void Subtract(FSection& S,const FCut& Cut,double PreserveZ,FSection& Outs
 
 static UProceduralMeshComponent* Publish(AActor* Owner,FSections& Sections,
     TFunctionRef<UMaterialInterface*(int32)> Material,bool Solid,FName Tag,
-    bool StartLive=true,FVector Pivot=FVector::ZeroVector)
+    bool StartLive=true,FVector Pivot=FVector::ZeroVector,const TArray<FVector>* Convex=nullptr)
 {
     if(Sections.IsEmpty())return nullptr;
     auto* Component=NewObject<UProceduralMeshComponent>(Owner,NAME_None,RF_Transient);
@@ -236,7 +219,7 @@ static UProceduralMeshComponent* Publish(AActor* Owner,FSections& Sections,
     Component->SetGenerateOverlapEvents(false);
     Component->SetVisibleInRayTracing(false);
     Component->bUseAsyncCooking=false;
-    Component->bUseComplexAsSimpleCollision=true;
+    Component->bUseComplexAsSimpleCollision=Convex==nullptr;
     Component->SetCollisionProfileName(Solid?TEXT("BlockAll"):TEXT("NoCollision"));
     Component->SetCollisionEnabled(Solid&&StartLive?ECollisionEnabled::QueryAndPhysics:ECollisionEnabled::NoCollision);
     Component->SetWorldLocation(Pivot);
@@ -256,6 +239,18 @@ static UProceduralMeshComponent* Publish(AActor* Owner,FSections& Sections,
         if(Index==Sections.Num()-1)Component->SetProcMeshSection(Index,Pair.Value);
         else *Component->GetProcMeshSection(Index)=MoveTemp(Pair.Value);
         ++Index;
+    }
+    if(Convex)
+    {
+        // Debris contacts the map and other fragments. It never blocks the
+        // AI visibility channel or applies an impulse to a soldier.
+        Component->SetCollisionObjectType(ECC_PhysicsBody);
+        Component->SetCollisionResponseToAllChannels(ECR_Ignore);
+        Component->SetCollisionResponseToChannel(ECC_WorldStatic,ECR_Block);
+        Component->SetCollisionResponseToChannel(ECC_WorldDynamic,ECR_Block);
+        Component->SetCollisionResponseToChannel(ECC_PhysicsBody,ECR_Block);
+        Component->AddCollisionConvexMesh(*Convex);
+        Component->SetCollisionEnabled(ECollisionEnabled::PhysicsOnly);
     }
     Component->RegisterComponent();
     return Component;

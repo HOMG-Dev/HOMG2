@@ -20,7 +20,7 @@ class FVerifySnowfordOrders final : public IAutomationLatentCommand
     FAutomationTestBase& Test;
     double Deadline=FPlatformTime::Seconds()+105.;
     float Next=0;
-    int32 Step=0;
+    int32 Step=0,StrikeFrame=0;
     FVector Anchor=FVector::ZeroVector;
     FVector2D Corner=FVector2D::ZeroVector;
 public:
@@ -39,7 +39,15 @@ public:
         auto* HUD=PC?Cast<ASnowfordHUD>(PC->GetHUD()):nullptr;
         auto* Client=W->GetGameViewport();
         auto* VP=Client?Client->GetGameViewport():nullptr;
-        if(!B || !HUD || !VP || !Client->GetGameViewportWidget().IsValid() || Next>B->Time)return false;
+        if(!B || !HUD || !VP || !Client->GetGameViewportWidget().IsValid())return false;
+        const bool RecordStrike=FParse::Param(FCommandLine::Get(),TEXT("SnowfordStrikeFrames"));
+        if(RecordStrike && Step>=18 && Step<=27)
+        {
+            const auto Dir=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/Orders/StrikeFrames"));
+            if(StrikeFrame==0)IFileManager::Get().MakeDirectory(*Dir,true);
+            FScreenshotRequest::RequestScreenshot(Dir/FString::Printf(TEXT("Strike_%05d.png"),StrikeFrame++),false,false);
+        }
+        if(Next>B->Time)return false;
         using Control=EDeploymentControl;
         const auto& State=PC->OrderState();
         const auto& G=Client->GetGameViewportWidget()->GetCachedGeometry();
@@ -76,7 +84,7 @@ public:
         const auto At=[&](Control C,int32 Id=INDEX_NONE){return HUD->TestPoint({C,Id});};
         const auto Shot=[&](const TCHAR* Name)
         {
-            if(!FParse::Param(FCommandLine::Get(),TEXT("SnowfordPIEShots")))return;
+            if(RecordStrike || !FParse::Param(FCommandLine::Get(),TEXT("SnowfordPIEShots")))return;
             const auto Dir=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/Orders"));
             IFileManager::Get().MakeDirectory(*Dir,true);
             FScreenshotRequest::RequestScreenshot(Dir/(FString(Name)+TEXT(".png")),false,false);
@@ -138,6 +146,7 @@ public:
         case 4:
         {
             Test.TestTrue(TEXT("Toolbar displayed"),At(Control::MoveOrder).X>0);
+            Test.TestTrue(TEXT("Mixed squad also has single-strike control"),At(Control::RocketOrder).X>0);
             const FVector2D Point=Project(FVector(-3240,0,16));
             Click(Point,true);
             Test.TestTrue(TEXT("Right click move"),Every(ECombatOrder::Move));
@@ -173,7 +182,7 @@ public:
             Test.TestTrue(TEXT("Attack the building from its marker"),
                 Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,B->Zones[0].Center)<5.);
             Click(At(Control::AttackOrder));
-            Test.TestTrue(TEXT("Attack tool armed"),State.Tool==ECombatOrder::Attack);
+            Test.TestTrue(TEXT("Attack tool armed"),State.Tool==Control::AttackOrder);
             Click(Pixel);
             Test.TestTrue(TEXT("Attack an area"),Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,FVector(3500,0,16))<110.);
             Next=B->Time+.32f;
@@ -209,7 +218,7 @@ public:
             Test.TestTrue(TEXT("AI control restored"),Every(ECombatOrder::Auto));
             Click(At(Control::MoveOrder));
             Click(Size*.5,true);
-            Test.TestTrue(TEXT("Cancel placement"),State.Tool==ECombatOrder::Auto && Every(ECombatOrder::Auto));
+            Test.TestTrue(TEXT("Cancel placement"),!State.Targeting() && Every(ECombatOrder::Auto));
             Click(At(Control::Soldier,1));
             Test.TestTrue(TEXT("Switch to one member"),State.Selected==TArray<int32>{1});
             Key(EKeys::LeftShift,IE_Pressed);
@@ -251,9 +260,9 @@ public:
             Test.TestTrue(TEXT("Keyboard releases order"),Every(ECombatOrder::Auto));
             Key(EKeys::X,IE_Pressed);
             Key(EKeys::X,IE_Released,0);
-            Test.TestTrue(TEXT("Attack hotkey"),State.Tool==ECombatOrder::Attack);
+            Test.TestTrue(TEXT("Attack hotkey"),State.Tool==Control::AttackOrder);
             PC->FlushPressedKeys();
-            Test.TestTrue(TEXT("Losing focus cancels targeting"),State.Tool==ECombatOrder::Auto);
+            Test.TestTrue(TEXT("Losing focus cancels targeting"),!State.Targeting());
             Key(EKeys::BackSpace,IE_Pressed);
             Next=0;
             break;
@@ -262,6 +271,113 @@ public:
             Key(EKeys::BackSpace,IE_Released,0);
             break;
         case 15:
+        {
+            Test.TestTrue(TEXT("No manual fire during deployment"),
+                !B->IssueRocketStrike(0,{3},FVector(3400.,0.,16.)).Valid());
+            if(!B->IsDeploying())return true;
+            Test.TestTrue(TEXT("Clear street for rocket targeting"),
+                B->PlaceSoldier(3,FVector(-5600.,0.,16.),true)==ECombatPlacement::Clear);
+            Click(At(Control::Start));
+            // Leave time for testing cancel and selection changes before release.
+            B->Units[3].NextThrow=30.f;
+            break;
+        }
+        case 16:
+            if(At(Control::Soldier,3).X<0)return false;
+            Click(At(Control::Soldier,3));
+            Test.TestTrue(TEXT("Heavy selected for support"),State.Selected==TArray<int32>{3});
+            break;
+        case 17:
+        {
+            const auto Button=At(Control::RocketOrder);
+            Test.TestTrue(TEXT("Heavy has an RPG action"),Button.X>0);
+            Click(Button);
+            Test.TestTrue(TEXT("RPG button enters targeting"),State.TargetingRocket());
+            Click(Project(B->Units[3].Foot+FVector(600.,0.,0.)));
+            Test.TestTrue(TEXT("Too close stays in targeting and spends nothing"),
+                State.TargetingRocket() && State.Rocket.Check==ERocketCheck::TooClose && !B->Units[3].Strike.Active());
+            Click(Size*.5,true);
+            Test.TestTrue(TEXT("Right click cancels designation without a move"),!State.Targeting() && Every(ECombatOrder::Auto));
+            Click(Button);
+            Corner=Project(FVector(3400.,0.,16.));
+            Pointer(Corner,EKeys::LeftMouseButton,IE_Axis);
+            break;
+        }
+        case 18:
+        {
+            Test.AddInfo(FString::Printf(TEXT("Rocket preview check=%d %.1fm at %.2fs"),
+                int32(State.Rocket.Check),State.Rocket.Distance*.01,B->Time));
+            Test.TestTrue(TEXT("Target and projected shooter available before spending"),
+                State.Preview.IsSet() && State.Rocket.Shooter==3 && State.Rocket.Valid() &&
+                FVector::Dist2D(*State.Preview,FVector(3400.,0.,16.))<110. && B->Units[3].Kit.Rounds==8);
+            Anchor=State.Preview.Get(FVector::ZeroVector);
+            CheckMarker(State.Preview);
+            Shot(TEXT("RocketReach"));
+            if(RecordStrike)Next=B->Time+.57f;
+            break;
+        }
+        case 19:
+            Click(Corner);
+            Test.TestTrue(TEXT("Confirm stores the preview, leaves AI in control and closes the tool"),
+                !State.Targeting() && B->Units[3].Strike.Target==Anchor && Every(ECombatOrder::Auto));
+            Next=B->Time+.18f;
+            break;
+        case 20:
+            CheckMarker(Anchor);
+            Test.TestTrue(TEXT("Pending task provides an explicit cancel action"),At(Control::CancelRocket).X>0);
+            Click(At(Control::CancelRocket));
+            Test.TestTrue(TEXT("Cancel button clears only the pending rocket"),!B->Units[3].Strike.Active() && B->Units[3].Kit.Rounds==8);
+            break;
+        case 21:
+            Click(At(Control::RocketOrder));
+            Click(Corner);
+            Click(At(Control::Soldier,1));
+            Test.TestTrue(TEXT("Selection changes do not cancel a confirmed task"),
+                State.Selected==TArray<int32>{1} && B->Units[3].Strike.Active());
+            break;
+        case 22:
+            CheckMarker({});
+            Test.TestTrue(TEXT("No rocket control for ordinary infantry"),
+                At(Control::RocketOrder).X<0 && At(Control::CancelRocket).X<0);
+            Click(At(Control::Soldier,3));
+            Next=B->Time+.15f;
+            break;
+        case 23:
+            CheckMarker(Anchor);
+            Shot(TEXT("RocketQueued"));
+            Next=B->Time+.1f;
+            break;
+        case 24:
+            // Let the actual combat simulation pick the first safe moment.
+            B->Units[3].NextThrow=0.f;
+            break;
+        case 25:
+        {
+            const auto& Gunner=B->Units[3];
+            if(Gunner.Strike.Active() && B->Time<24.f && !B->bFinished)return false;
+            Test.AddInfo(FString::Printf(TEXT("Live strike: %s at %.2fs, last release %.2f, stock %d"),
+                Gunner.Label(),B->Time,Gunner.Strike.LastLaunch,Gunner.Kit.Rounds));
+            Test.TestTrue(TEXT("Gunner released one player rocket through the live character socket"),
+                Gunner.Strike.LastLaunch>0.f && Gunner.Kit.Rounds==7 && !Gunner.Strike.Active());
+            Shot(TEXT("RocketLaunch"));
+            Next=B->Time+.65f;
+            break;
+        }
+        case 26:
+            Shot(TEXT("RocketDone"));
+            Next=B->Time+(RecordStrike?1.25f:.12f);
+            break;
+        case 27:
+            Key(EKeys::BackSpace,IE_Pressed);
+            Next=0;
+            break;
+        case 28:
+            Key(EKeys::BackSpace,IE_Released,0);
+            break;
+        case 29:
+            Test.TestTrue(TEXT("Redeploy clears the strike and replenishes the launcher"),
+                !B->Units[3].Strike.Active() && B->Units[3].Strike.LastLaunch<0 && B->Units[3].Kit.Rounds==8);
+            B->RestoreDeployment();
             CheckMarker({});
             Test.TestTrue(TEXT("Round reset clears orders and gestures"),
                 B->IsDeploying() && Every(ECombatOrder::Auto) && !State.bLeft && State.Selected.IsEmpty());

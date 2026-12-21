@@ -512,6 +512,15 @@ void ASnowfordController::AuditTick(float Dt)
     {
         RefreshHall(false);
         ClearSightline(true);
+        if(FParse::Param(FCommandLine::Get(),TEXT("FractureClose")))
+        {
+            // Test lens for measuring the first three strikes at the same
+            // point on a facade. Does not change the spectator controls.
+            const FVector Centre(OriginAim.X,OriginAim.Y,EyeHeight);
+            const auto Direction=FRotator(-13.,OriginYaw,0.);
+            Rig->GetCameraComponent()->SetFieldOfView(62.f);
+            Rig->SetActorLocationAndRotation(Centre-Direction.Vector()*468.,Direction);
+        }
     }
     if(bListen)
     {

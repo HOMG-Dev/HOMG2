@@ -22,6 +22,14 @@ private:
     TArray<FDeploymentRegion> Regions;
     void DrawCommandPanel(float X,float Y,float Width,float Height,float Scale);
     void DrawDeployment(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
+    struct FRocketSector
+    {
+        FVector Origin=FVector::ZeroVector;
+        TArray<FVector> Rim;
+        float Updated=-1.f;
+    };
+    TMap<int32,FRocketSector> RocketSectors;
+    void DrawRocketReach(class ASnowfordController& PC,class ACombatBattleSimulation& Battle,float Scale);
     void DrawOrderLines(class ASnowfordController& PC,class ACombatBattleSimulation& Battle,TArray<FBox2D>& Reserved);
     void DrawOrderControls(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
 };
