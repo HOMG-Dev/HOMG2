@@ -82,6 +82,7 @@ private:
     void TickOrders(float Dt);
     void CancelOrderGesture();
     void SetOrderTool(EDeploymentControl Control);
+    void TargetRocket(ACombatBattleSimulation& Battle,bool bConfirm);
     void GiveOrder(FVector2D Pixel,ECombatOrder Type,TOptional<FVector> PressArea={});
     ECombatPlacement TraceCommandGround(FVector2D Pixel,FVector& Ground) const;
     void CancelDeploymentInput();

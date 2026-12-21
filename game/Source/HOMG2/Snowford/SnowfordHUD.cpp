@@ -164,8 +164,9 @@ void ASnowfordHUD::DrawHUD()
         const bool Inventory=F.Active() && (Inspect || PC->GetEyeHeight()<4200.);
         const float NameHeight=(Wide?20:23)*S;
         float W=(Wide?52:62)*S,H=NameHeight+(Inventory?18.f*S:0.f);
-        if (FCString::Strlen(F.Label())==3)W+=10*S;
-        if (FCString::Strlen(F.Label())==4)W+=17*S;
+        const int32 LabelLength=FCString::Strlen(F.Label());
+        if(LabelLength==3)W+=10*S;
+        else if(LabelLength>=4)W+=(F.Action==ECombatAction::Launch?34.f:17.f)*S;
         if(Heavy)W+=32*S;
         if(Inventory)W=FMath::Max(W,(Heavy?126.f:83.f)*S);
         if(Width<W || Height<H+92)continue;

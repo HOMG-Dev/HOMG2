@@ -8,6 +8,28 @@
 #include "Engine/World.h"
 #include "InputKeyEventArgs.h"
 
+FSnowfordRocketSelection FSnowfordOrderInput::Rockets(const TArray<FCombatFighter>& Units) const
+{
+    FSnowfordRocketSelection Info;
+    for(int32 Id:Selected)
+    {
+        if(!Units.IsValidIndex(Id))continue;
+        const auto& F=Units[Id];
+        if(!F.Active() || F.Team!=Team || !F.Kit.IsHeavy())continue;
+        ++Info.Heavies;
+        Info.Rounds+=F.Kit.Rounds;
+        Info.Available+=FMath::Max(0,F.AvailableRockets());
+        if(F.Strike.Active())
+        {
+            Info.Assigned=Id;
+            ++Info.AssignedCount;
+        }
+        if(Info.LastShooter==INDEX_NONE || F.Strike.LastLaunch>Units[Info.LastShooter].Strike.LastLaunch)
+            Info.LastShooter=Id;
+    }
+    return Info;
+}
+
 bool ASnowfordController::InSelectionBox(int32 Id) const
 {
     const auto* B=GetBattle();
@@ -29,7 +51,9 @@ void ASnowfordController::CancelOrderGesture()
     Orders.bLeft=Orders.bRight=Orders.bAdd=false;
     Orders.OrbitMotion=0;
     Orders.RightArea.Reset();
-    Orders.Tool=ECombatOrder::Auto;
+    Orders.Preview.Reset();
+    Orders.Rocket={};
+    Orders.Tool=EDeploymentControl::None;
     CurrentMouseCursor=EMouseCursor::Default;
 }
 
@@ -41,9 +65,43 @@ void ASnowfordController::SetOrderTool(EDeploymentControl Control)
         GiveOrder(Orders.Pointer,ECombatOrder::Auto);
         return;
     }
-    if(Control!=EDeploymentControl::MoveOrder && Control!=EDeploymentControl::AttackOrder)return;
-    const auto Mode=Control==EDeploymentControl::MoveOrder?ECombatOrder::Move:ECombatOrder::Attack;
-    Orders.Tool=Orders.Tool==Mode?ECombatOrder::Auto:Mode;
+    if(Control==EDeploymentControl::RocketOrder || Control==EDeploymentControl::CancelRocket)
+    {
+        auto* B=GetBattle();
+        if(!B)return;
+        const auto Info=Orders.Rockets(B->Units);
+        if(Control==EDeploymentControl::CancelRocket)
+        {
+            if(Info.Assigned==INDEX_NONE)return;
+            for(int32 Id:Orders.Selected)B->CancelRocketStrike(Orders.Team,Id);
+            Orders.Tool=EDeploymentControl::None;
+            Orders.bError=false;
+            Orders.Notice=Info.AssignedCount>1?
+                FString::Printf(TEXT("已取消 %d 个指定打击"),Info.AssignedCount):FString(TEXT("已取消指定打击"));
+            Orders.NoticeUntil=B->Time+1.5f;
+            return;
+        }
+        if(Info.Available<=0 || Info.Assigned!=INDEX_NONE)return;
+    }
+    else if(Control!=EDeploymentControl::MoveOrder && Control!=EDeploymentControl::AttackOrder)return;
+    Orders.Tool=Orders.Tool==Control?EDeploymentControl::None:Control;
+    Orders.NoticeUntil=0;
+}
+
+void ASnowfordController::TargetRocket(ACombatBattleSimulation& B,bool bConfirm)
+{
+    // Designation always follows the terrain under the pointer. It never snaps
+    // to a navigation node, a moving unit's label or the centre of an objective.
+    FVector Point;
+    Orders.Preview.Reset();
+    Orders.Rocket={ERocketCheck::NoGround};
+    if(TraceCommandGround(Orders.Pointer,Point)!=ECombatPlacement::Clear)return;
+    Orders.Rocket=bConfirm?B.IssueRocketStrike(Orders.Team,Orders.Selected,Point):
+        B.CheckRocketStrike(Orders.Team,Orders.Selected,Point);
+    if(!Orders.Rocket.Valid())return;
+    Orders.Preview=Point;
+    if(!bConfirm)return;
+    Orders.Tool=EDeploymentControl::None;
     Orders.NoticeUntil=0;
 }
 
@@ -91,7 +149,7 @@ void ASnowfordController::GiveOrder(FVector2D Pixel,ECombatOrder Kind,TOptional<
             Result==ECombatPlacement::OffRoute?TEXT("无法到达，请重新选择"):TEXT("请选择可通行的地面");
         return;
     }
-    Orders.Tool=ECombatOrder::Auto;
+    Orders.Tool=EDeploymentControl::None;
     if(Kind==ECombatOrder::Auto)Orders.Notice=TEXT("已交还班组指挥");
     else if(Kind==ECombatOrder::Move)Orders.Notice=TEXT("谨慎移动，遇敌先隐蔽");
     else Orders.Notice=TEXT("清理目标区域并警戒");
@@ -111,7 +169,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
     const bool Left=P.Key==EKeys::LeftMouseButton,Right=P.Key==EKeys::RightMouseButton;
     const bool Shortcut=P.Key==EKeys::M || P.Key==EKeys::X || P.Key==EKeys::V;
     if(!Left && !Right && !Shortcut)return false;
-    const auto* B=GetBattle();
+    auto* B=GetBattle();
     auto* View=Cast<ASnowfordHUD>(GetHUD());
     if(!B || !View || B->IsDeploying() || B->bFinished)return false;
     const bool Down=P.Event==IE_Pressed || P.Event==IE_DoubleClick;
@@ -131,7 +189,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
         // warped on release, so use the press pixel only for a genuine click.
         if(Down)
         {
-            if(Orders.bLeft || Orders.Tool!=ECombatOrder::Auto)
+            if(Orders.bLeft || Orders.Targeting())
             {
                 CancelOrderGesture();
                 return true;
@@ -188,9 +246,13 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
     {
         if(Orders.Pressed==Hit)SetOrderTool(Hit.Control);
     }
-    else if(Orders.Tool!=ECombatOrder::Auto)
+    else if(Orders.Targeting())
     {
-        if(!Hit.IsPanel())GiveOrder(Orders.Pointer,Orders.Tool);
+        if(!Hit.IsPanel())
+        {
+            if(Orders.TargetingRocket())TargetRocket(*B,true);
+            else GiveOrder(Orders.Pointer,Orders.GroundOrder());
+        }
     }
     else
     {
@@ -224,7 +286,8 @@ void ASnowfordController::TickOrders(float Dt)
         return;
     }
     Orders.Selected.RemoveAll([&](int32 Id){return !B->CanCommand(Id,Orders.Team);});
-    if(Orders.Selected.IsEmpty())Orders.Tool=ECombatOrder::Auto;
+    if((Orders.Targeting() && Orders.Selected.IsEmpty()) || (Orders.TargetingRocket() && Orders.Rockets(B->Units).Available<=0))
+        CancelOrderGesture();
     int32 Width=0,Height=0;
     GetViewportSize(Width,Height);
     Orders.bValidPointer=!bOrbit && GetMousePosition(Orders.Pointer.X,Orders.Pointer.Y) &&
@@ -238,7 +301,7 @@ void ASnowfordController::TickOrders(float Dt)
     const auto Hit=View?View->Pick(Orders.Pointer):FDeploymentTarget{};
     Orders.bOverPanel=Hit.IsPanel();
     CurrentMouseCursor=Hit.IsPanel() && Hit.Control!=EDeploymentControl::Panel?EMouseCursor::Hand:
-        Orders.Tool!=ECombatOrder::Auto?EMouseCursor::Crosshairs:EMouseCursor::Default;
+        Orders.Targeting()?EMouseCursor::Crosshairs:EMouseCursor::Default;
 }
 
 // Use this frame's final camera for deprojection, and the updated combat
@@ -246,33 +309,36 @@ void ASnowfordController::TickOrders(float Dt)
 void ASnowfordController::UpdateCameraManager(float DeltaSeconds)
 {
     Super::UpdateCameraManager(DeltaSeconds);
-    if(!IsLocalController() || !OrderGroundMaterial)return;
+    if(!IsLocalController())return;
     Orders.Preview.Reset();
+    Orders.Rocket={};
     TArray<FVector,TInlineAllocator<FCombatRoster::SquadSize>> Points;
-    const auto* B=GetBattle();
+    auto* B=GetBattle();
     const auto* View=Cast<ASnowfordHUD>(GetHUD());
     if(B && View && View->bShowHUD && !B->bFinished && !B->IsDeploying() && !Orders.Selected.IsEmpty())
     {
-        if(Orders.Aiming())
+        if(Orders.Aiming() && Orders.TargetingRocket())TargetRocket(*B,false);
+        else if(Orders.Aiming())
         {
             const auto Hit=View->Pick(Orders.Pointer);
             FVector Point;
-            if(ResolveOrderTarget(*B,Orders.Pointer,Hit,Orders.Tool,Point)==ECombatPlacement::Clear)
+            if(ResolveOrderTarget(*B,Orders.Pointer,Hit,Orders.GroundOrder(),Point)==ECombatPlacement::Clear)
             {
                 FVector Ground;
                 bool AroundObstacle=false;
-                if(B->CheckOrderAnchor(Orders.Tool,Point,Ground,AroundObstacle)==ECombatPlacement::Clear)
+                if(B->CheckOrderAnchor(Orders.GroundOrder(),Point,Ground,AroundObstacle)==ECombatPlacement::Clear)
                     Orders.Preview=Ground;
             }
         }
         for(int32 Id:Orders.Selected)
         {
             if(!B->CanCommand(Id,Orders.Team))continue;
-            const auto Target=Orders.Destination(B->Units[Id].Order);
+            const auto Target=Orders.Destination(B->Units[Id]);
             if(Target.IsSet())Points.AddUnique(*Target);
         }
     }
 
+    if(!OrderGroundMaterial)return;
     // Reuse a shallow downward projection per distinct order. The controller
     // itself is hidden in game, so spawn world decals and release in EndPlay.
     const FVector Size(Orders.DecalHalfDepth,Orders.DecalHalfWidth,Orders.DecalHalfWidth);

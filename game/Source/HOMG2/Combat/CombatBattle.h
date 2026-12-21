@@ -68,6 +68,12 @@ public:
         FVector Point);
     bool AtOrderedPosition(const FCombatFighter& F) const;
 
+    FCombatRocketChoice CheckRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point) const;
+    FCombatRocketChoice IssueRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point);
+    void CancelRocketStrike(int32 Side,int32 Id);
+    // A snapshot of the unobstructed firing sectors for the local HUD.
+    void SampleRocketReach(int32 Id,int32 Samples,TArray<FVector>& Out) const;
+
     // The map opts in at round creation. Preview moves never change the saved formation.
     bool IsDeploying() const { return bDeploying; }
     void BeginDeployment();
@@ -138,6 +144,11 @@ private:
     bool VisibleLine(FVector A,FVector B) const;
     void PlanSupport(int32 Side);
     bool TryRocketAttack(FCombatFighter& F);
+    ERocketCheck CheckRocketLane(const FCombatFighter& F,FVector Point) const;
+    bool RocketPositionSafe(const FCombatFighter& F) const;
+    bool TryPlayerStrike(FCombatFighter& F);
+    void AbortPreparation(FCombatFighter& F,const TCHAR* Reason);
+    bool BlastAreaSafe(int32 Side,FVector Center,double Limit,float Arrival) const;
     bool PrepareThrow(FCombatFighter& F,ECombatPayload Kind,FVector Point,ECombatRequest Request,int32 Beneficiary);
     bool ClearArc(const FCombatThrow& Throw) const;
     bool AlliesSafe(const FCombatThrow& Throw) const;
