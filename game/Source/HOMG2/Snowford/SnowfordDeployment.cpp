@@ -1,3 +1,4 @@
+#include "Snowford/SnowfordDeployment.h"
 #include "Snowford/SnowfordMode.h"
 #include "Snowford/SnowfordCamera.h"
 #include "Snowford/SnowfordHUD.h"
@@ -31,11 +32,12 @@ FDeploymentTarget ASnowfordHUD::Pick(FVector2D Screen) const
     // upright body instead, including a small ergonomic margin for distant units.
     const auto* PC=Cast<ASnowfordController>(PlayerOwner);
     const auto* B=PC?PC->GetBattle():nullptr;
-    if(!B || !B->IsDeploying())return {};
+    if(!B || B->bFinished)return {};
     double Best=TNumericLimits<double>::Max();
     FDeploymentTarget Result;
     for(const auto& F:B->Units)
     {
+        if(!F.Active())continue;
         FVector2D A,Z,Side;
         if(!PC->ProjectWorldLocationToScreen(F.Foot,A,true)
             || !PC->ProjectWorldLocationToScreen(F.Foot+FVector(0,0,184),Z,true))continue;
@@ -152,26 +154,31 @@ void ASnowfordController::TickDeployment(float Dt)
         Target==EDeploymentControl::None || Target==EDeploymentControl::Panel?EMouseCursor::Default:EMouseCursor::Hand;
 }
 
+ECombatPlacement ASnowfordController::TraceCommandGround(FVector2D Pixel,FVector& Ground) const
+{
+    FVector Origin,Dir;
+    if(!DeprojectScreenPositionToWorld(Pixel.X,Pixel.Y,Origin,Dir) || Dir.Z>=-.001)
+        return ECombatPlacement::NoGround;
+    FCollisionQueryParams Trace(SCENE_QUERY_STAT(CommandCursor),true);
+    // The cutaway changes visibility only. Ignore hidden floors for mouse picking.
+    for(const auto& Weak:Shells)
+        if(const auto* Shell=Weak.Get(); Shell && Shell->IsHidden())Trace.AddIgnoredActor(Shell);
+    FHitResult Hit;
+    if(!GetWorld()->LineTraceSingleByChannel(Hit,Origin,Origin+Dir*550000.,ECC_Visibility,Trace))
+        return ECombatPlacement::NoGround;
+    Ground=Hit.ImpactPoint;
+    return Hit.ImpactNormal.Z<.72?ECombatPlacement::Blocked:ECombatPlacement::Clear;
+}
+
 void ASnowfordController::UpdatePlacement(bool bCommit)
 {
     auto* B=GetBattle();
     auto* HUDView=Cast<ASnowfordHUD>(GetHUD());
     if(!B || !HUDView || !B->IsDeploying())return;
-    ECombatPlacement Result=ECombatPlacement::NoGround;
-    const FVector2D P=Deployment.Pointer;
-    FVector Origin,Dir;
-    if(HUDView->Pick(P).IsPanel())Result=ECombatPlacement::OverPanel;
-    else if(DeprojectScreenPositionToWorld(P.X,P.Y,Origin,Dir) && Dir.Z<-.001)
-    {
-        FCollisionQueryParams Trace(SCENE_QUERY_STAT(DeploymentCursor),true);
-        // Cutaway hides render meshes but keeps their collision for battle.
-        for(const auto& Weak:Shells)
-            if(const auto* Shell=Weak.Get(); Shell && Shell->IsHidden())Trace.AddIgnoredActor(Shell);
-        FHitResult Hit;
-        if(GetWorld()->LineTraceSingleByChannel(Hit,Origin,Origin+Dir*550000.,ECC_Visibility,Trace))
-            Result=Hit.ImpactNormal.Z<.72?ECombatPlacement::Blocked:
-                B->PlaceSoldier(Deployment.Selected,Hit.ImpactPoint,bCommit);
-    }
+    FVector Point=FVector::ZeroVector;
+    auto Result=HUDView->Pick(Deployment.Pointer).IsPanel()?ECombatPlacement::OverPanel:
+        TraceCommandGround(Deployment.Pointer,Point);
+    if(Result==ECombatPlacement::Clear)Result=B->PlaceSoldier(Deployment.Selected,Point,bCommit);
     Deployment.Placement=Result;
     if(Result!=ECombatPlacement::Clear)B->CancelPlacement();
     if(bCommit)

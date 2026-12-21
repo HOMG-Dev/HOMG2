@@ -4,10 +4,13 @@
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "Snowford/SnowfordDeployment.h"
+#include "Snowford/SnowfordOrders.h"
 #include "SnowfordMode.generated.h"
 
 class ACameraActor;
 class ACombatBattleSimulation;
+class UDecalComponent;
+class UMaterialInterface;
 class UInstancedStaticMeshComponent;
 
 struct FSnowfordCanopy
@@ -40,14 +43,17 @@ public:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     virtual void PlayerTick(float DeltaSeconds) override;
+    virtual void UpdateCameraManager(float DeltaSeconds) override;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
     virtual void FlushPressedKeys() override;
     ACombatBattleSimulation* GetBattle() const;
     bool bDrawStatus=true;
-    bool bDrawScore=true;
+    bool bDrawBattleStatus=true;
     double GetEyeHeight() const {return EyeHeight;}
     int32 VisibleFloor() const {return Storey;}
     const FSnowfordDeployment& DeploymentState() const { return Deployment; }
+    const FSnowfordOrderInput& OrderState() const { return Orders; }
+    bool InSelectionBox(int32 Id) const;
 private:
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
@@ -65,6 +71,19 @@ private:
     void RefreshHall(bool bOpen);
     void FocusBattle(int Index);
     FSnowfordDeployment Deployment;
+    FSnowfordOrderInput Orders;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> OrderGroundMaterial;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UDecalComponent>> OrderDecals;
+    ECombatPlacement ResolveOrderTarget(const ACombatBattleSimulation& Battle,FVector2D Pixel,
+        FDeploymentTarget Hit,ECombatOrder Kind,FVector& Ground) const;
+    bool HandleOrderInput(const FInputKeyEventArgs& Params);
+    void TickOrders(float Dt);
+    void CancelOrderGesture();
+    void SetOrderTool(EDeploymentControl Control);
+    void GiveOrder(FVector2D Pixel,ECombatOrder Type,TOptional<FVector> PressArea={});
+    ECombatPlacement TraceCommandGround(FVector2D Pixel,FVector& Ground) const;
     void CancelDeploymentInput();
     bool ReadPointer();
     bool HandleDeploymentInput(const FInputKeyEventArgs& Params);
@@ -109,6 +128,7 @@ private:
     float AudioStart=-1.f;
     int32 ListenFromMs=0;
     void RecordOutput(bool Start);
+    void CheckCombatMix(ACombatBattleSimulation& Battle);
     float AuditAt=0;
     int32 RecordIndex=0;
     int32 CheckRounds=1;

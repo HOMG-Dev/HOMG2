@@ -53,7 +53,7 @@ public:
         };
         if(Step==0)
         {
-            Test.TestEqual(TEXT("Both squads ready"),B->Units.Num(),14);
+            Test.TestEqual(TEXT("Both squads ready"),B->Units.Num(),FCombatRoster::Total);
             Test.TestFalse(TEXT("No scripted cursor"),PC->HasTestPointer());
             Test.TestTrue(TEXT("Start button receives its own clicks"),HUDView->Pick(Start).Control==EDeploymentControl::Start);
             for(const auto& F:B->Units)Positions.Add(F.Foot);

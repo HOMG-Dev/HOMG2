@@ -52,6 +52,8 @@ private:
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> Launcher;
     UPROPERTY()
+    TObjectPtr<UStaticMeshComponent> LoadedRocket;
+    UPROPERTY()
     TObjectPtr<UStaticMeshComponent> Pack;
     UPROPERTY()
     TObjectPtr<UStaticMeshComponent> HandItem;

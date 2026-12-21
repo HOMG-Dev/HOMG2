@@ -1,4 +1,6 @@
 #include "Snowford/SnowfordRoutes.h"
+#include "Combat/CombatGround.h"
+#include "Combat/CombatDestruction.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -29,9 +31,24 @@ FVector FSnowfordRoutes::Ground(FVector P) const
 
 bool FSnowfordRoutes::CanPass(FVector A,FVector B) const
 {
-    // Maintain clearance for the body; the feet can cross a doorstep.
-    return !World->SweepTestByChannel(A+Up(99.),B+Up(99.),FQuat::Identity,
-        ECC_Visibility,FCollisionShape::MakeCapsule(32.f,66.f),Geometry);
+    // The foot is sampled on the deformed surface for each walking step.
+    // A straight capsule chord can cut through the lip of a depression even
+    // though both slopes are walkable. Ignore only those floor triangles,
+    // then repeat the sweep so any wall, vehicle or fence still blocks it.
+    const FVector From=A+Up(99.),To=B+Up(99.);
+    const auto Shape=FCollisionShape::MakeCapsule(32.f,66.f);
+    if(!World->SweepTestByChannel(From,To,FQuat::Identity,ECC_Visibility,Shape,Geometry))return true;
+    FCollisionQueryParams Check=Geometry;
+    for(int I=0;I<12;++I)
+    {
+        FHitResult Block;
+        if(!World->SweepSingleByChannel(Block,From,To,FQuat::Identity,ECC_Visibility,Shape,Check))return true;
+        auto* Surface=Block.GetComponent();
+        if(!Surface || (!Surface->ComponentHasTag(UCombatGroundComponent::SurfaceTag()) &&
+                        !Surface->ComponentHasTag(TEXT("Combat.Log"))))return false;
+        Check.AddIgnoredComponent(Surface);
+    }
+    return false;
 }
 
 bool FSnowfordRoutes::Sees(FVector A,FVector B,FHitResult* Impact) const
@@ -63,6 +80,7 @@ bool FSnowfordRoutes::Road(FVector Pos) const
 {
     FHitResult Hit;
     if (Sees(Pos+Up(29.),Pos-Up(40.),&Hit)) return false;
+    if(Hit.GetComponent() && Hit.GetComponent()->ComponentHasTag(UCombatGroundComponent::PavedTag()))return true;
     const auto* Mesh=MeshOf(Hit);
     if (!Mesh) return false;
     const FString Name=Mesh->GetName();
@@ -86,6 +104,7 @@ bool FSnowfordRoutes::Sheltered(FVector Pos,FVector Threat) const
 
 bool FSnowfordRoutes::FireStep(int32 Slot,FVector Threat,FVector& Exposed) const
 {
+    if(!Cover.IsValidIndex(Slot) || Cover[Slot].Surface.IsNone())return false;
     const auto& Anchor=Cover[Slot];
     const FVector Aim=Threat+Up(146.);
     const FVector Side(-Anchor.Normal.Y,Anchor.Normal.X,0.);
@@ -114,32 +133,91 @@ bool FSnowfordRoutes::FireStep(int32 Slot,FVector Threat,FVector& Exposed) const
     return false;
 }
 
-void FSnowfordRoutes::SurveyCover()
+void FSnowfordRoutes::SurveyCover(FBox Region)
 {
-    Cover.Reset();
     TSet<FIntPoint> Occupied;
+    auto Cell=[](FVector P){return FIntPoint(FMath::RoundToInt(P.X/62.),FMath::RoundToInt(P.Y/62.));};
+    if(!Region.IsValid)Cover.Reset();
+    else for(auto& Slot:Cover)
+    {
+        if(Slot.Surface.IsNone())continue;
+        if(Region.IsInsideOrOnXY(Slot.Foot))
+        {
+            // Preserve valid reservations even when a nearby panel was lost.
+            const FVector P=Ground(Slot.Foot);
+            if(FMath::Abs(P.Z-Slot.Foot.Z)>45. || !Sheltered(P,P-Slot.Normal*6000.) ||
+                !CanPass(P,P+FVector(.1,0,0)))
+            {
+                Slot.Surface=NAME_None;
+                continue;
+            }
+            Slot.Foot=P;
+        }
+        Occupied.Add(Cell(Slot.Foot));
+    }
+    const auto Query=Region.ExpandBy(630.);
     for (const auto& N:Nodes)
     {
-        if (N.Nearby.IsEmpty())continue;
+        if (N.Nearby.IsEmpty() || (Region.IsValid && !Query.IsInsideOrOnXY(N.Foot)))continue;
         const FVector Start=N.Foot+Up(95.);
         for (int I=0;I<12;++I)
         {
             FHitResult Hit;
             if(Sees(Start,Start+FRotator(0,30.*I,0).Vector()*525.,&Hit))continue;
             const UStaticMesh* Surface=MeshOf(Hit);
-            if(!Surface || FMath::Abs(Hit.ImpactNormal.Z)>.64)continue;
+            const auto* Component=Hit.GetComponent();
+            if(!Component || FMath::Abs(Hit.ImpactNormal.Z)>.64)continue;
+            FName Name;
+            if(Component->ComponentHasTag(TEXT("Combat.Trunk")))Name=TEXT("TreeTrunk");
+            else if(Component->ComponentHasTag(TEXT("Combat.Rubble")))Name=TEXT("Rubble");
+            else if(Component->ComponentHasTag(TEXT("Combat.Breach")))Name=TEXT("BreachedWall");
+            else if(Surface)Name=Surface->GetFName();
+            else continue;
             FVector Normal=Hit.ImpactNormal.GetSafeNormal2D();
             if (Normal.Dot(Start-Hit.ImpactPoint)<0.) Normal*=-1.;
             const FVector P=Ground(Hit.ImpactPoint+Normal*89.);
-            const FIntPoint Key(FMath::RoundToInt(P.X/62.),FMath::RoundToInt(P.Y/62.));
+            if(Region.IsValid && !Region.IsInsideOrOnXY(P))continue;
+            const FIntPoint Key=Cell(P);
             if(Occupied.Contains(Key) || P.Z>49. || P.Z< -65. || !CanPass(N.Foot,P) || Road(P))continue;
             // Exclude poles, foliage, handrails and waist-high benches.
             if(!Sheltered(P,P-Normal*6000.))continue;
             Occupied.Add(Key);
-            Cover.Add({P,Normal,Surface->GetFName()});
+            Cover.Add({P,Normal,Name});
         }
     }
-    if(FParse::Param(FCommandLine::Get(),TEXT("CombatSurvey")))
+    // Thin trunks are easy to miss with a 30-degree survey fan. Probe radially
+    // and keep only positions that really stop the local three-ray cover test.
+    for(TActorIterator<AActor> It(World);It;++It)
+    {
+        TInlineComponentArray<UInstancedStaticMeshComponent*> Layers(*It);
+        for(const auto* Batch:Layers)
+        {
+            if(!Batch->ComponentHasTag(TEXT("Combat.Trunk")))continue;
+            for(int I=0;I<Batch->GetInstanceCount();++I)
+            {
+                FTransform Pose;
+                if(!Batch->GetInstanceTransform(I,Pose,true))continue;
+                const auto Root=Pose.GetLocation()-Pose.GetRotation().GetAxisZ()*(Pose.GetScale3D().Z*50.);
+                if(FMath::Abs(Root.X)>16900. || FMath::Abs(Root.Y)>7600. || Root.Z< -300. ||
+                    (Region.IsValid && !Query.IsInsideOrOnXY(Root)))continue;
+                for(int D=0;D<12;++D)
+                {
+                    const FVector Normal=FRotator(0.,30.*D,0.).Vector();
+                    const FVector P=Ground(Root+Normal*(Pose.GetScale3D().X*50.+69.));
+                    if((Region.IsValid && !Region.IsInsideOrOnXY(P)) || Occupied.Contains(Cell(P)) ||
+                        !Sheltered(P,Root-Normal*6000.) || Road(P))continue;
+                    // Never run the unrestricted nearest-node fallback for an
+                    // isolated trunk across a fenced or inaccessible lot.
+                    if(!Nodes.ContainsByPredicate([&](const auto& Node)
+                        {return !Node.Nearby.IsEmpty() && FVector::DistSquared2D(P,Node.Foot)<620.*620. &&
+                            CanPass(P,Node.Foot);}))continue;
+                    Occupied.Add(Cell(P));
+                    Cover.Add({P,Normal,TEXT("TreeTrunk")});
+                }
+            }
+        }
+    }
+    if(!Region.IsValid && FParse::Param(FCommandLine::Get(),TEXT("CombatSurvey")))
         for(const auto& C:Cover)
             UE_LOG(LogTemp,Display,TEXT("[Snowford] cover %.2f %.2f %.2f %.2f %s"),
                 C.Foot.X*.01,C.Foot.Y*.01,C.Normal.X,C.Normal.Y,*C.Surface.ToString());
@@ -229,20 +307,44 @@ void FSnowfordRoutes::Build(UWorld* Map)
     for(int32 I=0;I<Nodes.Num();++I)
         if (!Open.Contains(I)) Nodes[I].Nearby.Reset();
     SurveyCover();
+    InitialNodes=Nodes;InitialCover=Cover;
     UE_LOG(LogTemp,Display,TEXT("[Snowford] %d reachable positions, %d links, %d cover samples, %.0f ms"),
         Open.Num(),Links,Cover.Num(),1000*(FPlatformTime::Seconds()-Begin));
 }
 
 int32 FSnowfordRoutes::Nearest(FVector P,bool CheckPath) const
 {
+    // Find nearby candidates before sweeping the capsule. Looking for a
+    // shelter from inside a crater used to sweep toward distant nodes first,
+    // repeatedly hitting the lip on paths that could never be the nearest.
+    struct FCandidate { double Distance; int32 Id; };
+    TArray<FCandidate,TInlineAllocator<64>> Nearby;
+    constexpr double Local=800.*800.;
     double Best=TNumericLimits<double>::Max();
     int32 Result=INDEX_NONE;
     for(int32 I=0;I<Nodes.Num();++I)
     {
-        if(Nodes[I].Nearby.IsEmpty()) continue;
+        if(Nodes[I].Nearby.IsEmpty())continue;
         const double D=FVector::DistSquared2D(P,Nodes[I].Foot);
-        if (D>=Best || (CheckPath && D>1. && !CanPass(P,Nodes[I].Foot))) continue;
-        Best=D; Result=I;
+        if(D<Best){ Best=D;Result=I; }
+        if(CheckPath && D<=Local)Nearby.Add({D,I});
+    }
+    if(!CheckPath || Result==INDEX_NONE || Best<=1. || CanPass(P,Nodes[Result].Foot))return Result;
+    Nearby.Sort([](const FCandidate& A,const FCandidate& B)
+    {
+        return A.Distance==B.Distance?A.Id<B.Id:A.Distance<B.Distance;
+    });
+    for(const auto& N:Nearby)
+        if(N.Id!=Result && CanPass(P,Nodes[N.Id].Foot))return N.Id;
+    // Keep the original unrestricted fallback for sparse or enclosed areas.
+    Best=TNumericLimits<double>::Max();
+    Result=INDEX_NONE;
+    for(int32 I=0;I<Nodes.Num();++I)
+    {
+        if(Nodes[I].Nearby.IsEmpty())continue;
+        const double D=FVector::DistSquared2D(P,Nodes[I].Foot);
+        if(D<=Local || D>=Best || !CanPass(P,Nodes[I].Foot))continue;
+        Best=D;Result=I;
     }
     return Result;
 }
@@ -256,6 +358,10 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
     TArray<float> Cost;
     TArray<FStep> Open;
     TBitArray<> Visited(false,Nodes.Num());
+    // A nearby hedge mask alone cannot tell whether a building shields this
+    // street. Check each candidate at most once for this threat and this path.
+    TArray<int8> Exposed;
+    if(Cautious && Threat.IsSet())Exposed.Init(-1,Nodes.Num());
     Cost.Init(TNumericLimits<float>::Max(),Nodes.Num());
     Parent.Init(-1,Nodes.Num());
     Open.HeapPush(FStep{A,0});
@@ -274,10 +380,21 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
             const auto& P=Nodes[J].Foot;
             float Weight=1;
             if (Threat.IsSet()&&!Guarded(J,Threat.GetValue())) Weight+=Cautious?.62f:.22f;
+            if(!Exposed.IsEmpty())
+            {
+                if(Exposed[J]<0)Exposed[J]=Sees(P+Up(132.),*Threat+Up(145.))?1:0;
+                if(Exposed[J])Weight+=FVector::DistSquared2D(P,*Threat)<FMath::Square(2300.)?8.f:1.1f;
+            }
             if (Nodes[J].bRoad) Weight+=Cautious?2.25f:1.1f;
             if (Lane==0 && P.Y>400.)Weight+=.46f;
             if (Lane==1 && P.Y<-325.)Weight+=.53f;
-            if (Lane!=0 && Hall(P)) Weight+=.78f;
+            if (Lane==1 && Hall(P)) Weight+=.78f;
+            // Prefer a parallel covered street when both endpoints are on
+            // the same side. Prevent a route to the green from repeatedly
+            // feeding the same bottleneck on the exposed county road.
+            if(Cautious && Threat.IsSet() && Start.Y*Destination.Y>0. &&
+               FMath::Abs(Start.Y)>800. && FMath::Abs(Destination.Y)>800. && FMath::Abs(P.Y)<720.)
+                Weight+=1.4f;
             for(const FVector& Friend : Friends)
                 if(FVector::DistSquared2D(P,Friend)<515.*515.)Weight+=Cautious?1.4f:.70f;
             const float G=Cost[I]+FVector::Dist(Nodes[I].Foot,P)*Weight;
@@ -300,7 +417,9 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
     {
         int K=FMath::Min(I+(Cautious?2:4),Raw.Num()-1);
         while(K>I && (FVector::DistSquared2D(Last,Raw[K])>1520.*1520. || !CanPass(Last,Raw[K])
-            || (Cautious && Road((Last+Raw[K])*.5))))--K;
+            || (Cautious && Road((Last+Raw[K])*.5))
+            || (!Exposed.IsEmpty() && FVector::DistSquared2D(Last,*Threat)<FMath::Square(7800.) &&
+                 Sees((Last+Raw[K])*.5+Up(132.),*Threat+Up(145.)))))--K;
         if(FVector::DistSquared2D(Last,Raw[K])>3.*3.)
         {
             Out.Add(Raw[K]);
@@ -309,4 +428,76 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
         I=K+1;
     }
     return Out;
+}
+
+void FSnowfordRoutes::RestoreGeometry()
+{
+    Nodes=InitialNodes;
+    Cover=InitialCover;
+    bHallDown=false;
+}
+
+void FSnowfordRoutes::RefreshGeometry(const FCombatGeometryChange& Change)
+{
+    const auto Dirty=Change.Bounds.ExpandBy(62.);
+    if(!Dirty.IntersectXY(FBox(FVector(-17800,-8150,-1000),FVector(17800,8450,2000))))return;
+    const double Start=FPlatformTime::Seconds();
+    for(const auto& Box:Change.Collapsed)
+        if(Box.IsInsideOrOnXY(ObjectiveCenter(0)))bHallDown=true;
+
+    const int Old=Nodes.Num();
+    for(FVector P:Change.Access)
+    {
+        P=Ground(P);
+        if(P.Z>60. || P.Z< -140. || !CanPass(P,P+FVector(.1,0,0)))continue;
+        if(!Nodes.ContainsByPredicate([&](const auto& Node){return FVector::DistSquared2D(P,Node.Foot)<55.*55.;}))
+            Nodes.Emplace(P);
+    }
+    // Recheck only edges crossing the edit, including edges with both endpoints
+    // outside it. New doorways must create links as well as remove blocked ones.
+    const auto Near=Dirty.ExpandBy(1280.);
+    TArray<int32> Local;
+    for(int I=0;I<Nodes.Num();++I)
+    {
+        auto& A=Nodes[I];
+        if(!Near.IsInsideOrOnXY(A.Foot))continue;
+        Local.Add(I);
+        if(I<Old && !Dirty.ExpandBy(275.).IsInsideOrOnXY(A.Foot))continue;
+        A.Foot=Ground(A.Foot);A.bRoad=Road(A.Foot);A.CoverMask=0;
+        for(int D=0;D<8;++D)
+        {
+            const FVector Base=A.Foot+Up(83.);
+            if(!Sees(Base,Base+FRotator(0,D*45,0).Vector()*245.))A.CoverMask|=1<<D;
+        }
+    }
+    const auto Edit=FBox(FVector(Dirty.Min.X,Dirty.Min.Y,-5000.),FVector(Dirty.Max.X,Dirty.Max.Y,5000.));
+    for(int I:Local)
+    {
+        auto& A=Nodes[I];
+        for(int J:Local)
+        {
+            if(J>=I)break;
+            auto& B=Nodes[J];
+            const double Limit=(FMath::Abs(A.Foot.X)<3850 && FMath::Abs(B.Foot.X)<3850)?720.:1270.;
+            if(FVector::DistSquared2D(A.Foot,B.Foot)>Limit*Limit)continue;
+            if(I<Old && !FMath::LineBoxIntersection(Edit,A.Foot,B.Foot,B.Foot-A.Foot))continue;
+            if(CanPass(A.Foot,B.Foot)){A.Nearby.AddUnique(J);B.Nearby.AddUnique(I);}
+            else {A.Nearby.Remove(J);B.Nearby.Remove(I);}
+        }
+    }
+    // Reject newly isolated pockets just as the initial survey does.
+    const int Root=Nearest(FVector::ZeroVector,false);
+    if(Root!=INDEX_NONE)
+    {
+        TBitArray<> Open(false,Nodes.Num());
+        TArray<int32> Queue;
+        Queue.Add(Root);Open[Root]=true;
+        for(int I=0;I<Queue.Num();++I)
+            for(int J:Nodes[Queue[I]].Nearby)if(!Open[J]){Queue.Add(J);Open[J]=true;}
+        for(int I=0;I<Nodes.Num();++I)if(!Open[I])Nodes[I].Nearby.Reset();
+    }
+    SurveyCover(Dirty.ExpandBy(260.));
+    if(FParse::Param(FCommandLine::Get(),TEXT("CombatTrace")))
+        UE_LOG(LogTemp,Display,TEXT("fracture survey nodes=%d cover=%d ms=%.2f"),Local.Num(),Cover.Num(),
+            (FPlatformTime::Seconds()-Start)*1000.);
 }

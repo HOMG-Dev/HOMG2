@@ -209,7 +209,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
 
     // Draw the projected feet first, keep tags away from bodies and each other.
     struct FMarker { FVector2D Head,Foot; int32 Id; };
-    TArray<FMarker,TInlineAllocator<14>> Markers;
+    TArray<FMarker,TInlineAllocator<FCombatRoster::Total>> Markers;
     for(const auto& F:B.Units)
     {
         if(D.bDragging && F.Id==D.Selected)continue;
@@ -266,7 +266,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     // Independent card silhouettes leave a clear strip of landscape between troops.
     for(int32 Team=0;Team<2;++Team)
     {
-        constexpr float Span=7*47-3;
+        constexpr float Span=FCombatRoster::SquadSize*47-3;
         const float X=Team?W-Margin-Span:Margin;
         const float TabX=Team?X+Span-87:X;
         P.Panel(TabX,Margin,87,23);
@@ -275,16 +275,15 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         P.Label(SideName(Team),TabX+36,Margin+10.8f,10,Parchment);
         P.Fill(TabX+54,Margin+6,1,11,DeploymentDivider);
         P.Label(FString::Printf(TEXT("%d 人"),B.CountActive(Team)),TabX+70,Margin+11,9.2f,Dim);
-        for(int32 I=0;I<7;++I)
-            P.Badge(B.Units[Team*7+I],X+I*47,Margin+26,44,29,ECtl::Roster);
+        for(int32 I=0;I<FCombatRoster::SquadSize;++I)
+            P.Badge(B.Units[FCombatRoster::SoldierId(Team,I)],X+I*47,Margin+26,44,29,ECtl::Roster);
     }
 
     // The top strip is informational. Camera shortcuts stay on the keyboard.
     P.Panel(CX-125,Margin,250,31);
     P.Area(CX-125,Margin,250,31);
     P.Mark(EMark::Pause,CX-110,Margin+15.5,13,Dim);
-    const int32 Time=FMath::RoundToInt(B.Duration);
-    P.Label(FString::Printf(TEXT("%02d:%02d"),Time/60,Time%60),CX-78,Margin+15,11.5f,Parchment,true);
+    P.Label(TEXT("歼灭战"),CX-78,Margin+15,11.5f,Parchment,true);
     P.Fill(CX-47,Margin+9,1,13,DeploymentDivider);
     P.Label(TEXT("战前部署"),CX-1,Margin+14.5,12.5f,Ivory);
     P.Fill(CX+45,Margin+9,1,13,DeploymentDivider);
@@ -308,7 +307,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     if(Locating)Tip=TEXT("定位士兵");
     else if(P.Over(L+5,T+3,242,34) || P.Over(L+3,T+4,70,65))
         Tip=FString::Printf(TEXT("%s %02d    %s    %s"),SideName(Unit.Team),Unit.Number+1,
-            IsHeavy?TEXT("重装兵"):TEXT("步兵"),Unit.Lane?TEXT("广场组"):TEXT("大楼组"));
+            IsHeavy?TEXT("重装兵"):TEXT("步兵"),Unit.Group?TEXT("乙组"):TEXT("甲组"));
     const auto Stat=[&](int32 I,EMark Mark,const TCHAR* Name,float Value)
     {
         const float X=L+77+52*I;
@@ -342,7 +341,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     };
     Kit(146,EMark::Frag,Unit.Kit.Frags,TEXT("手雷"));
     Kit(196,EMark::Smoke,Unit.Kit.Smokes,TEXT("烟雾弹"));
-    Kit(246,EMark::Round,Unit.Kit.Rounds,TEXT("榴弹"));
+    Kit(246,EMark::Round,Unit.Kit.Rounds,TEXT("RPG 火箭弹"));
     if(!Tip.IsEmpty())P.Tip(Tip,L+145,T-17,GunHot?290:199);
 
     // Only the start action needs a permanent caption. Unavailable tools keep

@@ -1,6 +1,10 @@
 """Import the loadout props, audio and noise texture. Run in the UE Python commandlet."""
 from pathlib import Path
 import unreal as ue
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from combat_audio import SUPPORT_NAMES, make_submix
 
 root='/Game/Combat/Support'
 src=Path(__file__).resolve().parents[2]/'Saved/Support/Source'
@@ -36,8 +40,11 @@ def material(slot):
     assert library.save_loaded_asset(m,only_if_is_dirty=False)
     return m
 
+battle_mix=None
 tasks=[]
 for file in sorted(src.iterdir()):
+    if 'ImpactOnly' in ue.SystemLibrary.get_command_line() and file.stem!='SM_ImpactChip':continue
+    if 'OrdnanceOnly' in ue.SystemLibrary.get_command_line() and file.stem not in ('SW_Bounce','SW_Launch'):continue
     if file.suffix not in ('.png','.wav','.fbx'):continue
     t=ue.AssetImportTask()
     t.filename=str(file)
@@ -64,6 +71,9 @@ for task in tasks:
     elif isinstance(obj,ue.SoundWave):
         obj.set_editor_properties(dict(looping=False,loading_behavior=ue.SoundWaveLoadingBehavior.FORCE_INLINE))
         obj.set_sound_asset_compression_type(ue.SoundAssetCompressionType.PCM)
+        if obj.get_name() in SUPPORT_NAMES:
+            if battle_mix is None:battle_mix=make_submix(ue)
+            obj.set_editor_properties(dict(sound_submix_object=battle_mix,enable_base_submix=True))
     else:
         assert isinstance(obj,ue.Texture2D)
         obj.set_editor_properties(dict(srgb=False,compression_settings=ue.TextureCompressionSettings.TC_MASKS))

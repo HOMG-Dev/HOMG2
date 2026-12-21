@@ -297,7 +297,12 @@ void ApplyThrowPose(FCompactPose& Local,const FRiflePose& Frame)
         Turn(TEXT("upperarm_r"),FVector::ForwardVector,Alpha*(117.-138.*Sweep));
         Turn(TEXT("lowerarm_r"),FVector::ForwardVector,Alpha*(-32.+20.*Sweep));
     }
-    else Turn(TEXT("spine_03"),FVector::ForwardVector,Frame.LaunchPitch*12.);
+    else
+    {
+        Turn(TEXT("spine_03"),FVector::ForwardVector,Frame.LaunchPitch*2.);
+        Turn(TEXT("upperarm_r"),FVector::ForwardVector,Frame.LaunchPitch*5.);
+        Turn(TEXT("upperarm_l"),FVector::ForwardVector,Frame.LaunchPitch*4.);
+    }
     FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(MoveTemp(Pose),Local);
 }
 

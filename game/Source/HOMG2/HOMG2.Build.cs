@@ -25,13 +25,11 @@ public class HOMG2 : ModuleRules
 			"UMG",
 			"Slate"
 		});
-		PrivateDependencyModuleNames.Add("SlateCore");
-
-		PrivateDependencyModuleNames.Add("SlateCore");
+		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore", "HOMG2Volumes", "ProceduralMeshComponent", "RenderCore", "RHI", "Chaos" });
 
 		if (Target.bBuildEditor)
 		{
-			PrivateDependencyModuleNames.Add("UnrealEd"); // Editor-only PIE integration test
+			PrivateDependencyModuleNames.Add("UnrealEd"); // Editor-only PIE tests and opt-in captures
 		}
 
 		PublicIncludePaths.AddRange(new string[] {

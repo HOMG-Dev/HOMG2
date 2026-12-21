@@ -2,11 +2,21 @@
 from pathlib import Path
 import re, argparse, json, math, statistics
 from collections import Counter, defaultdict, namedtuple
+from ctypes import c_float
+
+
+def team_of(unit):
+    return unit // 7 if unit < 14 else (unit - 14) % 2
+
+
+def number_of(unit):
+    return unit % 7 if unit < 14 else 7 + (unit - 14) // 2
 
 
 def cover_metrics(events, rows, shots, kits):
     """Check actual discharges, not the selected burst length or a HUD state."""
     outstanding = {}
+    defensive_origins = {}
     complete, interrupted, materials = Counter(), Counter(), Counter()
     reservations = {}
     first_response = {}
@@ -14,7 +24,7 @@ def cover_metrics(events, rows, shots, kits):
     role_bursts = Counter()
     peeks = sidesteps = returns = hearing = approaches = wall_stops = 0
     indoor_shots = set()
-    direct_cqb = 0
+    direct_cqb = defensive = 0
     for name, *a in events:
         if name == 'heard':
             hearing += 1
@@ -36,20 +46,34 @@ def cover_metrics(events, rows, shots, kits):
         elif name == 'interrupt':
             who = int(a[1])
             assert who in outstanding, a
-            assert a[2] in ('crossing', 'down', 'end', 'uncovered'), a
+            assert a[2] in ('crossing', 'down', 'end', 'uncovered', 'lost_sight'), a
             interrupted[a[2]] += 1
             del outstanding[who]
         elif name == 'shot':
             t, who = round(1000 * float(a[0])), int(a[1])
             index, length, slot, road, protected = map(int, a[7:12])
             direct_room = len(a) >= 22 and int(a[21]) == 1
-            if slot < 0:
-                # The simulation explicitly tags the only permitted uncovered
-                # burst, close-range fire between two fighters inside one building.
+            emergency = len(a) >= 25 and int(a[22]) == 1
+            if slot < 0 and emergency:
+                # A stationary reaction in the open requires direct sight each
+                # round. Road fire is restricted to a close or flanked defender.
+                assert not direct_room and a[12] == '1' and a[23] == '0', ('invalid defensive shot', a)
+                # Range admits the burst. A retreating target may cross 28 m
+                # during the burst, but the shooter cannot move or lose sight.
+                if index == 1:
+                    assert float(a[3]) <= 28.1 or a[24] == '1' or (len(a)>25 and float(a[25])>=1.59), ('distant uncovered fire', a)
+                    # A short pin may expire between shots. Only a pinned
+                    # defender can start on the road. Require the entire burst
+                    # to retain that origin, surface, target and direct sight.
+                    assert not road or a[24] == '1', ('unnecessary street fire', a)
+                    defensive_origins[who] = (a[2], a[13:15], road)
+                assert defensive_origins[who] == (a[2], a[13:15], road), ('moving uncovered fire', a)
+                defensive += 1
+            elif slot < 0:
                 assert direct_room and int(a[17]) == 1 and float(a[3]) <= 14.5 and not road, ('unsafe CQB fire', a)
                 direct_cqb += 1
             else:
-                assert not direct_room, ('direct room burst kept a cover reservation', a)
+                assert not direct_room and not emergency, ('defensive burst kept a cover reservation', a)
                 assert slot == reservations[who] and protected and not road, ('exposed fire', a)
             role = kits[who][0]
             assert (6 <= length <= 9) if role == 'heavy' else (3 <= length <= 5), (role, a)
@@ -78,12 +102,20 @@ def cover_metrics(events, rows, shots, kits):
                 openings.append(float(a[3]))
     assert not outstanding
     assert peeks >= returns > 0 and 0 < sidesteps < peeks
-    assert len(first_response) == 14 and complete
+    # An early casualty may never secure an individual cover slot. Keep
+    # those IDs in the report. All survivors must have reserved cover and
+    # a missing reservation requires an actual early down event on this unit.
+    unreserved = sorted(set(kits) - set(first_response))
+    casualties = {int(a[1]) for name, *a in events if name.startswith('t=') and
+                  a and a[0] == 'down' and float(name[2:]) <= 60.}
+    inactive = {int(row[1]) for row in rows[-len(kits):] if float(row[7]) <= 0}
+    assert set(unreserved) <= (casualties & inactive), ('no cover reservation', unreserved)
+    assert complete and all(any(team_of(u) == side for u in first_response) for side in (0, 1))
     assert not hearing or approaches, ('heard inside but never followed',hearing)
     groups = defaultdict(dict)
     for a in rows:
         if float(a[7]) > 0 and int(a[22]):
-            groups[(a[0], int(a[1]) // 7)][int(a[1])] = a
+            groups[(a[0], team_of(int(a[1])))][int(a[1])] = a
     nearest = []
     for by_id in groups.values():
         pack = by_id.values()
@@ -97,7 +129,7 @@ def cover_metrics(events, rows, shots, kits):
     return dict(complete_bursts=dict(complete), role_bursts={f'{role}_{length}':count
                     for (role,length),count in role_bursts.items()}, interruptions=dict(interrupted),
                 interval_ms=75, rpm=800, road_shots=sum(int(s[10]) for s in shots),
-                protected_origins=sum(int(s[11]) for s in shots),
+                defensive_shots=defensive, protected_origins=sum(int(s[11]) for s in shots if int(s[9]) >= 0),
                 median_range_m=round(statistics.median(distances), 1),
                 first_minute_median_m=round(statistics.median(openings), 1),
                 shots_200m_or_more=sum(d >= 200 for d in distances),
@@ -105,47 +137,59 @@ def cover_metrics(events, rows, shots, kits):
                 peeks=peeks, sidesteps=sidesteps, protected_returns=returns,
                 indoor_sound_contacts=hearing, indoor_search_moves=approaches,direct_cqb_shots=direct_cqb,
                 visible_indoor_shooters=len(indoor_shots),indoor_wall_stops=wall_stops,
-                first_reservations_s=first_response, cover_choices=dict(materials))
+                first_reservations_s=first_response, unreserved_casualties=unreserved,
+                cover_choices=dict(materials))
 
 
 def ordnance_metrics(events, shots):
     """Check per-life inventory, loadout assignment, and smoke-fire behavior."""
     kits = {int(a[0]): a[1:] for name, *a in events if name == 'kit'}
-    assert set(kits) == set(range(14)), ('missing loadout records', sorted(kits))
+    assert len(kits) in (14, 16) and set(kits) == set(range(len(kits))), ('missing loadout records', sorted(kits))
     expected = {}
     for unit, kit in kits.items():
         role, ammo, frags, smokes, rounds = kit
-        assert role == ('heavy' if unit % 7 == 3 else 'infantry'), (unit, kit)
-        want = ('60', '4', '3', '3') if role == 'heavy' else ('24', '2', '1', '0')
+        assert role == ('heavy' if number_of(unit) in (3, 7) else 'infantry'), (unit, kit)
+        want = ('60', '4', '3', '8') if role == 'heavy' else ('24', '4', '2', '0')
         assert (ammo, frags, smokes, rounds) == want, (unit, kit, want)
-        expected[unit] = {'frag': int(frags), 'smoke': int(smokes), 'launcher': int(rounds)}
+        expected[unit] = {'frag': int(frags), 'smoke': int(smokes), 'rpg': int(rounds)}
 
     # Zero releases is valid. Every reservation has exactly one outcome and
     # every fighter, including a casualty, retains the unspent balance.
     remaining = {unit: stock.copy() for unit, stock in expected.items()}
     pending, finals, arrivals = {}, {}, {}
+    rockets, impacts, bounces = {}, {}, Counter()
+    total_bounces = expired = 0
+    deviations = []
     releases, cancelled, reasons, screens_released = Counter(), Counter(), Counter(), Counter()
     for name, *a in events:
         if name == 'inventory_end':
             unit = int(a[1])
             assert unit not in finals and unit not in pending, ('unresolved reservation', a)
-            finals[unit] = dict(zip(('frag', 'smoke', 'launcher'), map(int, a[2:5])))
+            finals[unit] = dict(zip(('frag', 'smoke', 'rpg'), map(int, a[2:5])))
             assert finals[unit] == remaining[unit], ('inventory drift', a, remaining[unit])
         elif name == 'prepare':
             t, unit, kind, purpose, subject = float(a[0]), int(a[1]), a[2], a[3], int(a[4])
             assert unit not in pending and unit not in finals and remaining[unit][kind] > 0, a
-            assert not any(p // 7 == unit // 7 for p in pending), ('overlapping support requests', a)
-            assert subject != unit and (subject // 7 == unit // 7) == (kind == 'smoke'), a
+            assert sum(team_of(p) == team_of(unit) for p in pending) < 2, ('too many support reservations', a)
+            assert kind != 'smoke' or not any(team_of(p) == team_of(unit) and v[1] == 'smoke' for p, v in pending.items()), ('duplicate smoke reservation', a)
+            assert subject != unit and (team_of(subject) == team_of(unit)) == (kind == 'smoke'), a
             pending[unit] = (t, kind, purpose, subject, a[5:7])
         elif name == 'cancel_throw':
             unit, reason, kind, balance = int(a[1]), a[2], a[3], int(a[4])
             assert pending.pop(unit)[1] == kind and balance == remaining[unit][kind], a
             cancelled[reason] += 1
+        elif name == 'rocket':
+            t, unit = float(a[0]), int(a[1])
+            origin, end = tuple(map(float, a[2:5])), tuple(map(float, a[5:8]))
+            speed, duration = map(float, a[8:10])
+            assert pending[unit][1] == 'rpg' and unit not in rockets, a
+            assert speed == 225. and abs(math.dist(origin, end)/speed-duration)<.00002, a
+            rockets[unit] = (t, origin, end, duration)
         elif name == 'release':
             t, unit, kind, purpose, subject = float(a[0]), int(a[1]), a[2], a[3], int(a[4])
             start, *reservation = pending.pop(unit)
             assert reservation == [kind, purpose, subject, a[6:8]], ('changed target', a, reservation)
-            assert (0.85 if kind == 'launcher' else 0.67) <= t-start < 0.91, a
+            assert (0.85 if kind == 'rpg' else 0.67) <= t-start < 0.91, a
             balance, reason, targets = int(a[5]), a[9], int(a[10])
             assert balance == remaining[unit][kind] - 1 and balance >= 0, a
             if kind == 'smoke':
@@ -154,30 +198,90 @@ def ordnance_metrics(events, shots):
                 screens_released[(a[0], unit, subject)] += 1
                 reasons[purpose] += 1
             else:
-                assert purpose == 'attack' and reason in ('cluster', 'pressure'), a
-                assert targets >= 1 and (reason == 'pressure' or targets >= (3 if balance == 0 else 2)), a
+                assert purpose == 'attack' and reason in ('cluster', 'pressure', 'firing_position', 'ordered', 'engaged_target', 'smoke_suppression'), a
+                assert targets >= 1, a
+                if reason == 'cluster':
+                    assert targets >= 2, ('missing group', a)
+                if reason in ('firing_position', 'ordered'):
+                    assert targets == 1 and balance >= 1, ('last round reserved', a)
+                if reason == 'smoke_suppression':
+                    assert kind == 'rpg' and targets == 1 and balance >= 1, ('blind-fire reserve', a)
+                if reason == 'engaged_target':
+                    assert targets == 1 and balance >= (1 if kind == 'rpg' else 2), ('insufficient proactive reserve', a)
                 reasons[reason] += 1
             remaining[unit][kind] = balance
             releases[kind] += 1
             assert unit not in arrivals, ('previous projectile still in flight', a)
-            arrivals[unit] = (kind, a[6:8], t + float(a[8]))
+            duration = float(a[8])
+            if kind == 'rpg':
+                launch, origin, end, flight = rockets[unit]
+                assert launch == t and abs(duration - flight) <= .0051, a
+                assert math.dist(end[:2], tuple(map(float, a[6:8]))) <= .009, a
+                duration = flight + .75  # hard expiry if nothing blocks the ray
+            else:
+                assert duration == (2.85 if kind == 'smoke' else 3.15), a
+            arrivals[unit] = (kind, t, t+duration)
+            bounces[unit] = 0
+        elif name == 'bounce':
+            t, unit, number = float(a[0]), int(a[1]), int(a[2])
+            kind, start, deadline = arrivals[unit]
+            assert kind != 'rpg' and start <= t <= deadline+.01, a
+            assert number == bounces[unit]+1 and float(a[6]) >= 67.9, a
+            bounces[unit] = number
+            total_bounces += 1
+        elif name == 'expired':
+            t, unit = float(a[0]), int(a[1])
+            kind, _, deadline = arrivals.pop(unit)
+            assert kind == 'rpg' and abs(t-deadline) <= .011, a
+            rockets.pop(unit)
+            expired += 1
+        elif name == 'impact':
+            t, unit = float(a[0]), int(a[1])
+            kind, start, deadline = arrivals.pop(unit)
+            assert unit not in impacts and start <= t <= deadline+.011, a
+            assert int(a[5]) == bounces[unit] and float(a[6]) >= 0, a
+            position = tuple(map(float, a[2:5]))
+            assert all(math.isfinite(x) for x in position), a
+            if kind == 'rpg':
+                _, origin, end, flight = rockets.pop(unit)
+                # Collision can precede the target. Even a grazing hit must
+                # be on the original ray, within one 120 Hz step of its travel time.
+                distance = math.dist(position, origin)
+                assert -.0011 <= t-start-distance/225. <= .0095, a
+                along = distance/math.dist(origin, end)
+                ray = tuple(x+(y-x)*along for x, y in zip(origin, end))
+                assert math.dist(position, ray) < .025, ('rocket deviated from aim', a)
+            else:
+                assert abs(t-deadline) <= .01, ('wrong fuse', a, deadline)
+                deviations.append(float(a[6]))
+            impacts[unit] = (kind, a[2:4], a[0])
         elif name in ('blast', 'cloud'):
             unit = int(a[1])
-            kind, point, arrival = arrivals.pop(unit)
+            kind, point, impact_time = impacts.pop(unit)
             assert ((kind == 'smoke' and name == 'cloud' and point == a[2:4]) or
                     (kind != 'smoke' and name == 'blast' and kind == a[2] and point == a[3:5])), a
-            assert abs(float(a[0]) - arrival) <= .041, ('wrong arrival time', a, arrival)
-        elif name == 'end' and float(a[0]) >= 180.:
-            assert not arrivals, ('late launch', arrivals)
+            assert a[0] == impact_time, ('delayed effect', a, impact_time)
+        elif name == 'end':
+            # Elimination can cut off a projectile already in flight.
+            assert all(deadline >= float(a[0])-.011 for _, _, deadline in arrivals.values()), ('lost projectile', arrivals)
+            assert set(rockets) == {u for u, v in arrivals.items() if v[0] == 'rpg'}
+    assert not impacts, ('missing impact effects', impacts)
     assert not pending and finals == remaining, ('missing final inventory', pending, finals)
-    unspent = {k: sum(row[k] for row in finals.values()) for k in ('frag', 'smoke', 'launcher')}
+    unspent = {k: sum(row[k] for row in finals.values()) for k in ('frag', 'smoke', 'rpg')}
 
     smoke_events = [a for name, *a in events if name == 'smoke_fire']
+    def dense_smoke(event):
+        return c_float(float(event[3])).value >= c_float(.64).value
     shot_keys = Counter((round(1000 * float(a[0])), int(a[1])) for name, *a in events if name == 'shot')
     for a in smoke_events:
         haze, accuracy, visible = float(a[3]), float(a[4]), int(a[5])
         assert abs(accuracy - (1. - .86 * haze)) < .002, a
-        if haze >= .64:
+        # C++ compares float32 opacity, including exact equality at .64f.
+        # Validate the recorded decision independently of displayed rounding.
+        dense = dense_smoke(a)
+        if len(a) >= 12:
+            assert dense == bool(int(a[11])), ('inconsistent smoke threshold', a)
+        if dense:
             assert visible == 0, ('visible target through dense smoke', a)
         key = round(1000 * float(a[0])), int(a[1])
         assert shot_keys[key] > 0, ('smoke status without a fired round', a)
@@ -198,13 +302,15 @@ def ordnance_metrics(events, shots):
                                 'heavy': sum(k[0] == 'heavy' for k in kits.values())},
                       throwable_spent=dict(releases), unspent=unspent, cancellations=dict(cancelled),
                       reasons=dict(reasons), unused_kits=sum(finals[u] == expected[u] for u in finals),
+                      bounces=total_bounces, expired_rockets=expired,
+                      median_throw_error_m=statistics.median(deviations) if deviations else None,
                       smoke_fire_rounds=len(smoke_events),
                       ahead_of_protected_smokes=len(screens),
                       median_screen_distance_m=round(statistics.median(float(a[10]) for a in screens), 1)
                           if screens else None,
-                      dense_smoke_rounds=sum(float(a[3]) >= .64 for a in smoke_events),
+                      dense_smoke_rounds=sum(dense_smoke(a) for a in smoke_events),
                       dense_smoke_accuracy_min=round(min((float(a[4]) for a in smoke_events
-                                                          if float(a[3]) >= .64), default=1.), 3))
+                                                          if dense_smoke(a)), default=1.), 3))
 
 
 def support_probe(path):
@@ -312,7 +418,7 @@ def rescue_metrics(events):
             counts['cancelled'] += 1
         elif name in ('drag', 'drop', 'aid'):
             t, key, slot = float(a[0]), (a[1], a[2]), int(a[3])
-            assert slot >= 0 and key[0] != key[1] and int(key[0]) // 7 == int(key[1]) // 7
+            assert slot >= 0 and key[0] != key[1] and team_of(int(key[0])) == team_of(int(key[1]))
             if name == 'drag':
                 assert key not in active and a[9].startswith('SM_'), ('no physical cover', a)
                 counts['from_road'] += int(a[4])
@@ -381,33 +487,41 @@ def report(path):
     assert "Fatal error:" not in t and "LogCombat: Error:" not in t
     for raw in t.split("LogCombat: Display: Round ")[1:]:
         seed=int(raw.split()[0])
-        assert "14 soldiers. HandGrip=1 Muzzle=1" in raw[:140]
+        header = re.search(r"ready\. (14|16) soldiers\. HandGrip=1 Muzzle=1", raw[:140])
+        assert header
+        roster_count = int(header[1])
         events=[v.split('LogCombat: Display: ')[-1].split() for v in raw.splitlines() if 'LogCombat: Display: ' in v]
         rows=[v[1:] for v in events if v[0]=="unit"]
         shots=[v[1:] for v in events if v[0]=="shot"]
-        assert len(rows)>=14 and shots
+        assert len(rows)>=roster_count and shots
         kits, ordnance = ordnance_metrics(events, shots)
-        assert sorted(int(a[1]) for a in rows[:14])==list(range(14))
-        assert all(float(a[2])*(-1 if int(a[1])<7 else 1)>80 for a in rows[:14])
-        assert all(int(a[1])//7!=int(a[2])//7 for a in shots)
+        assert sorted(int(a[1]) for a in rows[:roster_count])==list(range(roster_count))
+        assert all(float(a[2])*(-1 if team_of(int(a[1]))==0 else 1)>80 for a in rows[:roster_count])
+        assert all(team_of(int(a[1]))!=team_of(int(a[2])) for a in shots)
         assert all(0<=float(v[i])<=100 for v in rows for i in (7,8,9))
         assert all(math.isfinite(float(v[i])) for v in rows for i in (2,3,4))
-        assert set(int(v[1])//7 for v in shots)=={0,1}
+        assert set(team_of(int(v[1])) for v in shots)=={0,1}
         target=[]
         for zone in (14,15):
-            sides=[{round(float(a[0])) for a in rows if int(a[1])//7==team and a[zone]=='1'} for team in range(2)]
+            sides=[{round(float(a[0])) for a in rows if team_of(int(a[1]))==team and a[zone]=='1'} for team in range(2)]
             target.append(dict(blue=min(sides[0],default=None),red=min(sides[1],default=None),both=len(sides[0]&sides[1])))
         end=next(e for e in events if e[0]=='end')
-        assert float(end[1])<=180.1 and end[2] in ('winner=-1','winner=0','winner=1')
+        assert end[3:5] == ['elimination', 'remaining'] and len(end) == 7, end
+        alive = [int(end[5]), int(end[6])]
+        assert not all(alive) and all(0 <= n <= roster_count // 2 for n in alive), ('premature end', end)
+        assert len(rows) >= roster_count and [sum(float(u[7]) > 0 and team_of(int(u[1])) == side for u in rows[-roster_count:])
+                                    for side in (0, 1)] == alive, ('incorrect survivors', end)
+        winner = int(end[2].split('=')[1])
+        assert winner == (0 if alive[0] else 1 if alive[1] else -1), ('incorrect winner', end)
         metrics=cover_metrics(events,rows,shots,kits) if len(shots[0])>=15 else {}
-        runs.append(dict(seed=seed,duration=float(end[1]),winner=int(end[2].split('=')[1]),points=[float(end[4]),float(end[5])],
-            fighters=[int(end[7]),int(end[8])],zones=target,shots=len(shots),rescues=raw.count(" revived "),
+        runs.append(dict(seed=seed,duration=float(end[1]),winner=winner,
+            fighters=alive,landmarks=target,shots=len(shots),rescues=raw.count(" revived "),
             range_m=[min(float(s[3]) for s in shots),max(float(s[3]) for s in shots)],
             evacuation=rescue_metrics(events), ordnance=ordnance, **metrics))
     assert runs
     if len(runs)>1:
         assert sum(r["rescues"] for r in runs)>0
-        assert all(any(r["zones"][i]["both"]>0 for r in runs) for i in (0,1))
+        assert len({r["seed"] for r in runs}) == len(runs), "duplicate seeds"
     return runs
 
 if __name__=="__main__":

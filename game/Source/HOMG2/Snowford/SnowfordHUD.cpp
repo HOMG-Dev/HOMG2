@@ -32,7 +32,7 @@ void ASnowfordHUD::DrawHUD()
     if(!Canvas||!PC)return;
     ACombatBattleSimulation* B=PC->GetBattle();
     Regions.Reset();
-    if(!B||B->Units.Num()!=14)return;
+    if(!B||B->Units.Num()!=FCombatRoster::Total)return;
     if(B->IsDeploying())
     {
         DrawDeployment(*PC,*B);
@@ -64,44 +64,37 @@ void ASnowfordHUD::DrawHUD()
         return PC->ProjectWorldLocationToScreen(P,Screen,true);
     };
 
-    if (PC->bDrawScore)
+    TArray<FBox2D> Taken;
+    if(!B->bFinished)DrawOrderLines(*PC,*B,Taken);
+    if (PC->bDrawBattleStatus)
     {
-        float D=FMath::Min(S,Width/536.f);
+        const float D=FMath::Min(S,Width/390.f);
         const float Top=16.f*D;
-        DrawCommandPanel(CX-251*D,Top,502*D,48*D,D);
+        Regions.Add({FBox2D(FVector2D(CX-178*D,Top),FVector2D(CX+178*D,Top+46*D)),
+            {EDeploymentControl::Panel}});
+        DrawCommandPanel(CX-178*D,Top,356*D,46*D,D);
         for(int Team=0;Team<2;++Team)
         {
-            int Sign=Team==0?-1:1;
-            float Edge=CX+Sign*245*D;
-            Box(Edge-(Team?3:0)*D,Top+4*D,3*D,40*D,TeamBright[Team]);
-            Text(FString::Printf(TEXT("%02d"),FMath::FloorToInt(B->Score[Team])),CX+Sign*215*D,Top+23*D,17,TeamBright[Team],true);
+            const int Sign=Team==0?-1:1;
+            const float Center=CX+Sign*112*D;
             const int Ready=B->CountActive(Team);
-            for(int I=0;I<7;++I)
-            {
-                Box(CX+(Sign*164+I*5-16)*D,Top+30*D,3*D,7*D,I<Ready?TeamBright[Team]:Ink(74,79,83));
-            }
-            Text(FString::Printf(TEXT("%d / 7"),Ready),CX+Sign*164*D,Top+15*D,9.8f,Paper,true);
+            Box(CX+Sign*172*D-D,Top+5*D,2*D,36*D,TeamBright[Team]);
+            Text(Team?TEXT("红方"):TEXT("蓝方"),Center+Sign*24*D,Top+21*D,11,TeamBright[Team],true);
+            Text(FString::Printf(TEXT("%d / %d"),Ready,FCombatRoster::SquadSize),Center-Sign*20*D,Top+16*D,12,Paper,true);
+            for(int I=0;I<FCombatRoster::SquadSize;++I)
+                Box(Center-Sign*20*D+(I*5-(FCombatRoster::SquadSize*5-4)*.5f)*D,Top+30*D,4*D,3*D,I<Ready?TeamBright[Team]:Ink(74,79,83));
+            Box(CX+Sign*55*D,Top+9*D,D,28*D,Ink(223,232,241,.23f));
         }
-        const int Sec=FMath::Max(0,FMath::CeilToInt(ACombatBattleSimulation::Duration-B->Time));
-        Text(FString::Printf(TEXT("%02d:%02d"),Sec/60,Sec%60),CX,Top+23*D,14,Paper,true);
-        for(int Zone=0;Zone<2;++Zone)
-        {
-            const auto& Z=B->Zones[Zone];
-            float Center=CX+(Zone==0?-89:89)*D;
-            bool Clash=Z.Count[0]&&Z.Count[1];
-            FLinearColor Mark=Z.Owner<0?Gold:TeamBright[Z.Owner];
-            Box(Center-41*D,Top+8*D,82*D,30*D,Ink(9,10,10,.68f));
-            Text(Zone==0?TEXT("中央大楼"):TEXT("中心广场"),Center,Top+21*D,11,Clash?Paper:Mark,true);
-            Box(Center-41*D,Top+36*D,82*D,2.4f*D,Ink(89,97,104));
-            if(FMath::Abs(Z.Progress)>.001f)
-                Box(Center+(Z.Progress>=0?-41:41-82*FMath::Abs(Z.Progress))*D,Top+36*D,
-                    82*D*FMath::Abs(Z.Progress),2.4f*D,TeamBright[Z.Progress>0?0:1]);
-            if(Clash)Text(TEXT("争夺中"),Center,Top+59*D,9,Ink(250,217,137),true);
-        }
+        const int Sec=FMath::FloorToInt(B->Time);
+        Text(TEXT("歼灭战"),CX,Top+13*D,11.5f,Paper,true);
+        Text(FString::Printf(TEXT("%02d:%02d"),Sec/60,Sec%60),CX,Top+31*D,10.5f,Ink(206,217,225));
     }
-    if(!PC->bDrawStatus)return;
+    if(!PC->bDrawStatus && !B->bFinished)
+    {
+        DrawOrderControls(*PC,*B);
+        return;
+    }
     TArray<FTag> UnitTags;
-    TArray<FBox2D> Taken;
     auto InBounds=[Width,Height](FVector2D A,float Pad)
     {
         return A.X>Pad&&A.Y>Pad&&A.X<Width-Pad&&A.Y<Height-Pad;
@@ -110,7 +103,8 @@ void ASnowfordHUD::DrawHUD()
     for(int I=0;I<2;++I)
     {
         const auto& Zone=B->Zones[I];
-        const FLinearColor Mark=Zone.Owner<0?Gold:TeamBright[Zone.Owner];
+        if(I==0 && !B->IsInside(0,Zone.Center))continue;
+        const FLinearColor Mark=Paper.CopyWithNewOpacity(.78f);
         FVector2D Pos;
         FVector Anchor=Zone.Center+FVector(0,0,I==0&&!B->HasIndoorPresence()&&PC->VisibleFloor()==0?1250:485);
         if(Projected(Anchor,Pos)&&InBounds(Pos,26*S)&&Pos.Y>88*S)
@@ -121,25 +115,7 @@ void ASnowfordHUD::DrawHUD()
             Box(X-R,Y-R,R*2,S*2,Mark);
             Text(I==0?TEXT("楼"):TEXT("场"),X,Y,12,Mark,true);
             Taken.Add(FBox2D(Pos-FVector2D(R+2),Pos+FVector2D(R+2)));
-        }
-        if(!Wide && PC->GetEyeHeight()>1100.)
-        {
-            const auto Point=[&](int K)
-            {
-                if(I==0)
-                {
-                    const FVector2D Corners[]={{-1643,-644},{1643,-644},{1643,644},{-1643,644}};
-                    auto P=FMath::Lerp(Corners[(K/16)%4],Corners[((K/16)+1)%4],(K%16)/16.);
-                    return Zone.Center+FVector(P.X,P.Y,12);
-                }
-                return Zone.Center+FVector(1060*FMath::Cos(K*PI/32.),1060*FMath::Sin(K*PI/32.),12.);
-            };
-            for(int K=0;K<64;K+=2)
-            {
-                FVector2D P,Q;
-                if(Projected(Point(K),P)&&Projected(Point(K+1),Q))
-                    Hair(P,Q,Mark.CopyWithNewOpacity(.69f),1.7f*S);
-            }
+            Regions.Add({Taken.Last(),{EDeploymentControl::Objective,I}});
         }
     }
     for(const auto& Shot:B->Shots)
@@ -153,27 +129,17 @@ void ASnowfordHUD::DrawHUD()
         Hair(L,H,Gold.CopyWithNewOpacity(.49f),3.3f*S);
         Hair(L,H,Ink(255,244,196),1.26f*S);
     }
-    // Projectile tags and a short trail follow the actual parabolic path.
-    for(const FCombatThrow& P:B->Projectiles)
+    // Keep close shots unobstructed. The effects component draws the live
+    // projectile, exhaust and wake in world space at every camera height.
+    if(PC->GetEyeHeight()>3000.)for(const auto& P:B->Projectiles)
     {
-        const float T=FMath::Clamp((B->Time-P.Release)/P.Flight,0.f,1.f);
+        FVector2D XY;
+        if(!Projected(P.DisplayPoint(B->ProjectileAlpha()),XY)||!InBounds(XY,10*S))continue;
         const bool Smoke=P.Kind==ECombatPayload::Smoke;
         const FLinearColor Tint=Smoke?Ink(188,231,238):Ink(255,189,90);
-        FVector2D XY;
-        if(!Projected(P.VisualAt(T),XY)||!InBounds(XY,10*S))continue;
-        for(int I=0;I<10;++I)
-        {
-            FVector2D A,Z;
-            if(Projected(P.VisualAt(T-I*.022f),A) && Projected(P.VisualAt(T-(I+1)*.022f),Z))
-                Hair(A,Z,Tint.CopyWithNewOpacity(.9f-I*.085f),1.8f*S);
-        }
-        const float R=4.f*S;
-        Box(XY.X-R,XY.Y-R,R*2,R*2,Panel);
-        Box(XY.X-R*.68,XY.Y-R*.68,R*1.36,R*1.36,Tint);
-        Box(XY.X-18*S,XY.Y-26*S,36*S,18*S,Panel);
-        Text(Smoke?TEXT("烟雾"):P.Kind==ECombatPayload::Frag?TEXT("手雷"):TEXT("榴弹"),
-            XY.X,XY.Y-17*S,10,Tint,true);
-        Taken.Add(FBox2D(XY-FVector2D(18*S,26*S),XY+FVector2D(18*S,4*S)));
+        Box(XY.X-18*S,XY.Y-25*S,36*S,16*S,Panel);
+        Text(Smoke?TEXT("烟雾"):P.IsRocket()?TEXT("RPG"):TEXT("手雷"),XY.X,XY.Y-17*S,10,Tint,true);
+        Taken.Add(FBox2D(XY-FVector2D(18*S,25*S),XY+FVector2D(18*S,4*S)));
     }
     const bool Inspect=PC->IsInputKeyDown(EKeys::LeftAlt) && !PC->IsInputKeyDown(EKeys::RightMouseButton);
     for(const auto& U:B->Units)
@@ -219,6 +185,14 @@ void ASnowfordHUD::DrawHUD()
             }
         float X=Center.X-W*.5,Y=Center.Y-H*.5;
         const auto Team=F.Team;
+        if(F.Active() && !B->bFinished)
+        {
+            Regions.Add({FBox2D(FVector2D(X,Y),FVector2D(X+W,Y+H)),{EDeploymentControl::Soldier,F.Id}});
+            if(PC->OrderState().Selected.Contains(F.Id) || PC->InSelectionBox(F.Id))
+            {
+                Box(X-2*S,Y-2*S,W+4*S,H+4*S,Ink(163,228,255,.98f));
+            }
+        }
         if(FVector2D::Distance(P,Center)>H)
         {
             Hair(P,Center,Ink(14,20,26,.85f),2.4f*S);
@@ -248,7 +222,7 @@ void ASnowfordHUD::DrawHUD()
             };
             Stock(0,TEXT("雷"),F.Kit.Frags);
             Stock(1,TEXT("烟"),F.Kit.Smokes);
-            if(Heavy)Stock(2,TEXT("榴"),F.Kit.Rounds);
+            if(Heavy)Stock(2,TEXT("RPG"),F.Kit.Rounds);
         }
         Box(X,Y+H-2*S,W,2*S,Ink(26,30,35));
         if(F.Active())
@@ -257,13 +231,14 @@ void ASnowfordHUD::DrawHUD()
     if(B->bFinished)
     {
         DrawCommandPanel(CX-156*S,Height-92*S,312*S,65*S,S);
-        Text(B->Winner<0?TEXT("平局"):B->Winner==0?TEXT("蓝队获胜"):TEXT("红队获胜"),CX,Height-71*S,16,
+        Text(B->Winner<0?TEXT("双方全灭 · 平局"):B->Winner==0?TEXT("蓝方获胜 · 红方全灭"):TEXT("红方获胜 · 蓝方全灭"),CX,Height-71*S,16,
             B->Winner<0?Paper:TeamBright[B->Winner],true);
         Text(TEXT("按退格键返回部署"),CX,Height-43*S,10,Paper);
     }
-    else if(B->Time<5)
+    else if(B->Time<6 && PC->OrderState().Selected.IsEmpty() && !PC->OrderState().IsBox())
     {
         DrawCommandPanel(CX-238*S,Height-50*S,476*S,34*S,S);
-        Text(TEXT("滚轮升降     右键转向     数字键 1 前往村心     退格键重新部署"),CX,Height-33*S,10.5f,Paper);
+        Text(TEXT("左键框选蓝方     右键下令     按住右键转向     退格键重新部署"),CX,Height-33*S,10.5f,Paper);
     }
+    if(!B->bFinished)DrawOrderControls(*PC,*B);
 }

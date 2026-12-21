@@ -1,5 +1,8 @@
 #include "Snowford/SnowfordBattle.h"
 #include "Snowford/SnowfordInfantry.h"
+#include "Combat/CombatGround.h"
+#include "Combat/CombatDestruction.h"
+#include "Materials/MaterialInterface.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
@@ -7,6 +10,15 @@
 
 ASnowfordBattle::ASnowfordBattle()
 {
+    static ConstructorHelpers::FObjectFinder<UCombatGroundData> Atlas(TEXT("/Game/Maps/Snowford/Geometry/DA_ImpactGround"));
+    GroundAtlas=Atlas.Object;
+    static ConstructorHelpers::FObjectFinder<UCombatGroundData> Parts(TEXT("/Game/Maps/Snowford/Geometry/DA_Fracture"));
+    FractureAtlas=Parts.Object;
+    for(const TCHAR* Name:{TEXT("Stone"),TEXT("Timber"),TEXT("Iron"),TEXT("PlasterOld"),TEXT("Slate"),TEXT("Masonry")})
+    {
+        ConstructorHelpers::FObjectFinder<UMaterialInterface> M(*(FString(TEXT("/Game/Maps/Snowford/Materials/M_"))+Name));
+        Finishes.Add(M.Object);
+    }
     for(const TCHAR* Name : {TEXT("Fence0"),TEXT("Cord"),TEXT("Car1"),TEXT("Car3"),TEXT("Crates"),TEXT("Car2")})
     {
         ConstructorHelpers::FObjectFinder<UStaticMesh> Mesh(*(FString(TEXT("/Game/Maps/Snowford/Geometry/Props/SM_"))+Name));
@@ -21,6 +33,7 @@ ACombatInfantry* ASnowfordBattle::SpawnInfantry()
 
 void ASnowfordBattle::SetupMap()
 {
+    ImpactGround->Bind(GroundAtlas);
     // Rural boundary walls, a few woodpiles and parked vehicles. These meshes
     // receive exactly the same physical survey as authored geometry. No slots
     // are attached to them. Leave both carriageways and entrances unobstructed.
@@ -70,4 +83,39 @@ void ASnowfordBattle::SetupMap()
         Wall(3.+S*7.02,-6.48,90,1);
         Wall(3.+S*13.68,-6.48,90,1);
     }
+
+    Destruction->Bind(FractureAtlas,[](const UStaticMesh& Mesh)->FCombatStructureProfile
+    {
+        using K=ECombatStructure;
+        const auto Path=Mesh.GetPathName();
+        if(!Path.StartsWith(TEXT("/Game/Maps/Snowford/Geometry/")))return {};
+        const FString Name=Mesh.GetName().RightChop(3);
+        if(Name.StartsWith(TEXT("Birch")))
+        {
+            constexpr float Widths[]={35.8f,32.6f,18.9f,27.3f,21.3f};
+            return {K::Tree,Widths[FMath::Clamp(FCString::Atoi(*Name.Right(1)),0,4)]};
+        }
+        if(Name.StartsWith(TEXT("Spruce")))return {K::Tree,24.4f};
+        if(Path.Contains(TEXT("/Buildings/")) || Name==TEXT("HayBarn") || Name==TEXT("GrainStore"))
+        {
+            const bool Timber=Name.StartsWith(TEXT("Shed")) || Name==TEXT("HayBarn") ||
+                Name.StartsWith(TEXT("House_03")) || Name.StartsWith(TEXT("House_06"));
+            return {K::Building,Timber?.70f:1.f};
+        }
+        if(Name==TEXT("Fence0"))return {K::Masonry};
+        if(Name.StartsWith(TEXT("Fence")) || Name.StartsWith(TEXT("Gate")) || Name.StartsWith(TEXT("SplitRail")) ||
+           Name==TEXT("Crates") || Name==TEXT("Cord") || Name==TEXT("Bench") || Name.StartsWith(TEXT("Hutch")) ||
+           Name==TEXT("ProduceStall") || Name==TEXT("Rounds"))return {K::Timber};
+        if(Name.StartsWith(TEXT("Boulder")))return {K::Stone};
+        if(Name.StartsWith(TEXT("Overhead_")))return {K::Cable};
+        if(Name==TEXT("Parapets") || Name==TEXT("CountyDeck") || Name==TEXT("Tubs") || Name==TEXT("Obelisk"))
+            return {K::Panel};
+        if(Name.StartsWith(TEXT("Car")))return {K::Vehicle};
+        if(Name==TEXT("PowerPole"))return {K::Pole};
+        if(Name==TEXT("RoadLight"))return {K::Fixture};
+        if(Name==TEXT("BusShelter"))return {K::Metal};
+        if(Name==TEXT("Lantern") || Name==TEXT("Bin") ||
+           Name==TEXT("Delineator") || Name==TEXT("VillageSign"))return {K::Light};
+        return {};
+    },Finishes);
 }

@@ -89,10 +89,10 @@ icons = [
     'M18 9H28V93H18ZM33 13Q45 5 58 13T88 12V59Q72 66 56 59T33 59Z',
     'M5 22L32 9V78L5 91ZM39 9L61 22V91L39 78ZM68 22L95 9V78L68 91Z',
     'M18 85L34 68 47 77 52 92H32ZM8 5L87 56 51 61 32 81Z',
-    # frag, smoke, launcher round, building, square, person, ammo and attention
+    # frag, smoke, RPG, building, square, person, ammo and attention
     'M38 8H67L86 36 80 41 63 17H56V26H34ZM30 29H44V45H20ZM49 29H63L74 45H49ZM17 50H43V67H17ZM49 50H77V67H49ZM20 72H43V90H31ZM49 72H74L63 90H49Z',
     'M39 8H62L77 29H69L58 17H51V26H35ZM25 29H72V40H25ZM25 45H72V75H25ZM25 80H72V91H25Z',
-    'M26 48Q26 11 50 7Q74 11 74 48ZM26 52H74V81H26ZM23 84H77V93H23Z',
+    'M49 3H54L70 34H31ZM31 38H70L58 55H43ZM43 59H58V77L69 90V94H33V90L43 77Z',
     'M4 31L50 5 96 31V38H4ZM8 81H92V92H8ZM16 44H29V76H16ZM43 44H56V76H43ZM70 44H83V76H70Z',
     'M44 9H56L61 59H39ZM30 63H70V73H30ZM17 76H83V88H17Z',
     'M34 28Q34 8 50 8T66 28Q66 49 50 49T34 28ZM12 89V75Q12 61 40 53L50 64 60 53Q88 61 88 75V89Z',
@@ -153,4 +153,35 @@ for i,thickness in enumerate([7,4]):
 fade=Image.new("RGBA",(128,32),"white")
 fade.putalpha(Image.fromarray(np.tile((np.minimum(1,(16.-np.abs(np.arange(32)-15.5))/10)*255).astype("uint8")[:,None],(1,128))))
 atlas.paste(fade,(768,128))
+# Two independently rotating destination rings. The outer arc ends at 55/128
+# of the tile width. Fractional coverage and dark rims keep it legible on snow.
+def order_ring(outer):
+    n = 128
+    oversample = 6
+    samples = (np.arange(n * oversample) + .5) / oversample - n / 2
+    x, y = np.meshgrid(samples, samples)
+    r = np.hypot(x, y)
+    a = np.degrees(np.arctan2(y, x)) % 360
+    if outer:
+        phase = a % 120
+        arc = ((phase < 83) | ((phase > 91) & (phase < 103))) & (abs(r - 52.4) < 2.6)
+        # Slightly brighter short index marks on the leading edge.
+        accent = (phase < 16) & (abs(r - 52.4) < 3.1)
+        rail = (abs(r - 52.4) < 1.05)
+    else:
+        phase = (a + 18) % 180
+        arc = ((phase < 112) | ((phase > 126) & (phase < 147))) & (abs(r - 36.5) < 2.1)
+        accent = (phase < 30) & (abs(r - 36.5) < 3.4)
+        rail = (abs(r - 36.5) < .9)
+    from PIL import ImageFilter
+    mask = Image.fromarray(np.where(accent | arc, 255, np.where(rail, 100, 0)).astype('uint8'))
+    edge = mask.filter(ImageFilter.MaxFilter(19)).filter(ImageFilter.GaussianBlur(4))
+    ink = Image.new('RGBA',mask.size,(8,17,24))
+    ink.putalpha(edge.point(lambda v: round(v*.8)))
+    light = Image.new('RGBA',mask.size,'white')
+    light.putalpha(mask)
+    return Image.alpha_composite(ink, light).resize((n,n), Image.Resampling.LANCZOS)
+
+atlas.paste(order_ring(True),(0,320))
+atlas.paste(order_ring(False),(128,320))
 atlas.save(out/'T_Deployment.png')

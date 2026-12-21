@@ -1,0 +1,192 @@
+#include "Combat/CombatBattle.h"
+#if WITH_EDITOR
+#include "Combat/CombatDestruction.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
+
+namespace SnowfordDamageTest
+{
+using EP=ECombatPayload;
+static constexpr double Bays[]={-406.,406.,-948.,948.,-1490.,1490.,-677.,677.,-1219.,1219.,-135.,135.};
+static FVector Facade(double Offset){return FVector(300.+Offset,-1111.,142.);}
+
+static bool FindWood(UWorld* World,const FCombatRouteProvider& Map,FVector& A,FVector& B,FVector& Hit)
+{
+    double Best=UE_BIG_NUMBER;
+    for(TActorIterator<AActor> It(World);It;++It)
+    {
+        auto* Mesh=Cast<UInstancedStaticMeshComponent>(It->GetRootComponent());
+        if(!Mesh || !Mesh->GetStaticMesh() || Mesh->GetStaticMesh()->GetName()!=TEXT("SM_Fence1"))continue;
+        for(int I=0;I<Mesh->GetInstanceCount();++I)
+        {
+            FTransform T;
+            if(!Mesh->GetInstanceTransform(I,T,true))continue;
+            const FVector P=T.TransformPosition(FVector(0,0,89));
+            if(P.SizeSquared2D()>Best)continue;
+            const FVector D=T.GetRotation().GetAxisY()*48.;
+            FHitResult H;
+            if(Map.Sees(P+D,P-D,&H) || H.GetComponent()!=Mesh)continue;
+            Best=P.SizeSquared2D();A=P+D;B=P-D;Hit=H.ImpactPoint;
+        }
+    }
+    return Best<UE_BIG_NUMBER;
+}
+}
+
+bool ACombatBattleSimulation::RunFractureTest()
+{
+    using namespace SnowfordDamageTest;
+    int Count=0,Failures=0;
+    auto Verify=[&](bool Pass,const TCHAR* Label)
+    {
+        ++Count;
+        if(!Pass){++Failures;UE_LOG(LogCombat,Error,TEXT("fracture_test failed %s"),Label);}
+    };
+    auto& Map=RoutesRef();
+    bFastForward=true;
+    const int Nodes=Map.Nodes.Num(),Slots=Map.Cover.Num();
+    auto Impact=[&](FVector P,EP Payload)
+    {
+        Time+=2.6f;
+        FCombatThrow Throw;
+        Throw.Position=P;Throw.Owner=0;Throw.Kind=Payload;Throw.ImpactNormal=FVector(0,1,0);
+        Detonate(Throw);
+        Destruction->Animate(Time+3.f);
+    };
+    FVector A,B,Hit;
+    const bool WoodFound=FindWood(GetWorld(),Map,A,B,Hit);
+    Verify(WoodFound,TEXT("wooden fence is physically present"));
+    if(WoodFound)
+    {
+        UE_LOG(LogCombat,Display,TEXT("fracture_test timber %s"),*Hit.ToString());
+        Impact(Hit,EP::Smoke);Verify(!Map.Sees(A,B),TEXT("smoke is non-destructive"));
+        Impact(Hit,EP::Frag);Verify(Map.Sees(A,B),TEXT("grenade removes fence collision"));
+        ResetEncounter();Verify(!Map.Sees(A,B),TEXT("restored timber"));
+        Impact(Hit,EP::RPG);Verify(Map.Sees(A,B),TEXT("rocket breaks timber"));
+        ResetEncounter();
+    }
+    const FVector Wall(905,1122.5,82),Across(62,0,0);
+    Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("square stone wall"));
+    Impact(Wall,EP::Frag);
+    Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("masonry resists grenade"));
+    Impact(Wall,EP::RPG);
+    Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("first rocket leaves masonry standing"));
+    Impact(Wall,EP::RPG);
+    Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("second rocket leaves masonry standing"));
+    Impact(Wall,EP::RPG);
+    Verify(Map.Sees(Wall+Across,Wall-Across),TEXT("third rocket opens masonry sight"));
+    ResetEncounter();
+    Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("restored masonry"));
+
+    const int Tree=Map.Cover.IndexOfByPredicate([](const auto& C)
+        {return C.Surface==TEXT("TreeTrunk") && C.Foot.Size2D()<4000.;});
+    Verify(Tree>=0,TEXT("reachable tree shelter"));
+    if(Tree>=0)
+    {
+        const auto C=Map.Cover[Tree];
+        A=C.Foot+FVector(0,0,105);B=A-C.Normal*200.;
+        FHitResult TreeHit;
+        Verify(!Map.Sees(A,B,&TreeHit) && TreeHit.GetComponent() &&
+            TreeHit.GetComponent()->ComponentHasTag(TEXT("Combat.Trunk")),TEXT("trunk blocks rays"));
+        UE_LOG(LogCombat,Display,TEXT("fracture_test trunk %s"),*TreeHit.ImpactPoint.ToString());
+        const FVector P=TreeHit.ImpactPoint;
+        Impact(P,EP::Frag);
+        Verify(!Map.Sees(A,B),TEXT("grenade leaves trunk standing"));
+        Units[0].Position.Slot=Tree;Units[0].Position.Hide=C.Foot;Units[0].bSheltered=true;
+        Impact(P,EP::RPG);
+        Verify(Map.Sees(A,B),TEXT("felled tree releases standing line of fire"));
+        Verify(!Units[0].Position.Valid() && !Units[0].bSheltered,TEXT("release lost cover reservation"));
+        ResetEncounter();Verify(!Map.Sees(A,B),TEXT("restored trunk"));
+    }
+    const FVector Front=Facade(Bays[0]),Delta(0,76,0);
+    Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("intact hall blocks fire"));
+    Impact(Front,EP::Frag);
+    Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("frag cannot cut hall"));
+    Impact(Front,EP::RPG);
+    Verify(Map.Sees(Front+Delta,Front-Delta),TEXT("cut passes through both skins"));
+    Verify(!Map.Sees(Facade(Bays[1])+Delta,Facade(Bays[1])-Delta),TEXT("adjacent bay still solid"));
+    const FVector Centre=Map.ObjectiveCenter(0);
+    Verify(Map.IsIndoor(Centre),TEXT("one breach does not collapse hall"));
+    Units[0].Foot=Units[0].PreviousFoot=Centre;
+    Units[1].Foot=Units[1].PreviousFoot=Centre+FVector(450,0,0);
+    Units[1].Health=0;Units[1].bDead=false;
+    for(int I=1;I<UE_ARRAY_COUNT(Bays) && Map.IsIndoor(Centre);++I)Impact(Facade(Bays[I]),EP::RPG);
+    Verify(!Map.IsIndoor(Centre),TEXT("support loss opens hall"));
+    Verify(Units[0].Health==100 && !Units[1].bDead && Units[1].Health==0,TEXT("collapse preserves active and wounded"));
+    Verify(Map.Sees(Centre+FVector(0,0,115),Centre+FVector(0,0,1500)),TEXT("upper floors and roof gone"));
+    const FVector Exit=Map.Ground(FVector(300,-970,0));
+    Verify(Map.CanPass(Units[0].Foot,Exit),TEXT("clear central escape"));
+    Verify(Map.CanPass(Units[1].Foot,Map.Ground(FVector(750,-970,0))),TEXT("casualty escape"));
+    Verify(!Map.Plan(Units[0].Foot,Exit,{},TOptional<FVector>(),0,false).IsEmpty(),TEXT("escape available to planner"));
+    const int Rubble=Map.Cover.IndexOfByPredicate([&](const auto& C)
+        {return C.Surface==TEXT("Rubble") && Map.Sheltered(C.Foot,C.Foot-C.Normal*6000.);});
+    Verify(Rubble>=0,TEXT("usable rubble shelter"));
+    if(Rubble>=0)
+    {
+        const auto Slot=Map.Cover[Rubble];
+        A=Slot.Foot+FVector(0,0,95);
+        FHitResult Face;
+        if(!Map.Sees(A,A-Slot.Normal*210.,&Face))
+        {
+            Impact(Face.ImpactPoint,EP::RPG);
+            Verify(Map.Sees(A,Face.ImpactPoint-Slot.Normal*4.),TEXT("rubble can be destroyed again"));
+        }
+        else Verify(false,TEXT("missing rubble collision"));
+    }
+    ResetEncounter();
+    Verify(Map.Nodes.Num()==Nodes && Map.Cover.Num()==Slots && Map.IsIndoor(Centre) &&
+        !Map.Sees(Front+Delta,Front-Delta),TEXT("reset restores hall and graph"));
+    UE_LOG(LogCombat,Display,TEXT("fracture_test cases=%d failures=%d"),Count,Failures);
+    return Failures==0;
+}
+
+// Offscreen visual regression only. Inject impacts through the ordinary blast
+// path so replay, materials, fracture and post-impact navigation are exercised.
+void ACombatBattleSimulation::FracturePreview()
+{
+    using namespace SnowfordDamageTest;
+    auto Hit=[&](FVector P,EP Payload)
+    {
+        FCombatThrow T;
+        T.Kind=Payload;T.Position=P;T.ImpactNormal=FVector(0,1,0);T.Owner=0;
+        Detonate(T);
+    };
+    if(FractureScene==1)
+    {
+        const FVector Centre=RoutesRef().ObjectiveCenter(0);
+        if(SimFrame==1)Units[0].Foot=Units[0].PreviousFoot=Centre;
+        if(SimFrame>=240 && (SimFrame-240)%144==0 && RoutesRef().IsIndoor(Centre))
+        {
+            const int I=(SimFrame-240)/144;
+            if(I<UE_ARRAY_COUNT(Bays))Hit(Facade(Bays[I]),EP::RPG);
+        }
+        auto& F=Units[0];
+        if(!RoutesRef().IsIndoor(Centre) && F.Foot.Y< -860. && SimFrame%4==0)
+        {
+            if(!F.HasRoute())AssignPath(F,FVector(300,-806,0),false);
+            F.PreviousFoot=F.Foot;SetAction(F,ECombatAction::Move);
+            Walk(F,1.f/30.f);
+        }
+    }
+    else if(SimFrame==240)
+    {
+        if(FractureScene==2)
+        {
+            FVector A,B,P;
+            if(FindWood(GetWorld(),RoutesRef(),A,B,P))Hit(P,EP::Frag);
+        }
+        if(FractureScene==3)
+        {
+            for(const auto& C:RoutesRef().Cover)
+                if(C.Surface==TEXT("TreeTrunk") && C.Foot.Size2D()<4000.)
+                {
+                    FHitResult H;
+                    const FVector A=C.Foot+FVector(0,0,105);
+                    if(!RoutesRef().Sees(A,A-C.Normal*200.,&H))Hit(H.ImpactPoint,EP::RPG);
+                    break;
+                }
+        }
+    }
+}
+#endif

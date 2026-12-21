@@ -1,5 +1,6 @@
 #include "Combat/CombatInfantry.h"
 #include "Combat/CombatRifleAnimation.h"
+#include "Combat/CombatAcoustics.h"
 
 #include "Animation/AnimSequence.h"
 #include "Components/PointLightComponent.h"
@@ -98,12 +99,16 @@ ACombatInfantry::ACombatInfantry()
         return Mesh;
     };
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Support(TEXT("/Game/Combat/Support/SM_SupportLMG"));
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Tube(TEXT("/Game/Combat/Support/SM_HandLauncher"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Tube(TEXT("/Game/Combat/Support/SM_RPGTube"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Rocket(TEXT("/Game/Combat/Support/SM_RPGProjectile"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> PackMesh(TEXT("/Game/Combat/Support/SM_SupportPack"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Frag(TEXT("/Game/Combat/Support/SM_Frag"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Canister(TEXT("/Game/Combat/Support/SM_ScreenCanister"));
     LMG=Prop(TEXT("LightMachineGun"),Body,TEXT("HandGrip_R"));
-    Launcher=Prop(TEXT("GrenadeLauncher"),Body,TEXT("HandGrip_R"));
+    Launcher=Prop(TEXT("RPGTube"),Body,TEXT("HandGrip_R"));
+    LoadedRocket=Prop(TEXT("RPGWarhead"),Launcher,NAME_None);
+    LoadedRocket->SetStaticMesh(Rocket.Object);
+    LoadedRocket->SetRelativeLocationAndRotation(FVector(53.,0,12.),FRotationMatrix::MakeFromZ(FVector::ForwardVector).Rotator());
     HandItem=Prop(TEXT("Grenade"),Body,TEXT("HandGrip_R"));
     Pack=Prop(TEXT("SupportPack"),Body,DragBone);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> WrapMesh(TEXT("/Game/Combat/Support/SM_FieldDressing"));
@@ -115,7 +120,7 @@ ACombatInfantry::ACombatInfantry()
     GauzeRoll->SetRelativeLocation(FVector(-8.,3.,1.));
     LMG->SetRelativeRotation(FRotator(0,90,0));
     LMG->SetStaticMesh(Support.Object);
-    Launcher->SetRelativeRotation(FRotator(0,90,0));
+    Launcher->SetAbsolute(false,true,false);
     Launcher->SetStaticMesh(Tube.Object);
     Pack->SetStaticMesh(PackMesh.Object);
     HandFrag=Frag.Object;
@@ -143,12 +148,7 @@ ACombatInfantry::ACombatInfantry()
     AddClip(TEXT("Rifle/MM_Rifle_Equip"));
     for(const auto& G:Gaits)AddClip(G.Clip);
     RifleSpatial=CreateDefaultSubobject<USoundAttenuation>(TEXT("ObserverSpatialization"));
-    auto& Mix=RifleSpatial->Attenuation;
-    Mix.bSpatialize=true;
-    Mix.bAttenuate=false; // Volume is scaled below using the spectator's view.
-    Mix.bAttenuateWithLPF=true;
-    Mix.LPFRadiusMin=1900.f;Mix.LPFRadiusMax=34200.f;
-    Mix.LPFFrequencyAtMin=19000.f;Mix.LPFFrequencyAtMax=6800.f;
+    CombatAcoustics::Configure(*RifleSpatial,CombatAcoustics::EReport::Gun);
     Flash=CreateDefaultSubobject<UPointLightComponent>(TEXT("Muzzle light"));
     Flash->SetupAttachment(Gun,TEXT("Muzzle"));
     Flash->SetLightColor(FLinearColor(1,.49f,.16f));
@@ -188,6 +188,7 @@ void ACombatInfantry::SetEquipment(bool bHelping,bool bToss,bool bLaunch,bool bR
     Gun->SetVisibility(Primary && !bHeavyWeapon);
     LMG->SetVisibility(Primary && bHeavyWeapon);
     Launcher->SetVisibility(bLaunch);
+    LoadedRocket->SetVisibility(bLaunch && !bReleased);
     Pack->SetVisibility(bHeavyWeapon);
     if(bToss && !bReleased)HandItem->SetStaticMesh(bSmoke?HandSmoke:HandFrag);
     HandItem->SetVisibility(bToss && !bReleased);
@@ -326,14 +327,14 @@ void ACombatInfantry::StopRagdoll()
 
 FVector ACombatInfantry::Muzzle() const
 {
-    if(Launcher->IsVisible())return ReleasePoint(ECombatPayload::Launcher);
+    if(Launcher->IsVisible())return ReleasePoint(ECombatPayload::RPG);
     if(bHeavyWeapon)return LMG->GetComponentTransform().TransformPosition(FVector(73.,0,9.9));
     return Gun->GetSocketLocation(TEXT("Muzzle"));
 }
 
 FVector ACombatInfantry::ReleasePoint(ECombatPayload Kind) const
 {
-    return Kind==ECombatPayload::Launcher ? Launcher->GetComponentTransform().TransformPosition(FVector(48.,0,10.1))
+    return Kind==ECombatPayload::RPG ? LoadedRocket->GetComponentLocation()
                                           : HandItem->GetComponentLocation();
 }
 
@@ -367,7 +368,7 @@ void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength)
     FVector Eye; FRotator View;
     GetWorld()->GetFirstPlayerController()->GetPlayerViewPoint(Eye,View);
     const float Metres=FVector::Dist(Eye,Start)*.01;
-    const float Volume=.84f/(1.f+Metres*.0064f);
+    const float Volume=bHeavyWeapon?.50f:.54f;
     ReportVoice=UGameplayStatics::SpawnSoundAtLocation(this,Samples[Index],Start,FRotator::ZeroRotator,
         Volume,1.f,0.f,RifleSpatial);
     static const bool Trace=FParse::Param(FCommandLine::Get(),TEXT("CombatAudio"));
@@ -490,6 +491,15 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     const bool Toss=F.Action==ECombatAction::ThrowSmoke || F.Action==ECombatAction::ThrowFrag;
     const bool Launch=F.Action==ECombatAction::Launch;
     SetEquipment(Helping,Toss,Launch,F.Pending.Owner==INDEX_NONE,F.Action==ECombatAction::ThrowSmoke);
+    if(Launch)
+    {
+        // Attach position to the hand but preserve the aim through wrist animation.
+        // The bore is 12 cm above its grip in the tube mesh.
+        const FVector Target=F.Pending.End-Launcher->GetComponentLocation();
+        FRotator Bore=Target.Rotation();
+        Bore.Pitch-=FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(12./FMath::Max(12.,Target.Length()),0.,1.)));
+        Launcher->SetWorldRotation(Bore);
+    }
     if(Launch && T>=F.Pending.Release && T<F.Pending.Release+.075f)
     {
         Flash->SetWorldLocation(Muzzle());
@@ -517,7 +527,8 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     Frame.Recovery=1.f-FMath::SmoothStep(0.f,.85f,T-F.LastHelped);
     if(Frame.Recovery<=0.f)Frame.FallenPose.Reset();
     Frame.Toss=Toss?FMath::Clamp((T-F.LastAction)/(F.ActionEnd-F.LastAction),0.f,1.f):0.f;
-    Frame.LaunchPitch=Launch?FMath::Sin(PI*FMath::Clamp((T-F.LastAction)/(F.ActionEnd-F.LastAction),0.f,1.f)):0.f;
+    Frame.LaunchPitch=Launch?FMath::SmoothStep(.0f,.34f,T-F.LastAction)*
+        (1.f-FMath::SmoothStep(.0f,.34f,T-F.Pending.Release)):0.f;
     Frame.Reach=FMath::FInterpConstantTo(Frame.Reach,Helping?1.f:0.f,Dt,6.f);
     if(Helping) Frame.HelpTarget=Body->GetComponentTransform().InverseTransformPosition(F.AimPoint);
     Frame.Treatment=F.Action==ECombatAction::Aid ? .74f+.26f*FMath::Sin(T*9.f) : 0.f;

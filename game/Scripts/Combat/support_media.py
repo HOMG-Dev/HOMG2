@@ -1,15 +1,18 @@
 """Generate deterministic effect noise and one-shot PCM audio for UE import."""
 from pathlib import Path
+import sys
 import wave
 import numpy as np
 from scipy.signal import butter,sosfilt
 from PIL import Image
+from combat_audio import SUPPORT_NAMES, generate_support
 
+ordnance_only='--ordnance-only' in sys.argv
 out=Path(__file__).resolve().parents[2]/'Saved/Support/Source'
 out.mkdir(exist_ok=True,parents=True)
 rng=np.random.default_rng(3252)
 noise=rng.integers(0,256,size=(256,256),dtype=np.uint8)
-Image.fromarray(np.stack([noise,np.roll(noise,(-17,-37),(0,1)),noise],axis=-1)).save(out/'T_SmokeNoise.png')
+if not ordnance_only:Image.fromarray(np.stack([noise,np.roll(noise,(-17,-37),(0,1)),noise],axis=-1)).save(out/'T_SmokeNoise.png')
 rate=48000
 
 def sample(seconds):
@@ -20,6 +23,8 @@ def band(t,low,high,decay):
     return x/x.std()*np.exp(-t/decay)
 
 def write(name,x):
+    if name in SUPPORT_NAMES:return  # Shared authoring keeps battle sources unclipped.
+    if ordnance_only and name not in ('SW_Launch','SW_Bounce'):return
     x=np.tanh(x)*np.minimum(sample(len(x)/rate+.001)[:len(x)]*9000.,1.)
     x[-512:]*=np.linspace(1,0,512)
     with wave.open(str(out/(name+'.wav')),'wb') as wav:
@@ -44,9 +49,26 @@ for i in range(23):
     start=int(rate*rng.uniform(.09,.66))
     x[start:]+=band(t,820,6300,.014)[:-start]*.135
 write('SW_Blast',x)
+# Preserve the RNG positions of existing throw and screen recordings.
 t=sample(.55)
-write('SW_Launch',.76*band(t,80,340,.11)+.53*band(t,830,4600,.026)+.91*np.sin(2*np.pi*(t*82+4*(1-np.exp(-53*t))))*np.exp(-t/.076))
+launch=.76*band(t,80,340,.11)+.53*band(t,830,4600,.026)+.91*np.sin(2*np.pi*(t*82+4*(1-np.exp(-53*t))))*np.exp(-t/.076)
 t=sample(4)
 write('SW_Screen',.6*band(t,300,3200,.042)+(.06+.012*np.sin(t*20))*band(t,1200,9600,2.3))
 t=sample(.42)
 write('SW_Toss',.38*band(t,660,4100,.073)*np.minimum(t*35.,1.))
+
+# A short clack and decaying metallic ring. Playback volume follows contact speed.
+t=sample(.19)
+bounce=.71*band(t,190,2700,.014)+.51*band(t,3400,8800,.002)
+bounce+=sum(.25*np.sin(2*np.pi*t*f)*np.exp(-t/.034) for f in (371,913,1675))
+write('SW_Bounce',bounce)
+# Initial discharge and receding jet, with the late reflection on its own envelope.
+t=sample(.86)
+jet=band(t,400,5100,.172)*np.minimum(1.,t*48.)
+report=1.2*band(t,40,164,.092)+.43*band(t,160,860,.27)+.68*jet
+report[:len(launch)]+=launch
+report[3980:]+=.12*report[:-3980].copy()
+write('SW_Launch',report)
+
+# Utility RNG above stays stable. Battle reports use their own reproducible seeds.
+generate_support()
