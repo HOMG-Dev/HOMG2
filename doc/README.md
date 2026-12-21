@@ -1,0 +1,27 @@
+# HOMG2 文档索引
+
+先确定正在运行哪张图。默认的 `/Game/Maps/Snowford/L_Snowford` 使用 `ASnowfordBattle`。菜单里的 Field 和 Basin 走 M1/M2 及 Mass 路径。两套模拟有不同的角色、时钟与结算条件。
+
+## 默认地图「雪渡」
+
+[GitHub #121](https://github.com/HOMG-Dev/HOMG2/issues/121) 记录了重装兵单发指定打击的操作、验收结果和本轮文档调整。
+
+| 想解决的问题 | 先读 | 直接看实现 |
+| --- | --- | --- |
+| 第一次打开、部署、开始游戏、镜头按键 | [雪渡操作手册](../game/Scripts/Snowford/README.md) | [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) |
+| AI 在哪里判断开火、隐蔽、撤退、救援或胜负 | [通用战斗与地图边界](CombatSystemArchitecture.md) | [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) |
+| 如何框选、改变移动或攻击意图、指定一发 RPG | [玩家指令](PlayerOrders.md) | [输入](../game/Source/HOMG2/Snowford/SnowfordOrders.cpp) · [指定打击](../game/Source/HOMG2/Combat/CombatRocketOrders.cpp) |
+| 受压或遇到友军时为何等待、怎样区分自主与指定开火 | [单次任务生命周期](PlayerOrders.md#一次指定打击的生命周期) | [支援决策与出手](../game/Source/HOMG2/Combat/CombatOrdnance.cpp) |
+| 跑步滑步、持枪、包扎、拖救与物理倒地 | [角色和救援](CombatSystemArchitecture.md#角色和救援) | [步兵表现](../game/Source/HOMG2/Combat/CombatInfantry.cpp) · [救援](../game/Source/HOMG2/Combat/CombatRescue.cpp) |
+| 抛物、烟幕、爆炸烟尘、音效和远近听感 | [投掷物手册](../game/Scripts/Snowford/README.md#投掷物烟幕与重装兵) · [战斗声音](../game/Scripts/Snowford/README.md#战斗声音) | [表现组件](../game/Source/HOMG2/Combat/CombatEffectsComponent.cpp) · [混音](../game/Source/HOMG2/Combat/CombatAcoustics.cpp) |
+| 道路炸坑、碎砖、房屋倒塌、树干掩体和路线更新 | [破坏与动态掩体](Destruction.md) | [破坏组件](../game/Source/HOMG2/Combat/CombatDestruction.cpp) · [路线更新](../game/Source/HOMG2/Snowford/SnowfordRoutes.cpp) |
+| 改道路、楼层、植被、冬季光照或来源授权 | [场景编辑](../game/Scripts/Snowford/README.md#编辑) · [素材出处](../game/Scripts/Snowford/SCANS.md) | [地图生成器](../game/Scripts/Snowford/) · [编辑器导入](../game/Source/SnowfordEditor/SnowfordBuildCommandlet.cpp) |
+| 编译、跑 PIE、无画面对战、保存截图、查断言 | [编译与回归](Testing.md) | [日志检查器](../game/Scripts/Snowford/check_battle.py) |
+
+## 其他运行路径和设计资料
+
+- [根目录维护指南](../AGENTS.md) 给出完整工程的目录分工和检索方法。
+- [框架概览](框架/README.md) 与 [开发指南](框架/开发指南.md) 介绍 Mass 单位、授权快照和展示。旧战场的打包、联机与回放工具见 [Field 工具](../game/Scripts/Field/README.md)。
+- [游戏策划案](游戏策划案.md)（[PDF](游戏策划案.pdf)）和 [决策 Board](决策%20Board.md)（[PDF](决策%20Board.pdf)）记录设计目标。具体按键、阵容与胜利条件以对应场景实现为准。
+- [双兵种研究](Defilade_AI_研究与双兵种原型.md) 和 [谷地交锋 18 对 18](谷地交锋-18对18.md) 配合 [M2AI 原型](../game/Scripts/M2AI/) 阅读。默认地图使用 C++ 模拟。
+- 历史里程碑及原始验证材料可从 [清理前的文档树](https://github.com/HOMG-Dev/HOMG2/tree/ec261f1a47dc4cda212e3a1f1da99986c7a61384/doc) 或 `git log -- doc` 查找。维护记录见 [GitHub issues](https://github.com/HOMG-Dev/HOMG2/issues)。
