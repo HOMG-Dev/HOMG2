@@ -1,0 +1,359 @@
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Editor.h"
+#include "Engine/GameViewportClient.h"
+#include "Components/DecalComponent.h"
+#include "GameFramework/WorldSettings.h"
+#include "Materials/MaterialInterface.h"
+#include "Slate/SceneViewport.h"
+#include "Widgets/SViewport.h"
+#include "Tests/AutomationEditorCommon.h"
+#include "InputKeyEventArgs.h"
+#include "Snowford/SnowfordMode.h"
+#include "Snowford/SnowfordHUD.h"
+#include "Combat/CombatBattle.h"
+
+namespace
+{
+class FVerifySnowfordOrders final : public IAutomationLatentCommand
+{
+    FAutomationTestBase& Test;
+    double Deadline=FPlatformTime::Seconds()+105.;
+    float Next=0;
+    int32 Step=0;
+    FVector Anchor=FVector::ZeroVector;
+    FVector2D Corner=FVector2D::ZeroVector;
+public:
+    explicit FVerifySnowfordOrders(FAutomationTestBase& T):Test(T){}
+    bool Update() override
+    {
+        if(FPlatformTime::Seconds()>Deadline)
+        {
+            Test.AddError(FString::Printf(TEXT("Command PIE timeout in step %d"),Step));
+            return true;
+        }
+        UWorld* W=GEditor->PlayWorld;
+        if(!W || !W->HasBegunPlay())return false;
+        auto* PC=Cast<ASnowfordController>(W->GetFirstPlayerController());
+        auto* B=PC?PC->GetBattle():nullptr;
+        auto* HUD=PC?Cast<ASnowfordHUD>(PC->GetHUD()):nullptr;
+        auto* Client=W->GetGameViewport();
+        auto* VP=Client?Client->GetGameViewport():nullptr;
+        if(!B || !HUD || !VP || !Client->GetGameViewportWidget().IsValid() || Next>B->Time)return false;
+        using Control=EDeploymentControl;
+        const auto& State=PC->OrderState();
+        const auto& G=Client->GetGameViewportWidget()->GetCachedGeometry();
+        const FVector2D Size(VP->GetSizeXY());
+        const auto Pointer=[&](FVector2D Pixel,FKey Button,EInputEvent Mode)
+        {
+            const auto P=G.LocalToAbsolute(FVector2D(G.GetLocalSize())*Pixel/Size);
+            TSet<FKey> Held;
+            if(Mode!=IE_Released)Held.Add(Button);
+            FPointerEvent Event(0,P,P,Held,Button,0.f,FModifierKeysState());
+            if(Mode==IE_Pressed)VP->OnMouseButtonDown(G,Event);
+            else if(Mode==IE_Released)VP->OnMouseButtonUp(G,Event);
+            else VP->OnMouseMove(G,Event);
+        };
+        const auto Click=[&](FVector2D Pixel,bool Right=false)
+        {
+            const FKey Button=Right?EKeys::RightMouseButton:EKeys::LeftMouseButton;
+            Pointer(Pixel,Button,IE_Pressed);
+            Pointer(Pixel,Button,IE_Released);
+        };
+        const auto Key=[&](FKey K,EInputEvent E,float Amount=1.f)
+        {
+            FInputKeyEventArgs P;
+            P.Key=K;P.Event=E;P.AmountDepressed=Amount;P.InputDevice=INPUTDEVICEID_NONE;
+            P.ControllerId=0;P.NumSamples=1;P.DeltaTime=1.f/60.f;
+            PC->InputKey(P);
+        };
+        const auto Project=[&](FVector Point)
+        {
+            FVector2D P(-1,-1);
+            PC->ProjectWorldLocationToScreen(Point,P,true);
+            return P;
+        };
+        const auto At=[&](Control C,int32 Id=INDEX_NONE){return HUD->TestPoint({C,Id});};
+        const auto Shot=[&](const TCHAR* Name)
+        {
+            if(!FParse::Param(FCommandLine::Get(),TEXT("SnowfordPIEShots")))return;
+            const auto Dir=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/Orders"));
+            IFileManager::Get().MakeDirectory(*Dir,true);
+            FScreenshotRequest::RequestScreenshot(Dir/(FString(Name)+TEXT(".png")),false,false);
+        };
+        const auto CheckMarker=[&](TOptional<FVector> Point)
+        {
+            TInlineComponentArray<UDecalComponent*> Decals(W->GetWorldSettings());
+            int32 Count=0;
+            for(const auto* D:Decals)
+            {
+                if(!D->IsVisible() || !D->GetDecalMaterial() ||
+                   D->GetDecalMaterial()->GetFName()!=TEXT("M_OrderGround"))continue;
+                ++Count;
+                Test.TestTrue(TEXT("Shallow downward projection, 250 cm outer diameter"),
+                    D->GetForwardVector().Equals(-FVector::UpVector,.001) &&
+                    D->GetTransformIncludingDecalSize().GetScale3D().Equals(FVector(22.,150.,150.),.01)
+                    && FMath::IsNearlyEqual(State.RingRadiusCm,125.));
+                if(Point.IsSet())Test.TestTrue(TEXT("Decal follows the world order anchor"),
+                    D->GetComponentLocation().Equals(*Point,.1));
+            }
+            Test.TestEqual(TEXT("One visible decal per distinct selected target"),Count,Point.IsSet()?1:0);
+        };
+        const auto Every=[&](ECombatOrder Type)
+        {
+            for(const auto& F:B->Units)
+                if(F.Order.Kind!=(F.Team?ECombatOrder::Auto:Type))return false;
+            return true;
+        };
+        switch(Step)
+        {
+        case 0:
+            if(At(Control::Start).X<0)return false;
+            Test.TestTrue(TEXT("No order during deployment"),
+                B->IssueOrder(0,{1},ECombatOrder::Move,FVector::ZeroVector)!=ECombatPlacement::Clear);
+            Click(At(Control::Start));
+            Test.TestTrue(TEXT("Started"),!B->IsDeploying());
+            break;
+        case 1:
+        {
+            if(At(Control::Soldier,3).X<0)return false;
+            Click(At(Control::Soldier,3));
+            Test.TestTrue(TEXT("Single blue unit selected"),State.Selected==TArray<int32>{3});
+            Click(At(Control::Soldier,9));
+            Test.TestTrue(TEXT("Enemy is not selectable"),State.Selected.IsEmpty());
+            FBox2D Bounds(ForceInit);
+            for(const auto& F:B->Units)if(!F.Team)Bounds+=Project(F.Foot);
+            Corner=Bounds.Max+FVector2D(19,20);
+            Pointer(Bounds.Min-FVector2D(21,28),EKeys::LeftMouseButton,IE_Pressed);
+            Pointer(Corner,EKeys::LeftMouseButton,IE_Axis);
+            break;
+        }
+        case 2:
+            Shot(TEXT("Box"));
+            break;
+        case 3:
+            Pointer(Corner,EKeys::LeftMouseButton,IE_Released);
+            Test.TestEqual(TEXT("Drag selects whole blue squad"),State.Selected.Num(),FCombatRoster::SquadSize);
+            break;
+        case 4:
+        {
+            Test.TestTrue(TEXT("Toolbar displayed"),At(Control::MoveOrder).X>0);
+            const FVector2D Point=Project(FVector(-3240,0,16));
+            Click(Point,true);
+            Test.TestTrue(TEXT("Right click move"),Every(ECombatOrder::Move));
+            Anchor=B->Units[0].Order.Anchor;
+            Test.TestTrue(TEXT("Ground point"),FVector::Dist2D(Anchor,FVector(-3240,0,16))<105.);
+            for(int32 I=0;I<FCombatRoster::SquadSize;++I)for(int32 J=0;J<I;++J)
+                Test.TestTrue(TEXT("Distinct positions"),FVector::Dist2D(B->Units[FCombatRoster::SoldierId(0,I)].Order.Slot,B->Units[FCombatRoster::SoldierId(0,J)].Order.Slot)>330.);
+            Next=1.9f;
+            break;
+        }
+        case 5:
+            CheckMarker(Anchor);
+            Shot(TEXT("Move"));
+            Test.TestTrue(TEXT("Orders remain active during first contact"),Every(ECombatOrder::Move));
+            Test.TestTrue(TEXT("Squad responds to move or danger"),
+                B->Units.ContainsByPredicate([](const auto& F)
+                {
+                    return !F.Team && (F.Travel>80. || F.Pressure.bLocalDanger || F.Position.Valid());
+                }));
+            Next=B->Time+.3f;
+            break;
+        case 6:
+        {
+            const FVector2D Pixel=Project(FVector(3500,0,16));
+            Pointer(Pixel,EKeys::RightMouseButton,IE_Pressed);
+            Key(EKeys::MouseX,IE_Axis,20);
+            Pointer(Pixel,EKeys::RightMouseButton,IE_Released);
+            Test.TestTrue(TEXT("Camera rotation preserves order"),B->Units[0].Order.Anchor==Anchor);
+            Click(At(Control::Objective,1),true);
+            Test.TestTrue(TEXT("Right clicking the square orders seven distinct attack positions"),
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,B->Zones[1].Center)<5.);
+            Click(At(Control::Objective,0),true);
+            Test.TestTrue(TEXT("Attack the building from its marker"),
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,B->Zones[0].Center)<5.);
+            Click(At(Control::AttackOrder));
+            Test.TestTrue(TEXT("Attack tool armed"),State.Tool==ECombatOrder::Attack);
+            Click(Pixel);
+            Test.TestTrue(TEXT("Attack an area"),Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,FVector(3500,0,16))<110.);
+            Next=B->Time+.32f;
+            break;
+        }
+        case 7:
+            CheckMarker(B->Units[0].Order.Anchor);
+            Shot(TEXT("AttackArea"));
+            Next=B->Time+.22f;
+            break;
+        case 8:
+            Anchor=B->Units[10].Foot;
+            Click(At(Control::Soldier,10),true);
+            Test.TestTrue(TEXT("Clicking a red label orders an area attack at the clicked location"),
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,Anchor)<2.);
+            Anchor=B->Units[0].Order.Anchor;
+            Next=B->Time+.35f;
+            break;
+        case 9:
+            CheckMarker(B->Units[0].Order.Anchor);
+            Test.TestTrue(TEXT("The attack marker stays on the ground"),B->Units[0].Order.Anchor==Anchor);
+            Shot(TEXT("Attack"));
+            Next=B->Time+.26f;
+            break;
+        case 10:
+        {
+            const auto Old=B->Units[0].Order;
+            Test.TestTrue(TEXT("Out of bounds order rejected"),
+                B->IssueOrder(0,State.Selected,ECombatOrder::Move,FVector(48811.,0,0))!=ECombatPlacement::Clear &&
+                B->Units[0].Order.Anchor==Old.Anchor && B->Units[0].Order.Slot==Old.Slot);
+            Test.TestTrue(TEXT("Area survives subsequent decisions"),Every(ECombatOrder::Attack) && B->Units[0].Order.Anchor==Anchor);
+            Click(At(Control::ReleaseOrder));
+            Test.TestTrue(TEXT("AI control restored"),Every(ECombatOrder::Auto));
+            Click(At(Control::MoveOrder));
+            Click(Size*.5,true);
+            Test.TestTrue(TEXT("Cancel placement"),State.Tool==ECombatOrder::Auto && Every(ECombatOrder::Auto));
+            Click(At(Control::Soldier,1));
+            Test.TestTrue(TEXT("Switch to one member"),State.Selected==TArray<int32>{1});
+            Key(EKeys::LeftShift,IE_Pressed);
+            break;
+        }
+        case 11:
+        {
+            CheckMarker({});
+            Click(At(Control::Soldier,3));
+            Test.TestTrue(TEXT("Shift adds a soldier"),State.Selected==TArray<int32>({1,3}));
+            Click(At(Control::Soldier,3));
+            Test.TestTrue(TEXT("Shift toggles a member out"),State.Selected==TArray<int32>{1});
+            Key(EKeys::LeftShift,IE_Released,0);
+            Click(At(Control::MoveOrder));
+            Pointer(Project(FVector(-4210,0,16)),EKeys::LeftMouseButton,IE_Axis);
+            Next=B->Time+.15f;
+            break;
+        }
+        case 12:
+        {
+            Test.TestTrue(TEXT("Preview snapped to the road before confirmation"),
+                State.Preview.IsSet() && FVector::Dist(*State.Preview,FVector(-4210,0,16))<105.);
+            CheckMarker(State.Preview);
+            const auto Expected=State.Preview;
+            Click(Project(FVector(-4210,0,16)));
+            Test.TestTrue(TEXT("Preview and issued order agree"),Expected.IsSet() &&
+                B->Units[1].Order.Anchor.Equals(*Expected,.1));
+            Test.TestTrue(TEXT("Button + ground issues single move"),B->Units[1].Order.Kind==ECombatOrder::Move && !B->Units[0].Order.Active());
+            Click(FVector2D(Size.X*.7,Size.Y*.78));
+            Test.TestTrue(TEXT("Deselect hides lines but preserves order"),State.Selected.IsEmpty() && B->Units[1].Order.Active());
+            break;
+        }
+        case 13:
+        {
+            CheckMarker({});
+            Click(At(Control::Soldier,1));
+            Key(EKeys::V,IE_Pressed);
+            Key(EKeys::V,IE_Released,0);
+            Test.TestTrue(TEXT("Keyboard releases order"),Every(ECombatOrder::Auto));
+            Key(EKeys::X,IE_Pressed);
+            Key(EKeys::X,IE_Released,0);
+            Test.TestTrue(TEXT("Attack hotkey"),State.Tool==ECombatOrder::Attack);
+            PC->FlushPressedKeys();
+            Test.TestTrue(TEXT("Losing focus cancels targeting"),State.Tool==ECombatOrder::Auto);
+            Key(EKeys::BackSpace,IE_Pressed);
+            Next=0;
+            break;
+        }
+        case 14:
+            Key(EKeys::BackSpace,IE_Released,0);
+            break;
+        case 15:
+            CheckMarker({});
+            Test.TestTrue(TEXT("Round reset clears orders and gestures"),
+                B->IsDeploying() && Every(ECombatOrder::Auto) && !State.bLeft && State.Selected.IsEmpty());
+            // Run the actual fixed-clock decision loop, including the commander.
+            // Isolate quiet travel from the exposed long sightline up the main
+            // road. IntentPIE separately exercises moving into active fire.
+            if(!B->IsDeploying())return true;
+            for(int32 Id=0;Id<3;++Id)
+                Test.TestTrue(TEXT("Move fixture deployment"),
+                    B->PlaceSoldier(Id,FVector(-5600.,(Id-1)*245.,16.),true)==ECombatPlacement::Clear);
+            B->StartEncounter();
+            for(auto& F:B->Units)
+            {
+                if(!F.Team)continue;
+                F.Health=0;
+                F.bDead=true;
+            }
+            auto& Observer=B->Units[7];
+            Observer.Health=100;
+            Observer.bDead=false;
+            Observer.Foot=Observer.PreviousFoot=FVector(-296,-1800,41.);
+            Observer.Action=ECombatAction::Recover;
+            Observer.StopUntil=200.f;
+            Test.TestTrue(TEXT("Three-member order accepted"),
+                B->IssueOrder(0,{0,1,2},ECombatOrder::Move,FVector(-3800,0,16))==ECombatPlacement::Clear);
+            B->bFastForward=true;
+            for(int32 Tick=0;Tick<13*B->ClockHz;++Tick)B->StepSimulation();
+            int32 AtPositions=0;
+            for(int32 Id=0;Id<3;++Id)
+            {
+                const auto& Unit=B->Units[Id];
+                Test.AddInfo(FString::Printf(TEXT("Move %d: %.2fm from slot at %.1fs, travelled %.1fm, %s, active=%d"),
+                    Id,FVector::Dist2D(Unit.Foot,Unit.Order.Slot)*.01,B->Time,Unit.Travel*.01,Unit.Label(),Unit.Active()));
+                if(Unit.Active() && Unit.Order.bArrived && Unit.Order.Kind==ECombatOrder::Move &&
+                    FVector::Dist2D(Unit.Foot,Unit.Order.Slot)<720.)++AtPositions;
+            }
+            Test.TestEqual(TEXT("Three soldiers reach their slots and guard the area"),AtPositions,3);
+            for(auto& Enemy:B->Units)
+            {
+                if(Enemy.Team!=1)continue;
+                Enemy.Health=100;
+                Enemy.bDead=false;
+                Enemy.StopUntil=0;
+                Enemy.Action=ECombatAction::Look;
+            }
+            const auto Result=B->IssueOrder(0,{0,1,2},ECombatOrder::Attack,B->Zones[1].Center);
+            Test.AddInfo(FString::Printf(TEXT("Monument attack order result=%d"),int32(Result)));
+            Test.TestTrue(TEXT("Ground attack accepted after arrival"),Result==ECombatPlacement::Clear);
+            const float OrderStart=B->Time;
+            for(int32 Tick=0;Tick<18*B->ClockHz;++Tick)B->StepSimulation();
+            int32 Fighting=0;
+            for(int32 Id=0;Id<3;++Id)
+            {
+                const auto& Unit=B->Units[Id];
+                Test.AddInfo(FString::Printf(TEXT("Attack %d: %.2fm remaining, %.2fs action=%s shots=%d order=%d target=%d active=%d"),
+                    Id,FVector::Dist2D(Unit.Foot,B->Zones[1].Center)*.01,B->Time-OrderStart,
+                    Unit.Label(),Unit.Shots,int32(Unit.Order.Kind),Unit.Target,Unit.Active()));
+                if(Unit.Active() && Unit.LastHelped<OrderStart)
+                {
+                    Test.TestTrue(TEXT("Living members retain attack order"),Unit.Order.Attacking());
+                    if(Unit.Order.Attacking() && (Unit.Target>=0 || Unit.Action==ECombatAction::Engage ||
+                       Unit.Position.Valid() || Unit.HasRoute() || Unit.Shots>0 || B->AtOrderedPosition(Unit)))++Fighting;
+                }
+                else Test.TestFalse(TEXT("Down casualty releases attack order"),Unit.Order.Active());
+            }
+            Test.TestTrue(TEXT("Attack group attacks, uses cover or advances"),Fighting>=2);
+            for(auto& Enemy:B->Units)if(Enemy.Team){Enemy.Health=0;Enemy.bDead=true;}
+            B->StepSimulation();
+            Test.TestTrue(TEXT("Finish releases the order and rejects additional input"),B->bFinished &&
+                Every(ECombatOrder::Auto) && B->IssueOrder(0,{0},ECombatOrder::Move,FVector::ZeroVector)!=ECombatPlacement::Clear);
+            B->bFastForward=false;
+            return true;
+        }
+        ++Step;
+        return false;
+    }
+};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSnowfordOrdersTest,"HOMG2.Snowford.OrdersPIE",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FSnowfordOrdersTest::RunTest(const FString&)
+{
+    if(!GEditor || GEditor->PlayWorld)return false;
+    if(!GEditor->GetEditorWorldContext().World()->GetMapName().EndsWith(TEXT("L_Snowford")))
+    {
+        ADD_LATENT_AUTOMATION_COMMAND(FEditorLoadMap(TEXT("/Game/Maps/Snowford/L_Snowford")));
+    }
+    ADD_LATENT_AUTOMATION_COMMAND(FStartPIECommand(false));
+    ADD_LATENT_AUTOMATION_COMMAND(FVerifySnowfordOrders(*this));
+    ADD_LATENT_AUTOMATION_COMMAND(FEndPlayMapCommand());
+    return true;
+}
+#endif

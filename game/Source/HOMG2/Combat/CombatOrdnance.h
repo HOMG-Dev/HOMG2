@@ -3,18 +3,39 @@
 #include "CoreMinimal.h"
 
 enum class ECombatRole : uint8 { Infantry, Heavy };
-enum class ECombatPayload : uint8 { Frag, Smoke, Launcher };
+enum class ECombatPayload : uint8 { Frag, Smoke, RPG };
+enum class EImpactGround : uint8 { None, Soil, Pavement, Dressing };
 enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate };
+
+// Gameplay damage and how much terrain it can disturb are separate properties.
+// Footprint is derived from the integrated blast strength, not just peak damage.
+struct FCombatBlastProfile
+{
+    float Radius, PeakDamage, GroundCoupling;
+    static FCombatBlastProfile For(ECombatPayload Kind)
+    {
+        switch(Kind)
+        {
+            case ECombatPayload::RPG: return {1000.f,92.f,1.f};
+            case ECombatPayload::Frag:return {455.f,110.f,.70f};
+            default:return {};
+        }
+    }
+    float ExcavationRadius() const
+    {
+        return .185f*Radius*FMath::Sqrt(PeakDamage/92.f)*GroundCoupling;
+    }
+};
 
 // Per life inventory. A rescue continues the same life and preserves these counts.
 struct FCombatLoadout
 {
     ECombatRole Role=ECombatRole::Infantry;
-    int32 Frags=2, Smokes=1, Rounds=0;
+    int32 Frags=4, Smokes=2, Rounds=0;
 
     static FCombatLoadout For(ECombatRole InRole)
     {
-        return InRole==ECombatRole::Heavy ? FCombatLoadout{InRole,4,3,3} : FCombatLoadout{};
+        return InRole==ECombatRole::Heavy ? FCombatLoadout{InRole,4,3,8} : FCombatLoadout{};
     }
     bool IsHeavy() const { return Role==ECombatRole::Heavy; }
     int32 Capacity() const { return IsHeavy()?60:24; }
@@ -23,14 +44,14 @@ struct FCombatLoadout
     int32 Remaining(ECombatPayload Kind) const
     {
         if(Kind==ECombatPayload::Smoke)return Smokes;
-        if(Kind==ECombatPayload::Launcher)return IsHeavy()?Rounds:0;
+        if(Kind==ECombatPayload::RPG)return IsHeavy()?Rounds:0;
         return Frags;
     }
     bool Spend(ECombatPayload Kind)
     {
         if(Remaining(Kind)<=0)return false;
         if(Kind==ECombatPayload::Smoke)--Smokes;
-        else if(Kind==ECombatPayload::Launcher)--Rounds;
+        else if(Kind==ECombatPayload::RPG)--Rounds;
         else --Frags;
         return true;
     }
@@ -44,22 +65,42 @@ struct FCombatThrow
     int32 Beneficiary=INDEX_NONE;
     FVector Start=FVector::ZeroVector;
     FVector End=FVector::ZeroVector;
-    float Release=0, Flight=0, Arch=0;
-    FVector HandOffset=FVector::ZeroVector;
+    // The original area report is frozen before dispersion. End is a point
+    // along the chosen launch ray. Neither one steers the body after release.
+    TOptional<FVector> RocketAim;
+    bool bAimThroughSmoke=false;
+    const FVector& ReservedArea() const { return RocketAim.IsSet()?RocketAim.GetValue():End; }
+    static FVector RocketScatter(FRandomStream& Stream,float Range,float Pressure,float Age,float Cloud);
+    float Release=0, Flight=0, Fuse=0;
+    float AimHeight=5.8f; // Snapshot target height above ground. Diagnostics may still aim at the ground.
+    FVector Position=FVector::ZeroVector, Previous=FVector::ZeroVector;
+    FVector Velocity=FVector::ZeroVector, Angular=FVector::ZeroVector;
+    FVector Acceleration=FVector::ZeroVector;
+    FQuat Rotation=FQuat::Identity, PreviousRotation=FQuat::Identity;
+    FVector ImpactNormal=FVector::UpVector;
+    int32 Bounces=0;
+    bool bResting=false;
+    bool bFromPeek=false; // Return to the same cover slot after launching or cancelling.
+    // Constant game speed in cm/s. No thrust phases, drag, drop or homing.
+    static constexpr double RocketSpeed=22500.;
+    static float DamageRadiusFor(ECombatPayload Payload){return FCombatBlastProfile::For(Payload).Radius;}
+    static float WindupFor(ECombatPayload Payload){return Payload==ECombatPayload::RPG?.86f:.68f;}
+    bool IsRocket() const {return Kind==ECombatPayload::RPG;}
+    double Radius() const {return IsRocket()?5.8:Kind==ECombatPayload::Smoke?4.7:4.1;}
+    double GroundOffset() const {return IsRocket()?AimHeight:10.;}
+    float Arrival() const {return Release+(IsRocket()?Flight:Fuse);}
+    void Launch(FVector Origin,float Seconds,double Gravity);
+    FVector DisplayPoint(float Alpha) const {return FMath::Lerp(Previous,Position,double(Alpha));}
+};
 
-    static float WindupFor(ECombatPayload Payload) {return Payload==ECombatPayload::Launcher?.86f:.68f;}
-    float Arrival() const { return Release+Flight; }
-    FVector At(float T) const
-    {
-        const double U=FMath::Clamp(double(T),0.,1.);
-        return FMath::Lerp(Start,End,U)+FVector(0,0,4.*Arch*U*(1.-U));
-    }
-    // Blend from the animated hand/muzzle in the first few frames. The path
-    // used for collision and damage stays independent of the renderer.
-    FVector VisualAt(float T) const
-    {
-        return At(T)+HandOffset*(1.f-FMath::SmoothStep(0.f,.11f,T*Flight));
-    }
+// A wake stays in world space after the projectile has left. VFX
+// evolution uses render time, independent from gameplay RNG and visibility.
+struct FCombatWake
+{
+    FVector A,B;
+    float Born=0, Until=0;
+    bool bExhaust=false;
+    static constexpr float Lifetime=4.6f;
 };
 
 struct FCombatSmoke
@@ -89,5 +130,9 @@ struct FCombatBlast
     FVector Origin=FVector::ZeroVector;
     float Born=0;
     ECombatPayload Kind=ECombatPayload::Frag;
-    static constexpr float Lifetime=2.1f;
+    FVector Normal=FVector::UpVector;
+    EImpactGround Ground=EImpactGround::None;
+    float CraterRadius=0.f;
+    static constexpr float MaximumLifetime=42.f;
+    float Lifetime() const {return Kind==ECombatPayload::RPG?MaximumLifetime:23.f;}
 };

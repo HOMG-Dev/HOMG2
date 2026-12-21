@@ -2,6 +2,7 @@
 from pathlib import Path
 from math import pi, sin, cos, radians
 import bpy
+import sys
 from mathutils import Vector
 
 out = Path(__file__).resolve().parents[2] / 'Saved/Support/Source'
@@ -51,6 +52,12 @@ def barrel(x0,x1,r,z=9.9,mat='Steel'):
     rod(mat,(x0,0,z),(x1,0,z),r,24)
 
 def export(name):
+    if ('--rockets-only' in sys.argv and name not in ('SM_RPGTube','SM_RPGProjectile') or
+            '--impact-only' in sys.argv and name!='SM_ImpactChip'):
+        for part in parts:
+            bpy.data.objects.remove(part,do_unlink=True)
+        parts.clear()
+        return
     bpy.ops.object.select_all(action='DESELECT')
     for o in parts:o.select_set(True)
     bpy.context.view_layer.objects.active = parts[0]
@@ -68,6 +75,17 @@ def export(name):
         axis_forward='-Y',axis_up='Z',add_leaf_bones=False)
     bpy.data.objects.remove(obj,do_unlink=True)
     parts.clear()
+
+# A faceted chip of broken paving. Its nominal diameter is 10 cm.
+bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1,radius=5.)
+for i,vert in enumerate(bpy.context.object.data.vertices):
+    vert.co*=.78+.23*sin(i*6.7)
+    vert.co.z*=.65
+    vert.co.x+=vert.co.z*.4
+finish('Carbon')
+export('SM_ImpactChip')
+if '--impact-only' in sys.argv:
+    sys.exit(0)
 
 def frame():
     box('Carbon',(-.6,0,.5),(4.2,3.3,12.8),.55,-13)
@@ -115,25 +133,55 @@ for i in range(8):
     rod('Steel',(13,y,z),(15,y,z),.62,10)
 export('SM_SupportLMG')
 
-frame()
-box('Steel',(4,0,8.4),(19,6.1,7.8),.55)
-barrel(9,22,9.1,7.2,'Olive')
-for j in range(6):
-    a=j*pi/3
-    y=5.35*cos(a)
-    z=7.2+5.35*sin(a)
-    rod('Carbon',(8,y,z),(23,y,z),3.2)
-    rod('Steel',(9,y,z),(22,y,z),3.36)
-barrel(21,47,3.42,10.1)
-barrel(46,48,4.17,10.1,'Carbon')
-barrel(47.95,48.12,3.3,10.1,'Carbon')
-box('Olive',(31,0,5.2),(14,6.6,4.7),.53)
-for j in range(8):box('Carbon',(25+j*1.6,0,4.5),(.74,6.85,4.),.12)
-box('Carbon',(12,0,16.5),(26,3.2,2.8),.25)
-box('Steel',(7,0,20),(7,3.6,5.3),.3)
-barrel(10,11,1.55,20,'Enamel')
-barrel(38,39,3.56,10.1,'Marker')
-export('SM_HandLauncher')
+# A stylised shoulder tube and a separate finned projectile. +X follows
+# the pose grip on the tube, +Z is the flight axis on the projectile.
+def taper(mat, a, b, r0, r1, sides=28):
+    a, b = Vector(a), Vector(b)
+    bpy.ops.mesh.primitive_cone_add(vertices=sides, radius1=r0, radius2=r1,
+        depth=(b-a).length, location=(a+b)*.5)
+    obj=bpy.context.object
+    obj.rotation_euler=(b-a).to_track_quat('Z','Y').to_euler()
+    finish(mat,.045)
+
+barrel(-52,45,3.45,12,'Steel')
+barrel(-45,-8,4.22,12,'Olive')
+for j in range(13):
+    a=j*2*pi/13
+    rod('Weave',(-43,4.04*sin(a),12+4.04*cos(a)),(-9,4.04*sin(a),12+4.04*cos(a)),.33,8)
+for x in [-46,-24,-10,2,18,40]:
+    barrel(x,x+1.8,4.53,12,'Carbon')
+taper('Steel',(-66,0,12),(-51,0,12),7.6,3.55)
+barrel(-66.8,-65.6,7.85,12,'Carbon')
+barrel(-66.86,-66.72,6.83,12,'Carbon')
+barrel(43,47,4.12,12,'Steel')
+barrel(46.8,47.05,3.35,12,'Carbon')
+barrel(36,37.5,3.56,12,'Marker')
+box('Steel',(5,0,7),(15,5,5),.6)
+for x in [0,25]:
+    box('Carbon',(x,0,1.4),(4,3.8,13.5),.6,-10)
+    for k in range(5):
+        box('Weave',(x-.9+k*.3,0,-2.8+k*1.8),(4.3,4,.62),.13,-10)
+box('Steel',(4,0,.8),(7,1,1))
+box('Steel',(7,0,3.7),(1,1,5.8))
+box('Carbon',(-4,-3.4,16.2),(7,4.8,7.2),.5)
+rod('Steel',(-10,-4.9,19),(5,-4.9,19),2.45,24)
+rod('Enamel',(5,-4.9,19),(5.3,-4.9,19),1.91,24)
+box('Steel',(36,0,18.1),(1.6,1.5,6.3))
+ring('Carbon',(36,0,21.8),1.86,.28,(0,pi/2,0))
+export('SM_RPGTube')
+
+rod('Steel',(0,0,-25),(0,0,-2),2.20,24)
+rod('Carbon',(0,0,-25.7),(0,0,-23),2.35,24)
+for i in range(4):
+    a=i*pi/2
+    fin=box('Olive',(2.44*cos(a),2.44*sin(a),-19.8),(2.8,.25,7.4),.06)
+    fin.rotation_euler[2]=a
+taper('Olive',(0,0,-6),(0,0,6),2.35,5.85)
+rod('Steel',(0,0,5.8),(0,0,6.8),5.92,28)
+taper('Olive',(0,0,6.8),(0,0,25.1),5.88,1.2)
+taper('Marker',(0,0,8.2),(0,0,9.3),5.59,5.32)
+rod('Steel',(0,0,25),(0,0,26.6),1.24,24)
+export('SM_RPGProjectile')
 
 for smoke in (False,True):
     if smoke:
@@ -152,11 +200,6 @@ for smoke in (False,True):
     box('Steel',(3.57,0,top-1.62),(.55,1.55,7.4),.1,-8)
     ring('Steel',(-2.5,0,top+.94),1.5,.165,(pi/2,0,0))
     export('SM_ScreenCanister' if smoke else 'SM_Frag')
-rod('Brass',(0,0,-3.1),(0,0,1.6),2.13)
-rod('Olive',(0,0,1.45),(0,0,3.6),2.0)
-rod('Marker',(0,0,.3),(0,0,1.2),2.22)
-export('SM_LauncherRound')
-
 # Rounded canvas pack, external pockets, straps and identifying band.
 box('Weave',(0,0,0),(18,34,40),3.5)
 box('Olive',(-8,0,1),(8.8,30,35),2.8)

@@ -20,7 +20,7 @@ void ASnowfordController::CheckDeploymentInput()
 {
     auto* B=GetBattle();
     auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(!B || !View || B->Units.Num()!=14)return;
+    if(!B || !View || B->Units.Num()!=FCombatRoster::Total)return;
 #if WITH_EDITOR
     if(DeploymentFrame<30 && FAssetCompilingManager::Get().GetNumRemainingAssets()!=0)return;
 #endif
@@ -75,6 +75,296 @@ void ASnowfordController::CheckDeploymentInput()
         return !F.Foot.Equals(TestFormation[Id],50.) && F.Foot==F.PreviousFoot
             && F.Foot.Equals(B->Figures[Id]->GetActorLocation(),1.);
     };
+#if WITH_EDITOR
+    int32 ViewIndex=INDEX_NONE;
+    if(FParse::Value(FCommandLine::Get(),TEXT("ProjectileView="),ViewIndex))
+    {
+        const FString Out=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/SupportUse/Frames"));
+        if(Frame==1)IFileManager::Get().MakeDirectory(*Out,true);
+        if(Frame==50)
+        {
+            B->StartEncounter();
+            bDrawStatus=bDrawBattleStatus=false;
+        }
+        const bool Quick=FParse::Param(FCommandLine::Get(),TEXT("ProjectileQuick"));
+        const int32 Age=Frame-50;
+        const bool Slow=FParse::Param(FCommandLine::Get(),TEXT("ProjectileSlow"));
+        const int32 Scale=Slow?4:1; // -UseFixedTimeStep -FPS=240 for slow motion capture
+        const double Seconds=Age/(60.*Scale);
+        FVector Centre(-1420.,0.,125.);
+        double Distance=1940.;
+        Look=FRotator(-55.,-90.,0.);
+        if(ViewIndex==1 || ViewIndex==4)
+        {
+            Centre=FVector(-2200.,0.,117.);
+            Distance=515.;
+            Look=FRotator(-11.,-77.,0.);
+        }
+        if(ViewIndex==2)
+        {
+            Centre=FVector(590.,0.,145.);
+            Distance=5850.;
+            Look=FRotator(-39.,-90.,0.);
+        }
+        if(ViewIndex==3)
+        {
+            Centre=FVector(3700.,-150.,264.);
+            Distance=1860.;
+            Look=FRotator(-10.,-105.,0.);
+        }
+        if(ViewIndex>=8)
+        {
+            const double T=FMath::Max(0.,Seconds-2.117);
+            const double Phase=FMath::SmoothStep(0.,18.,T);
+            Centre=FVector(3400.,0.,250.+Phase*371.)+B->Wind*(T*.655);
+            Distance=1940.+Phase*1500.;
+            const double Azimuth=ViewIndex==8?-94.:ViewIndex==9?
+                -20.-225.*FMath::SmoothStep(0.,11.,T):20.;
+            Look=FRotator(ViewIndex==10?-71.:ViewIndex==9?-35.-Phase*24.:-19.-Phase*26.,Azimuth,0.);
+        }
+        if(ViewIndex==11)
+        {
+            const double T=FMath::Clamp(Seconds-2.117,0.,6.);
+            Centre=FVector(3475.,-10.,143.+T*43.)+B->Wind*T*.53;
+            Distance=1090.+T*201.;
+            Look=FRotator(-9.,-108.+T*3.,0.);
+        }
+        if(ViewIndex==12 || ViewIndex==14 || ViewIndex==16)
+        {
+            Centre=FVector(3400.,0.,220.);
+            Distance=3560.;
+            Look=FRotator(-55.,-90.,0.);
+        }
+        if(ViewIndex==13)
+        {
+            Centre=FVector(1120.,-959.,223.);
+            Distance=1370.;
+            Look=FRotator(-8.,-118.,0.);
+        }
+        if(ViewIndex==15)
+        {
+            const double T=FMath::Max(0.,Seconds-4.85);
+            Centre=FVector(-625.,0.,128.+T*25.)+B->Wind*T*.52;
+            Distance=1280.+T*99.;
+            Look=FRotator(-14.-T*1.27,-94.,0.);
+        }
+        if(ViewIndex==17 || ViewIndex==18)
+        {
+            const double T=FMath::Max(0.,Seconds-2.117);
+            Centre=FVector(3400.,0.,118.+FMath::Min(T,6.)*37.)+B->Wind*(T*.50);
+            Distance=(ViewIndex==17?1790.:1340.)+T*72.;
+            Look=ViewIndex==17?FRotator(-49.,123.,0.):FRotator(-21.,-88.,0.);
+        }
+        if(ViewIndex==19)
+        {
+            const double T=FMath::Max(0.,Seconds-1.05);
+            Centre=FVector(1740.,-734.,151.+FMath::Min(T,6.)*45.)+B->Wind*(T*.54);
+            Distance=1920.+T*70.;
+            Look=FRotator(-38.,-126.,0.);
+        }
+        if(ViewIndex>=20 && ViewIndex<=24)
+        {
+            const bool Earth=ViewIndex==21 || ViewIndex==23;
+            const bool Grenade=ViewIndex==22 || ViewIndex==23;
+            Centre=Earth?FVector(4200.,850.,32.):FVector(3400.,0.,39.);
+            const double Zoom=FMath::SmoothStep(2.4,4.7,Seconds);
+            Look=FRotator(-33.-Zoom*7.,-108.+Zoom*27.,0.);
+            Distance=FMath::Lerp(Grenade?1110.:1690.,Grenade?393.:746.,Zoom);
+            if(ViewIndex==24){Centre=FVector(3600.,22.,6.);Distance=1120.;Look=FRotator(-65.,-90.,0.);}
+        }
+        // Optional side light for comparing the same impact from different
+        // azimuths. Only the review camera changes, never the light or seed.
+        float PlumeYaw=0.f;
+        const bool PlumeView=ViewIndex==8 || ViewIndex==9 || ViewIndex==18 || ViewIndex==19;
+        if(PlumeView && FParse::Value(FCommandLine::Get(),TEXT("PlumeYaw="),PlumeYaw))
+        {
+            const double T=FMath::Max(0.,Seconds-(ViewIndex==19?1.042:2.117));
+            const FVector Origin=ViewIndex==19?FVector(1655.,-513.,93.):FVector(3400.,0.,22.);
+            const double Lift=188.+147.*(1.-FMath::Exp(-T*1.3))+FMath::Min(T,12.)*28.;
+            const double Drift=.59+.12*FMath::SmoothStep(4.,17.,T);
+            Centre=Origin+FVector(0.,0.,Lift)+B->Wind*(T*Drift);
+            const double Follow=FMath::SmoothStep(1.8,6.5,T);
+            Centre.Z+=115.*Follow;
+            Distance=2010.+FMath::Min(T,15.)*96.+FMath::Max(0.,T-15.)*42.+213.*Follow;
+            const double Sweep=ViewIndex==9?FMath::SmoothStep(0.,11.,T):0.;
+            const double AboveTrees=ViewIndex==9?
+                29.*FMath::SmoothStep(1.4,4.65,T)-15.*FMath::SmoothStep(5.2,8.5,T):0.;
+            Look=FRotator(-31.-AboveTrees,PlumeYaw-162.*Sweep,0.);
+        }
+        if(ViewIndex==5)
+        {
+            Centre=FVector(-770.,0.,62.);
+            Distance=790.;
+            Look=FRotator(-14.,-87.,0.);
+        }
+        if(ViewIndex==6)
+        {
+            Centre=FVector(-2220.,0.,160.);
+            if(B->Projectiles.Num())
+            {
+                const auto& P=B->Projectiles[0];
+                Centre=P.DisplayPoint(B->ProjectileAlpha())-P.Velocity.GetSafeNormal()*134.;
+            }
+            else if(B->Blasts.Num())Centre=B->Blasts[0].Origin;
+            Distance=540.;
+            Look=FRotator(-24.,-78.,0.);
+        }
+        if(ViewIndex==7)
+        {
+            Centre=FVector(-2180.,0.,168.);
+            if(B->Projectiles.Num())Centre=B->Projectiles[0].DisplayPoint(B->ProjectileAlpha());
+            else if(B->Blasts.Num())Centre=B->Blasts[0].Origin;
+            Centre.Z+=16.;
+            Distance=321.;
+            Look=FRotator(-16.,-87.,0.);
+        }
+        Pivot=Centre;
+        Radius=Distance;
+        EyeHeight=DesiredHeight=-Look.Vector().Z*Distance;
+        UpdateRig();
+        // Frame windows in 60 Hz time, including the complete residual plume.
+        constexpr int32 Starts[]={30,30,86,110,30,132,109,98,102,102,102,102,102,40,102,244,102,90,90,36};
+        constexpr int32 Ends[]={336,252,438,764,150,336,133,292,2730,906,2730,472,912,576,720,1710,2730,526,436,536};
+        const int32 Index=FMath::Clamp(ViewIndex,0,int32(UE_ARRAY_COUNT(Starts))-1);
+        const int32 Begin=Starts[Index]*Scale,Count=Ends[Index]*Scale;
+        bool Sample=Slow || ViewIndex==7 || Age%2==0;
+        if(Quick)
+        {
+            const int32 Impact=Index==15?291:Index==13?64:127;
+            const int32 Since=Age-Impact;
+            Sample=Age%12==0 || (Age>=90 && Age<=160 && Age%4==0);
+            if(Index>=8)Sample=Age%(Since<54?(Index==11?2:4):Since<505?30:60)==0;
+        }
+        else if(FParse::Param(FCommandLine::Get(),TEXT("BlastReel")) && ViewIndex==8 && Age>660)
+            Sample=Age%8==0;
+        if(FParse::Param(FCommandLine::Get(),TEXT("BlastReel")))
+        {
+            if(Index==11 && Age>325)Sample=false;
+            if(Index==9 && Age>824)Sample=false;
+            if(Index==13 && Age>380)Sample=false;
+            if(Index==15 && Age>634)Sample=false;
+        }
+        const bool SparkClip=FParse::Param(FCommandLine::Get(),TEXT("SparkClip"));
+        const int Hit=Index==15?291:Index==13?65:Index==19?63:127;
+        if(SparkClip)
+        {
+            const int Relative=Age-Hit*Scale;
+            if(Quick)Sample=Relative>=-4 && Relative<=34?true:Age%12==0;
+            if(Slow)Sample=Relative>=-30 && Relative<=219;
+            if(Quick && Index==17 && Relative>200)Sample=false;
+            if(Index==15 && Relative>220)Sample=false;
+        }
+        if(ViewIndex>=20 && ViewIndex<=24)
+        {
+            if(Quick)Sample=(Age>=56 && Age<=82 && Age%2==0) || Age==100 || Age==170 || Age==240 || Age==305 || Age==348;
+            if(Slow)Sample=Age>=224 && Age<348;
+        }
+        if(Age>=Begin && Age<Count && Sample && !FScreenshotRequest::IsScreenshotRequested())
+            FScreenshotRequest::RequestScreenshot(Out/FString::Printf(TEXT("FX%d_%04d.png"),ViewIndex,Age),false,false);
+        if(Age>=(ViewIndex>=20 && ViewIndex<=24?(Slow?350:360):Count+2) && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            UE_LOG(LogCombat,Display,TEXT("Projectile clip %d complete %.2f"),ViewIndex,Seconds);
+            FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
+#endif
+    // Opt-in encounter capture. Only deployment, orders and the spectator
+    // are scripted. Both teams fight using the live decision loop.
+    if(FParse::Param(FCommandLine::Get(),TEXT("CombatContactFilm")))
+    {
+        const FString Output=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/CombatIntent/Contact"));
+        const bool Close=FParse::Param(FCommandLine::Get(),TEXT("ContactClose"));
+        if(Frame==1)IFileManager::Get().MakeDirectory(*Output,true);
+        if(Frame==25)
+        {
+            Pivot=FVector(Close?-3420.:-5200.,0,0);
+            EyeHeight=DesiredHeight=Close?1750.:3680.;
+            Look=FRotator(-53.,-90.,0.);
+            FreeLook(0);
+            for(int32 I=0;I<(Close?1:3);++I)
+            {
+                const double Y=Close?0.:(I-1)*290.;
+                Check(B->PlaceSoldier(I,FVector(Close?-3940.:-6310.,Y,16.),true)==ECombatPlacement::Clear,
+                    TEXT("contact: west starting positions"));
+                Check(B->PlaceSoldier(I+7,FVector(Close?-3100.:-3920.,Y,16.),true)==ECombatPlacement::Clear,
+                    TEXT("contact: east starting positions"));
+            }
+        }
+        if(Frame==65)Click(At(Control::Start));
+        if(Frame==70)
+        {
+            Orders.Selected={0};
+            if(!Close)Orders.Selected.Append({1,2});
+            GiveOrder(Project(FVector(Close?-2630.:-3450.,0.,16.)),ECombatOrder::Move);
+            Check(B->Units[0].Order.Kind==ECombatOrder::Move,TEXT("contact: move accepted"));
+        }
+        if(Frame==366 && !Close)
+        {
+            GiveOrder(Project(FVector(-3800.,0.,16.)),ECombatOrder::Attack);
+            Check(B->Units[0].Order.Attacking(),TEXT("contact: area accepted"));
+        }
+        const int32 Count=Close?180:315;
+        if(Frame>=72 && Frame<72+2*Count && Frame%2==0 && !FScreenshotRequest::IsScreenshotRequested())
+            FScreenshotRequest::RequestScreenshot(Output/FString::Printf(TEXT("%s_%04d.png"),
+                Close?TEXT("Close"):TEXT("Team"),(Frame-72)/2),false,false);
+        if(Frame>=75+2*Count && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            UE_LOG(LogCombat,Display,TEXT("Contact clip complete failures=%d"),DeploymentFailures);
+            FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
+    // Opt-in capture for inspecting marker animation on the real game clock.
+    // Combine -CombatDeploymentCheck with -CombatOrderFilm, fixed 60 Hz.
+    if(FParse::Param(FCommandLine::Get(),TEXT("CombatOrderFilm")))
+    {
+        const bool Orbit=FParse::Param(FCommandLine::Get(),TEXT("CombatOrderOrbit"));
+        const FString Output=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/Orders/Flow"));
+        if(Frame==1)IFileManager::Get().MakeDirectory(*Output,true);
+        if(Frame==25)
+        {
+            Pivot=FVector(-4650,0,0);
+            EyeHeight=DesiredHeight=4950.;
+            Look=FRotator(-54.,-90.,0.);
+            FreeLook(0);
+            for(int32 I=0;I<3;++I)
+                Check(B->PlaceSoldier(I,FVector(Orbit?-5540.:-6400.,(I-1)*304.,15.),true)==ECombatPlacement::Clear,
+                    TEXT("orders: starting positions"));
+        }
+        if(Frame==65)Click(At(Control::Start));
+        if(Frame==70 || Frame==286)
+        {
+            Orders.Selected={0,1,2};
+            const bool Assault=Frame==286;
+            const FVector Goal(Assault?-2340.:-3760.,0.,16.);
+            GiveOrder(Project(Goal),Assault?ECombatOrder::Attack:ECombatOrder::Move);
+            const auto& Order=B->Units[0].Order;
+            Check(Order.Active() && Order.Attacking()==Assault,TEXT("orders: valid marker"));
+            UE_LOG(LogCombat,Display,TEXT("Order clip target %s"),*Project(Order.Anchor).ToString());
+        }
+        if(Frame>=70 && Orbit)
+        {
+            // Move the camera around a fixed world anchor. Hold distance constant
+            // during the low-angle pass to isolate foreshortening from zoom.
+            const double Close=FMath::SmoothStep(88.,154.,double(Frame))-FMath::SmoothStep(223.,284.,double(Frame));
+            const double Low=FMath::SmoothStep(147.,208.,double(Frame))-FMath::SmoothStep(223.,284.,double(Frame));
+            const double Attack=FMath::SmoothStep(287.,391.,double(Frame));
+            Radius=FMath::Lerp(4900.,2260.,Close)-Attack*2030.;
+            Look=FRotator(-71.+Low*45.+Attack*28.,-90.+Low*14.-Attack*16.,0.);
+            EyeHeight=DesiredHeight=-Look.Vector().Z*Radius;
+            Pivot=FVector(-3760.+Attack*1420.,0.,16.)-FRotator(0.,Look.Yaw+90.,0.).Vector()*(.16*Radius);
+            UpdateRig();
+        }
+        if(Frame>=72 && Frame<432 && (Frame%2)==0 && !FScreenshotRequest::IsScreenshotRequested())
+            FScreenshotRequest::RequestScreenshot(Output/FString::Printf(TEXT("Flow_%04d.png"),(Frame-72)/2),false,false);
+        if(Frame>=435 && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            UE_LOG(LogCombat,Display,TEXT("Order clip complete failures=%d"),DeploymentFailures);
+            FPlatformMisc::RequestExit(false);
+        }
+        return;
+    }
     // Optional demonstration, driven by the same clicks, drags and collision checks.
     if(bFilmDeployment)
     {
@@ -156,7 +446,7 @@ void ASnowfordController::CheckDeploymentInput()
                 Access &= Pt.X>0 && Pt.Y>0 && View->Pick(Pt)==FDeploymentTarget{Source,F.Id};
             }
         }
-        Check(Access,TEXT("all 14 roster slots and world labels clickable"));
+        Check(Access,TEXT("all roster slots and world labels clickable"));
         const float Scale=FMath::Min3(Width/1160.f,Height/620.f,FMath::Clamp(FMath::Min(Width/1536.f,Height/864.f),.86f,2.5f));
         Check(!View->Pick(FVector2D(Width*.5,66.*Scale)).IsPanel(),TEXT("top camera row removed"));
         TestPointer=FVector2D(Width*.56,Height*.64);
@@ -272,9 +562,9 @@ void ASnowfordController::CheckDeploymentInput()
     {
         B->StepSimulation();
         Check(B->Time==0 && B->Shots.IsEmpty() && B->Projectiles.IsEmpty()
-            && B->Score[0]==0 && B->Score[1]==0 && !B->Units.ContainsByPredicate([](const auto& F)
+            && !B->bFinished && B->Winner==INDEX_NONE && !B->Units.ContainsByPredicate([](const auto& F)
             {return F.Shots || F.Moving() || F.Health!=100 || F.Suppression || F.Ammo!=F.Kit.Capacity();}),
-            TEXT("deployment freezes decisions, ammunition, scoring and clock"));
+            TEXT("deployment freezes decisions, ammunition, elimination and clock"));
         TestFormation.Reset();
         for(const auto& F:B->Units)TestFormation.Add(F.Foot);
         TestPointer=At(Control::Start);

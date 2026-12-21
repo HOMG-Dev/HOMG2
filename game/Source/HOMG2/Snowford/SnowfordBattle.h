@@ -4,6 +4,7 @@
 #include "SnowfordBattle.generated.h"
 
 class UStaticMesh;
+class UCombatGroundData;
 class ACombatInfantry;
 
 /** Snowford map adapter. It supplies collision routes and authored map props. */
@@ -19,6 +20,12 @@ protected:
     virtual void SetupMap() override;
 private:
     FSnowfordRoutes Routes;
+    UPROPERTY()
+    TObjectPtr<UCombatGroundData> GroundAtlas;
+    UPROPERTY()
+    TObjectPtr<UCombatGroundData> FractureAtlas;
+    UPROPERTY()
+    TArray<TObjectPtr<UMaterialInterface>> Finishes;
     UPROPERTY()
     TArray<TObjectPtr<UStaticMesh>> StreetProps;
 };

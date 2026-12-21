@@ -22,4 +22,6 @@ private:
     TArray<FDeploymentRegion> Regions;
     void DrawCommandPanel(float X,float Y,float Width,float Height,float Scale);
     void DrawDeployment(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
+    void DrawOrderLines(class ASnowfordController& PC,class ACombatBattleSimulation& Battle,TArray<FBox2D>& Reserved);
+    void DrawOrderControls(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
 };

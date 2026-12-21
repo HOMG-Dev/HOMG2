@@ -1,6 +1,7 @@
 #include "SnowfordBuildCommandlet.h"
 
 #include "Snowford/SnowfordMode.h"
+#include "Combat/CombatGround.h"
 #include "AssetCompilingManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Camera/CameraActor.h"
@@ -84,6 +85,68 @@ T* Node(UMaterial* M, int32 X, int32 Y)
     E->MaterialExpressionEditorX = X;
     E->MaterialExpressionEditorY = Y;
     return E;
+}
+
+// Capture only authored outdoor substrates, never roofs, doorsteps, walls or
+// vehicles. A regenerated atlas is self-contained in a single cooked asset.
+static int32 BakeGeometry(bool Fracture)
+{
+    const FString Name=Fracture?TEXT("DA_Fracture"):TEXT("DA_ImpactGround");
+    const FString AssetPath=TEXT("Geometry/")+Name;
+    auto* Data=LoadObject<UCombatGroundData>(nullptr,*(Root+AssetPath+TEXT(".")+Name),nullptr,LOAD_NoWarn);
+    const bool Existing=Data!=nullptr;
+    if(!Data)Data=NewObject<UCombatGroundData>(Package(AssetPath),*Name,RF_Public|RF_Standalone);
+    Data->Sources.Reset();
+    TArray<FString> Files;
+    const FString Dir=FPaths::ProjectContentDir()/TEXT("Maps/Snowford/Geometry");
+    IFileManager::Get().FindFilesRecursive(Files,*Dir,TEXT("SM_*.uasset"),true,false);
+    Files.Sort();
+    int64 Bytes=0;
+    int32 Cells=0;
+    for(const auto& File:Files)
+    {
+        const FString Key=FPaths::GetBaseFilename(File);
+        EImpactGround Ground=EImpactGround::None;
+        if(Key==TEXT("SM_County") || Key.StartsWith(TEXT("SM_Lane_")) || Key==TEXT("SM_Square") ||
+            Key==TEXT("SM_Curbs"))Ground=EImpactGround::Pavement;
+        if(Key.StartsWith(TEXT("SM_Valley_")) || Key.StartsWith(TEXT("SM_Track_")) ||
+            Key.StartsWith(TEXT("SM_Access")))Ground=EImpactGround::Soil;
+        if(Key.StartsWith(TEXT("SM_Drift_")) || Key==TEXT("SM_Trampled") ||
+            Key==TEXT("SM_Bootprints") || Key==TEXT("SM_Footings"))Ground=EImpactGround::Dressing;
+        if(Fracture)
+        {
+            // Every attached mesh uses the same source atlas. Soil and road
+            // surfaces are already streamed through the separate crater atlas.
+            if(Ground!=EImpactGround::None || Key==TEXT("SM_Horizon") || Key==TEXT("SM_RimeCreek"))
+                continue;
+            Ground=EImpactGround::None;
+        }
+        else if(Ground==EImpactGround::None)continue;
+        FString PackageName;
+        if(!FPackageName::TryConvertFilenameToLongPackageName(File,PackageName))return 1;
+        auto* Mesh=LoadObject<UStaticMesh>(nullptr,*(PackageName+TEXT(".")+Key));
+        FAssetCompilingManager::Get().FinishAllCompilation();
+        if(!Data->Bake(Mesh,Ground))
+        {
+            UE_LOG(LogSnowford,Error,TEXT("Unable to bake ground from %s"),*Key);
+            return 1;
+        }
+        for(const auto& Cell:Data->Sources.FindChecked(Mesh->GetFName()).Cells)
+        {
+            ++Cells;
+            Bytes+=Cell.Packed.Num();
+        }
+    }
+    if(Fracture)
+    {
+        if(!Data->Sources.Contains(FName(TEXT("SM_CountyHall_L1"))) ||
+           !Data->Sources.Contains(FName(TEXT("SM_House_00_L1"))))return 1;
+    }
+    else if(!Data->Sources.Contains(FName(TEXT("SM_County"))) || !Data->Sources.Contains(FName(TEXT("SM_Valley_33"))))return 1;
+    Data->MarkPackageDirty();
+    Save(Data,false,Existing);
+    UE_LOG(LogSnowford,Display,TEXT("GroundFX baked %d meshes %d cells %.1f MiB"),Data->Sources.Num(),Cells,Bytes/1048576.);
+    return 0;
 }
 
 struct FBuild
@@ -739,6 +802,8 @@ USnowfordBuildCommandlet::USnowfordBuildCommandlet()
 
 int32 USnowfordBuildCommandlet::Main(const FString& Params)
 {
+    if(FParse::Param(*Params,TEXT("BakeGround")))return Snowford::BakeGeometry(false);
+    if(FParse::Param(*Params,TEXT("BakeFracture")))return Snowford::BakeGeometry(true);
     Snowford::FBuild Build;
     FParse::Value(*Params,TEXT("Only="),Build.Only);
     FString Text;

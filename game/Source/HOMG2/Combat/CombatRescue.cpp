@@ -13,6 +13,7 @@ FVector UpAt(FVector P,double Height){P.Z+=Height;return P;}
 
 void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
 {
+    F.Order={};
     auto& Q=Squads[F.Team];
     if(Q.Helper==F.Id) CancelRescue(F.Team,TEXT("helper_down"));
     CancelThrow(F,TEXT("down"));
@@ -29,7 +30,7 @@ void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
     if(F.Burst>0 && !bFastForward)Figures[F.Id]->StopReport();
     F.bDead=Time-F.LastHelped<27.f;
     F.Burst=0;
-    F.bDirectRoomFire=false;
+    F.bDirectRoomFire=F.bDefensiveFire=false;
     F.bOverwatch=false;
     SetAction(F,F.bDead?EA::Lost:EA::Wounded);
 }
@@ -76,7 +77,8 @@ void ACombatBattleSimulation::AssignRescue(int Side)
         const auto& H=Units[Q.Helper];
         const auto& D=Units[Q.Casualty];
         if(!H.Active() || D.Active() || D.bDead)CancelRescue(Side,TEXT("unavailable"));
-        else if(H.Suppression>82 || H.Stamina<4 || H.Health<16)CancelRescue(Side,TEXT("pinned"));
+        else if(H.Suppression>82 || H.Stamina<4 || H.Health<16 ||
+           (H.Pressure.Pinned(Time) && H.Action!=EA::Drag && H.Action!=EA::Aid))CancelRescue(Side,TEXT("pinned"));
         else if(Time-Q.Evac.LastProgress>3.f && H.Action!=EA::Aid)CancelRescue(Side,TEXT("stuck"));
         else return;
     }
@@ -89,6 +91,7 @@ void ACombatBattleSimulation::AssignRescue(int Side)
         for(const auto& H:Units)
         {
             if(H.Team!=Side || !H.Active() || H.Health<29 || H.Suppression>62 ||
+               H.Pressure.Pinned(Time) || Time-H.LastIncoming<1.4f ||
                H.Stamina<14 || H.Action==EA::Reload || H.Action==EA::Bandage ||
                H.Exposing() || H.Throwing() || H.Action==EA::Retract || Time<H.StopUntil)continue;
             const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Kit.IsHeavy()?380.:0.)+(H.Lane!=D.Lane?420.:0.)
@@ -126,6 +129,7 @@ bool ACombatBattleSimulation::SelectEvacuationRoute(FCombatFighter& H,FCombatFig
     for(int32 I=0;I<RoutesRef().Cover.Num();++I)
     {
         const auto& C=RoutesRef().Cover[I];
+        if(C.Surface.IsNone())continue;
         const FVector P=C.Foot;
         if(Time<D.RetryShelterAt && RoutesRef().Cover.IsValidIndex(D.FailedShelter) &&
            Gap(P,RoutesRef().Cover[D.FailedShelter].Foot)<120.)continue;

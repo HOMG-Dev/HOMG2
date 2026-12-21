@@ -2,6 +2,7 @@
 
 #include "Snowford/SnowfordCamera.h"
 #include "Snowford/SnowfordBattle.h"
+#include "Combat/CombatDestruction.h"
 #include "Snowford/SnowfordHUD.h"
 #include "InputKeyEventArgs.h"
 #include "Camera/CameraActor.h"
@@ -11,6 +12,9 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/DecalComponent.h"
+#include "Materials/MaterialInterface.h"
+#include "UObject/ConstructorHelpers.h"
 #include "InputCoreTypes.h"
 #if WITH_EDITOR
 #include "AssetCompilingManager.h"
@@ -82,6 +86,9 @@ ACombatBattleSimulation* ASnowfordController::GetBattle() const
 
 ASnowfordController::ASnowfordController()
 {
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> GroundRing(
+        TEXT("/Game/Combat/UI/M_OrderGround.M_OrderGround"));
+    OrderGroundMaterial=GroundRing.Object;
     bAutoManageActiveCameraTarget=false;
     bShowMouseCursor=true;
 }
@@ -154,6 +161,9 @@ void ASnowfordController::BeginPlay()
 
 void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
 {
+    for(UDecalComponent* Decal:OrderDecals)
+        if(IsValid(Decal))Decal->DestroyComponent();
+    OrderDecals.Reset();
     if (bAnyClipped)ClearSightline(true);
     Super::EndPlay(Reason);
 }
@@ -166,8 +176,15 @@ void ASnowfordController::ClearSightline(bool Restore)
     const FVector Eye=Restore?FVector::ZeroVector:Rig->GetActorLocation();
     const FVector Target=Pivot+FVector(0,0,118);
     TSet<UInstancedStaticMeshComponent*> Changed;
+    auto* Encounter=GetBattle();
+    auto* Structures=Encounter?Encounter->Structures():nullptr;
     for (auto& Tree:Canopies)
     {
+        if(Structures && Structures->IsFelled(Tree.Component.Get(),Tree.Index))
+        {
+            Tree.Hidden=false;
+            continue;
+        }
         const FVector Root=Tree.Original.GetLocation();
         bool Hide=false;
         if(!Restore && FVector::DistSquared2D(Pivot,Root)<4200.*4200.)
@@ -184,6 +201,7 @@ void ASnowfordController::ClearSightline(bool Restore)
         if(Tree.Hidden==Hide)continue;
         if(auto* Grove=Tree.Component.Get())
         {
+            if(Structures)Structures->ShowStem(Grove,Tree.Index,Hide);
             FTransform Tr=Tree.Original;
             if(Hide)Tr.AddToTranslation(FVector(0,0,-6000));
             Grove->UpdateInstanceTransform(Tree.Index,Tr,true,false,true);
@@ -232,6 +250,7 @@ bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 {
     const bool Handled=Super::InputKey(P);
     if((P.Key==EKeys::LeftMouseButton || P.Key==EKeys::RightMouseButton) && HandleDeploymentInput(P))return true;
+    if(HandleOrderInput(P))return true;
     if(P.Key==EKeys::RightMouseButton)
     {
         bOrbit=P.Event!=IE_Released;
@@ -258,6 +277,8 @@ bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 void ASnowfordController::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    Orders.bShiftLeft=Orders.bShiftRight=false;
+    CancelOrderGesture();
     CancelDeploymentInput();
     bOrbit=false;
     PendingTurn=PendingTilt=0.;
@@ -335,6 +356,8 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     {
         if(auto* B=GetBattle())
         {
+            CancelOrderGesture();
+            Orders={};
             CancelDeploymentInput();
             Deployment={};
             B->ResetEncounter();
@@ -347,6 +370,7 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     if(bDeploymentTest)CheckDeploymentInput();
 #endif
     if(auto* B=GetBattle(); B && B->IsDeploying())TickDeployment(DeltaSeconds);
+    else TickOrders(DeltaSeconds);
 }
 
 #if WITH_EDITOR
@@ -389,14 +413,26 @@ void ASnowfordController::RecordOutput(bool Start)
 void ASnowfordController::AuditTick(float Dt)
 {
     ACombatBattleSimulation* B=GetBattle();
-    if(!B||B->Units.Num()!=14)return;
+    if(!B||B->Units.Num()!=FCombatRoster::Total)return;
+    if(bRecord && FParse::Param(FCommandLine::Get(),TEXT("CombatMixCheck")))
+    {
+        CheckCombatMix(*B);
+        return;
+    }
     if(bAudit)
     {
         static const bool LivePhysics=FParse::Param(FCommandLine::Get(),TEXT("CombatPhysics"));
         B->bFastForward=!LivePhysics;
         if(!LivePhysics)
             for(int J=0;J<20*ACombatBattleSimulation::ClockHz&&!B->bFinished;++J)B->StepSimulation();
-        if(B->bFinished)
+        // Optional watchdog for offline diagnostics only. An unfinished
+        // sample has no winner and never affects the playable rules.
+        float CheckLimit=0.f;
+        FParse::Value(FCommandLine::Get(),TEXT("CombatAuditLimit="),CheckLimit);
+        const bool Incomplete=!B->bFinished && CheckLimit>0.f && B->Time>=CheckLimit;
+        if(Incomplete)
+            UE_LOG(LogCombat,Display,TEXT("incomplete %.2f remaining %d %d"),B->Time,B->CountActive(0),B->CountActive(1));
+        if(B->bFinished || Incomplete)
         {
             if (--CheckRounds>0) B->ResetEncounter();
             else FPlatformMisc::RequestExit(false);
@@ -465,12 +501,18 @@ void ASnowfordController::AuditTick(float Dt)
     {
         const double T=FMath::SmoothStep(0.,1.,Alpha);
         Pivot=OriginAim;
-        Look.Yaw=OriginYaw+(T-.5)*(SceneIndex==0?0.:14.);
-        DesiredHeight=EyeHeight=OriginHeight*FMath::Lerp(1.09,.91,T);
+        const bool Still=FParse::Param(FCommandLine::Get(),TEXT("CombatStaticCamera"));
+        Look.Yaw=OriginYaw+(Still?0.:(T-.5)*(SceneIndex==0?0.:14.));
+        DesiredHeight=EyeHeight=OriginHeight*(Still?1.:FMath::Lerp(1.09,.91,T));
         if(SceneIndex==27)Look.Pitch=SnowfordCamera::Tilt(EyeHeight)-90.;
     }
     ++RecordIndex;
     FreeLook(Dt);
+    if(FParse::Param(FCommandLine::Get(),TEXT("FractureExterior")))
+    {
+        RefreshHall(false);
+        ClearSightline(true);
+    }
     if(bListen)
     {
         if(AudioStart<0.f && B->Time>=ListenFromMs*.001f)

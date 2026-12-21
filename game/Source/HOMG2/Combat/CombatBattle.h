@@ -8,6 +8,8 @@
 #include "CombatBattle.generated.h"
 
 class UCombatEffectsComponent;
+class UCombatGroundComponent;
+class UCombatDestructionComponent;
 
 enum class ECombatPlacement : uint8
 {
@@ -37,11 +39,15 @@ public:
     TArray<FCombatThrow> Projectiles;
     TArray<FCombatSmoke> Smoke;
     TArray<FCombatBlast> Blasts;
+    TArray<FCombatWake> RocketWake;
+    FVector Wind=FVector(117.,-57.,0.);
+    float Aftermath=0;
+    float EffectsTime() const {return Time+Aftermath;}
+    float ProjectileAlpha() const {return bFinished?1.f:FMath::Clamp(Remainder/FixedStep,0.f,1.f);}
     float Obscuration(FVector A,FVector B) const;
-    float Time=0, Score[2]={0,0};
+    float Time=0;
     int32 Winner=-1;
     bool bFinished=false, bFastForward=false;
-    static constexpr float Duration=180.f;
     static constexpr float RescueWindow=60.f; // Includes approach, dragging and treatment.
     static constexpr int32 ClockHz=120;
     static constexpr int32 RifleRPM=800;
@@ -53,6 +59,14 @@ public:
     bool IsInside(int Zone, FVector P) const;
     bool HasIndoorPresence() const;
     void ResetEncounter();
+    UCombatDestructionComponent* Structures() const {return Destruction;}
+    // Only an active round accepts commands. Failed placement leaves the prior order intact.
+    bool CanCommand(int32 Id,int32 Side) const;
+    ECombatPlacement CheckGround(FVector Hit,FVector& Foot) const;
+    ECombatPlacement CheckOrderAnchor(ECombatOrder Kind,FVector Point,FVector& Anchor,bool& AroundObstacle) const;
+    ECombatPlacement IssueOrder(int32 Side,const TArray<int32>& Ids,ECombatOrder Kind,
+        FVector Point);
+    bool AtOrderedPosition(const FCombatFighter& F) const;
 
     // The map opts in at round creation. Preview moves never change the saved formation.
     bool IsDeploying() const { return bDeploying; }
@@ -70,6 +84,10 @@ public:
     void Present(float Delta);
 
 protected:
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UCombatGroundComponent> ImpactGround;
+    UPROPERTY(VisibleAnywhere)
+    TObjectPtr<UCombatDestructionComponent> Destruction;
     /** Called before route surveying so the map can add authored cover props. */
     virtual void SetupMap() {}
     /** Map adapter owned by the concrete map actor. */
@@ -83,6 +101,8 @@ private:
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UCombatEffectsComponent> Effects;
     FCombatRouteProvider* RouteProvider=nullptr;
+    // Keep slot identities stable as the ground changes under existing cover.
+    TMap<int32,double> OriginalCoverHeights;
     FRandomStream Random;
     int Seed=323;
     float Remainder=0, NextSnapshot=0;
@@ -100,17 +120,34 @@ private:
 #if WITH_EDITOR
     bool bEvacTest=false;
     void EvacuationTestTick();
-    void RunSupportTest();
+    bool RunSupportTest();
+    bool RunFractureTest();
+    int32 FractureScene=0;
+    void FracturePreview();
+    int32 ProjectileView=INDEX_NONE;
+    void ProjectilePreviewTick();
 #endif
     void Sense();
+    bool InAttackArea(const FCombatOrder& Order,FVector Point) const;
+    ECombatAction GuardAction(const FCombatFighter& F) const;
+    bool HasLocalSupport(const FCombatFighter& F) const;
+    bool CanBound(const FCombatFighter& F) const;
+    bool SafeLeg(const FCombatFighter& F,FVector Start,FVector End,bool SeekingCover) const;
+    bool TryCoveredAdvance(FCombatFighter& F,FVector Goal);
+    bool HoldUnderFire(FCombatFighter& F,FVector Goal);
     bool VisibleLine(FVector A,FVector B) const;
     void PlanSupport(int32 Side);
+    bool TryRocketAttack(FCombatFighter& F);
     bool PrepareThrow(FCombatFighter& F,ECombatPayload Kind,FVector Point,ECombatRequest Request,int32 Beneficiary);
     bool ClearArc(const FCombatThrow& Throw) const;
     bool AlliesSafe(const FCombatThrow& Throw) const;
     void CancelThrow(FCombatFighter& F,const TCHAR* Reason);
     void TickOrdnance();
+    void TickProjectiles();
+    bool IntegrateProjectile(FCombatThrow& P,float Dt,bool bForecast) const;
+    void ReleaseProjectile(const FCombatThrow& P);
     void Detonate(const FCombatThrow& Throw);
+    void DamageSurroundings(const FCombatBlast& Blast);
     void ApplyWound(FCombatFighter& F,float Damage,FVector Source,int32 Attacker);
     void StartBurst(FCombatFighter& F,ECombatAction Mode);
     void ClearOrdnance();
@@ -124,7 +161,8 @@ private:
     void DownFighter(FCombatFighter& F,FVector Source);
     void Decide(FCombatFighter& F);
     FVector Destination(FCombatFighter& F) const;
-    FVector AssignedPoint(const FCombatFighter& F) const;
+    void CoordinateSearch(int32 Side);
+    bool HasUnfinishedTask(const FCombatFighter& F) const;
     bool TakeCover(FCombatFighter& F,FVector Goal,ECoverMove Order);
     bool StartPeek(FCombatFighter& F);
     void PullBack(FCombatFighter& F);
@@ -137,7 +175,7 @@ private:
     void Walk(FCombatFighter& F,float Dt);
     void Fire(FCombatFighter& F);
     void UpdatePosture(FCombatFighter& F,float Dt);
-    void ResolveZones(float Dt);
+    void ResolveElimination();
     bool ClearShot(const FCombatFighter& From,const FCombatFighter& To) const;
     void Report() const;
 };

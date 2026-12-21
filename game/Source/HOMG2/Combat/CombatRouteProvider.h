@@ -34,6 +34,8 @@ struct FCombatRouteProvider
     FCollisionQueryParams Geometry;
 
     virtual void Build(UWorld* Map)=0;
+    virtual void RefreshGeometry(const struct FCombatGeometryChange& Change) {}
+    virtual void RestoreGeometry() {}
     virtual FVector Ground(FVector P) const=0;
     virtual bool CanPass(FVector A,FVector B) const=0;
     virtual bool Sees(FVector A,FVector B,FHitResult* Impact=nullptr) const=0;
@@ -48,8 +50,5 @@ struct FCombatRouteProvider
     virtual FVector ObjectiveCenter(int32 Objective) const=0;
     virtual bool ContainsObjective(int32 Objective,FVector Pos) const=0;
     virtual FVector SpawnPoint(int32 Team,int32 Slot) const=0;
-    virtual FVector RallyPoint(int32 Team,int32 Approach) const=0;
-    virtual FVector AssignedPoint(int32 Team,int32 Objective,int32 Member) const=0;
-    virtual FVector DoorScreenPoint(int32 Team,int32 Objective,int32 Member) const=0;
     virtual bool IsCloseQuartersArea(FVector Pos) const=0;
 };

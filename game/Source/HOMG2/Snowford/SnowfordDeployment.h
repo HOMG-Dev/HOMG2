@@ -6,7 +6,7 @@ enum class ECombatPlacement : uint8;
 
 enum class EDeploymentControl : uint8
 {
-    None, Panel, Soldier, Roster, Locate, Undo, Restore, Start
+    None, Panel, Soldier, Roster, Locate, Undo, Restore, Start, Objective, MoveOrder, AttackOrder, ReleaseOrder
 };
 
 struct FDeploymentTarget
@@ -14,7 +14,7 @@ struct FDeploymentTarget
     EDeploymentControl Control=EDeploymentControl::None;
     int32 Id=INDEX_NONE;
     bool IsUnit() const { return Control==EDeploymentControl::Soldier || Control==EDeploymentControl::Roster; }
-    bool IsPanel() const { return Control!=EDeploymentControl::None && Control!=EDeploymentControl::Soldier; }
+    bool IsPanel() const { return Control!=EDeploymentControl::None && Control!=EDeploymentControl::Soldier && Control!=EDeploymentControl::Objective; }
     bool operator==(const FDeploymentTarget&) const=default;
 };
 

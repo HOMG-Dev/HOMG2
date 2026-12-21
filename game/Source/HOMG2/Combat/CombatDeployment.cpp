@@ -24,15 +24,23 @@ void ACombatBattleSimulation::StartEncounter()
 ECombatPlacement ACombatBattleSimulation::CheckDeployment(int32 Id, FVector Hit, FVector& Foot) const
 {
     if(!bDeploying || !Units.IsValidIndex(Id) || Hit.ContainsNaN())return ECombatPlacement::NoGround;
+    const ECombatPlacement Surface=CheckGround(Hit,Foot);
+    if(Surface!=ECombatPlacement::Clear)return Surface;
+    for(const auto& F:Units)
+        if(F.Id!=Id && FVector::DistSquared2D(F.Foot,Foot)<FMath::Square(150.))
+            return ECombatPlacement::Occupied;
+    return ECombatPlacement::Clear;
+}
+
+ECombatPlacement ACombatBattleSimulation::CheckGround(FVector Hit,FVector& Foot) const
+{
+    if(!RouteProvider || Hit.ContainsNaN())return ECombatPlacement::NoGround;
     // Match the surface under the cursor to the same floor used by route following.
     // Never snap across a wall, onto a roof, or to the distant edge of the graph.
     const auto& Map=RoutesRef();
     Foot=Map.Ground(Hit);
     if(FMath::Abs(Hit.Z-Foot.Z)>14. || !Map.CanPass(Foot,Foot+FVector(.1,0,0)))
         return ECombatPlacement::Blocked;
-    for(const auto& F:Units)
-        if(F.Id!=Id && FVector::DistSquared2D(F.Foot,Foot)<FMath::Square(150.))
-            return ECombatPlacement::Occupied;
     for(const auto& Node:Map.Nodes)
     {
         if(Node.Nearby.IsEmpty() || FVector::DistSquared2D(Node.Foot,Foot)>FMath::Square(900.)
