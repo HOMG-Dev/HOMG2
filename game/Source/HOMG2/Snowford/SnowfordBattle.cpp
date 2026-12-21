@@ -100,7 +100,18 @@ void ASnowfordBattle::SetupMap()
         {
             const bool Timber=Name.StartsWith(TEXT("Shed")) || Name==TEXT("HayBarn") ||
                 Name.StartsWith(TEXT("House_03")) || Name.StartsWith(TEXT("House_06"));
-            return {K::Building,Timber?.70f:1.f};
+            FCombatStructureProfile Profile{K::Building,Timber?.70f:1.f};
+            for(int Slot=0;Slot<FMath::Min(64,Mesh.GetStaticMaterials().Num());++Slot)
+            {
+                const auto* Material=Mesh.GetMaterial(Slot);
+                if(!Material)continue;
+                const FName Finish=Material->GetFName();
+                if(Finish==TEXT("M_Masonry") || Finish==TEXT("M_Plaster") || Finish==TEXT("M_PlasterOld") ||
+                    Finish==TEXT("M_Cladding") || Finish==TEXT("M_Timber") || Finish==TEXT("M_Rooms") ||
+                    Finish==TEXT("M_Ashlar"))
+                    Profile.WallMaterials|=uint64(1)<<Slot;
+            }
+            return Profile;
         }
         if(Name==TEXT("Fence0"))return {K::Masonry};
         if(Name.StartsWith(TEXT("Fence")) || Name.StartsWith(TEXT("Gate")) || Name.StartsWith(TEXT("SplitRail")) ||

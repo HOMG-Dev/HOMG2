@@ -72,13 +72,40 @@ bool ACombatBattleSimulation::RunFractureTest()
     Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("masonry resists grenade"));
     Impact(Wall,EP::RPG);
     Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("first rocket leaves masonry standing"));
+    Verify(Destruction->LastBrickCount>=3 && Destruction->LastBrickCount<=5,TEXT("first wall impact sheds 3 to 5 individual bricks"));
     Impact(Wall,EP::RPG);
     Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("second rocket leaves masonry standing"));
+    Verify(Destruction->LastBrickCount>=7 && Destruction->LastBrickCount<=9,TEXT("second strike broadens the damaged course"));
     Impact(Wall,EP::RPG);
     Verify(Map.Sees(Wall+Across,Wall-Across),TEXT("third rocket opens masonry sight"));
     ResetEncounter();
     Verify(!Map.Sees(Wall+Across,Wall-Across),TEXT("restored masonry"));
 
+    // The practical case is a cottage wall between the front door and
+    // window. Verify both nearby slots and an offset ray through the hole.
+    const FVector Home(-5710.,1334.,157.),Facing(0,67.,0);
+    Verify(!Map.Sees(Home-Facing,Home+Facing),TEXT("intact cottage wall"));
+    for(int I=1;I<=3;++I)
+    {
+        Impact(Home,EP::RPG);
+        Verify(Destruction->LargestBrickCm>0. && Destruction->LargestBrickCm<=31.,TEXT("even through-wall debris stays brick sized"));
+        Verify(I==1?(Destruction->LastBrickCount>=3 && Destruction->LastBrickCount<=5):
+            I==2?(Destruction->LastBrickCount>=7 && Destruction->LastBrickCount<=9):
+            Destruction->LastBrickCount>9,TEXT("cottage loses progressively more local material"));
+        Verify(Map.Sees(Home-Facing,Home+Facing)==(I==3),TEXT("cottage third hit only"));
+    }
+    for(double H:{-9.,9.})
+    {
+        const FVector Offset(0,0,H);
+        Verify(Map.Sees(Home-Facing+Offset,Home+Facing+Offset),TEXT("no internal mesh lattice across cottage breach"));
+    }
+    const auto NextRoom=Home+FVector(0.,0.,81.);
+    Impact(NextRoom,EP::RPG);
+    Verify(!Map.Sees(NextRoom-Facing,NextRoom+Facing),TEXT("separate damage for a fresh section on the same facade"));
+    ResetEncounter();
+    Impact(Home,EP::RPG);
+    Verify(!Map.Sees(Home-Facing,Home+Facing),TEXT("reset clears local wall damage"));
+    ResetEncounter();
     const int Tree=Map.Cover.IndexOfByPredicate([](const auto& C)
         {return C.Surface==TEXT("TreeTrunk") && C.Foot.Size2D()<4000.;});
     Verify(Tree>=0,TEXT("reachable tree shelter"));
@@ -104,14 +131,24 @@ bool ACombatBattleSimulation::RunFractureTest()
     Impact(Front,EP::Frag);
     Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("frag cannot cut hall"));
     Impact(Front,EP::RPG);
-    Verify(Map.Sees(Front+Delta,Front-Delta),TEXT("cut passes through both skins"));
+    FHitResult First;
+    Verify(!Map.Sees(Front+Delta,Front-Delta,&First),TEXT("first hit leaves a solid recessed core on the hall"));
+    Verify(First.ImpactPoint.Y< -1118. && First.ImpactPoint.Y> -1131.,TEXT("actual material removed at the surface"));
+    Impact(Front,EP::RPG);
+    Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("second hit keeps the hall closed"));
+    Impact(Front,EP::RPG);
+    Verify(Map.Sees(Front+Delta,Front-Delta),TEXT("third hit opens a local breach through both skins"));
+    Verify(Destruction->LargestBrickCm>0. && Destruction->LargestBrickCm<=31.,TEXT("no metre-sized sheet when hall breaks"));
+    const FVector Neighbour=Front+FVector(0,0,76);
+    Verify(!Map.Sees(Neighbour+Delta,Neighbour-Delta),TEXT("wall above a local breach survives"));
     Verify(!Map.Sees(Facade(Bays[1])+Delta,Facade(Bays[1])-Delta),TEXT("adjacent bay still solid"));
     const FVector Centre=Map.ObjectiveCenter(0);
     Verify(Map.IsIndoor(Centre),TEXT("one breach does not collapse hall"));
     Units[0].Foot=Units[0].PreviousFoot=Centre;
     Units[1].Foot=Units[1].PreviousFoot=Centre+FVector(450,0,0);
     Units[1].Health=0;Units[1].bDead=false;
-    for(int I=1;I<UE_ARRAY_COUNT(Bays) && Map.IsIndoor(Centre);++I)Impact(Facade(Bays[I]),EP::RPG);
+    for(int I=1;I<UE_ARRAY_COUNT(Bays) && Map.IsIndoor(Centre);++I)
+        for(int J=0;J<3 && Map.IsIndoor(Centre);++J)Impact(Facade(Bays[I]),EP::RPG);
     Verify(!Map.IsIndoor(Centre),TEXT("support loss opens hall"));
     Verify(Units[0].Health==100 && !Units[1].bDead && Units[1].Health==0,TEXT("collapse preserves active and wounded"));
     Verify(Map.Sees(Centre+FVector(0,0,115),Centre+FVector(0,0,1500)),TEXT("upper floors and roof gone"));
@@ -152,13 +189,23 @@ void ACombatBattleSimulation::FracturePreview()
         T.Kind=Payload;T.Position=P;T.ImpactNormal=FVector(0,1,0);T.Owner=0;
         Detonate(T);
     };
+    if(FractureScene==4 || FractureScene==5)
+    {
+        // Identical camera and wall, three independent impacts. This
+        // inspection option removes only the cloud after each flash.
+        if(SimFrame>=240 && (SimFrame-240)%360==0 && SimFrame<=960)
+            Hit(FractureScene==4?Facade(Bays[0]):FVector(-5710.,1334.,157.),EP::RPG);
+        if(SimFrame>=302 && (SimFrame-302)%360==0 &&
+            FParse::Param(FCommandLine::Get(),TEXT("FractureReveal")))Blasts.Reset();
+        return;
+    }
     if(FractureScene==1)
     {
         const FVector Centre=RoutesRef().ObjectiveCenter(0);
         if(SimFrame==1)Units[0].Foot=Units[0].PreviousFoot=Centre;
         if(SimFrame>=240 && (SimFrame-240)%144==0 && RoutesRef().IsIndoor(Centre))
         {
-            const int I=(SimFrame-240)/144;
+            const int I=(SimFrame-240)/(144*3);
             if(I<UE_ARRAY_COUNT(Bays))Hit(Facade(Bays[I]),EP::RPG);
         }
         auto& F=Units[0];

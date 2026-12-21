@@ -22,6 +22,9 @@ struct FCombatStructureProfile
     ECombatStructure Type=ECombatStructure::Ignore;
     // Trunk radius in authored cm, or strength multiplier for a building.
     float Size=1.f;
+    // Wall finishes are supplied by the map. Window trim, furniture and
+    // fixtures travel with their floor rather than turning into bricks.
+    uint64 WallMaterials=0;
 };
 
 struct FCombatGeometryChange
@@ -43,6 +46,10 @@ public:
     void Bind(UCombatGroundData* InAtlas,TFunctionRef<FCombatStructureProfile(const UStaticMesh&)> Classify,
               const TArray<TObjectPtr<UMaterialInterface>>& Materials);
     FCombatGeometryChange Strike(const FCombatBlast& Blast,int32 Seed,const TArray<FCombatFighter>& People);
+#if WITH_EDITOR
+    int32 LastBrickCount=0;
+    double LargestBrickCm=0.;
+#endif
     void Animate(float Now);
     bool Restore();
     void ShowStem(UInstancedStaticMeshComponent* Layer,int32 Index,bool Visible);
