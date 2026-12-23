@@ -441,7 +441,7 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     const bool bPanHeld=IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::A) ||
         IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::D);
     const bool bManualHeld=bOrbit || bPanHeld || Orders.bLeft || Orders.bRight ||
-        Orders.Tool!=ECombatOrder::Auto;
+        Orders.Tool!=EDeploymentControl::None;
     if(bManualHeld)Director.MarkPlayerActivity(DirectorNow);
     const bool bDirectorTicked=Director.Tick(*this,GetBattle(),DeltaSeconds,DirectorNow,
         bDirectorEnabled && !bManualHeld);
