@@ -596,6 +596,8 @@ bool ACombatBattleSimulation::RunSupportTest()
         Units[3].Strike.Target==Mark,TEXT("second click cannot replace or queue another strike"));
     const auto SavedOrder=Units[3].Order;
     PlanSupport(0);
+    const float FirstPreparation=Units[3].Pending.StoryStamp;
+    Verify(FirstPreparation==Time,TEXT("first rocket records its preparation time"));
     Verify(Units[3].Pending.IsPlayerStrike() && Units[3].Pending.Beneficiary==INDEX_NONE &&
         Units[3].Pending.RocketAim==Mark && Units[3].Kit.Rounds==8,
         TEXT("no sighting or live enemy required, windup reserves without spending"));
@@ -604,6 +606,8 @@ bool ACombatBattleSimulation::RunSupportTest()
         Projectiles.Num()==1 && Projectiles[0].IsPlayerStrike() && Projectiles[0].RocketAim==Mark &&
         Units[3].Kit.Rounds==7 && Units[OtherHeavy].Kit.Rounds==8,
         TEXT("one actual launch consumes one task and one rocket"));
+    Verify(Projectiles.Num()==1 && Projectiles[0].StoryStamp==FirstPreparation,
+        TEXT("projectile retains the windup identity after release"));
     Time+=.55f;
     TickOrdnance();
     Projectiles.Reset();
@@ -613,6 +617,9 @@ bool ACombatBattleSimulation::RunSupportTest()
         TEXT("ordinary move intent retained, no automatic second shot at an empty designation"));
     Verify(IssueRocketStrike(0,{3},Mark).Valid(),TEXT("a new click can order another strike after launch"));
     PlanSupport(0);
+    const float SecondPreparation=Units[3].Pending.StoryStamp;
+    Verify(SecondPreparation==Time && SecondPreparation>FirstPreparation,
+        TEXT("second shot by the same gunner has a fresh windup identity"));
     Release();
     Verify(Units[3].Kit.Rounds==6 && Projectiles.Num()==1,TEXT("second explicit task spends exactly one more"));
 
@@ -620,6 +627,7 @@ bool ACombatBattleSimulation::RunSupportTest()
     // winding up. A new task must not consume or cancel that older throw.
     OpenFirePosition();
     PlanSupport(0);
+    Verify(Units[3].Pending.StoryStamp==Time,TEXT("autonomous rocket records its preparation time"));
     Units[3].Kit.Rounds=1;
     Verify(Units[3].Pending.IsRocket() && !Units[3].Pending.IsPlayerStrike() &&
         IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Empty && !Units[3].Strike.Active(),

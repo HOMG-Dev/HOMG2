@@ -446,6 +446,7 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
             CancelDeploymentInput();
             Deployment={};
             B->ResetEncounter();
+            Director.Reset(DirectorNow);
             if(ASnowfordMode::WantsDeployment())B->BeginDeployment();
             FocusBattle(0);
         }

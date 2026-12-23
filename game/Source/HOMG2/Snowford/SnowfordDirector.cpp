@@ -536,10 +536,6 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
         const bool bHasOpponent=Battle.Units.IsValidIndex(SecondaryId) &&
             Battle.Units[SecondaryId].Active() &&
             Battle.Units[SecondaryId].Team!=Battle.Units[Primary].Team;
-        // Relationship shots are framed around the pair. Keep that same
-        // midpoint as the tracking baseline, otherwise the first follow tick
-        // incorrectly interprets the opponent's initial offset as movement.
-        if(bHasOpponent)C.Focus=(Focus+Secondary)*.5;
         C.Pose=bHasOpponent?
             MakeSubjectRelationshipPose(Battle.Units[Primary],Battle.Units[SecondaryId],Key):
             MakeSubjectPose(Controller,Focus,Secondary,Battle.Units[Primary].HeadHeight(),Key,Stage==1);
@@ -558,9 +554,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
         Battle.Units.IsValidIndex(SecondaryId) && Battle.Units[Primary].Active() &&
         Battle.Units[SecondaryId].Active() &&
         Battle.Units[Primary].Team!=Battle.Units[SecondaryId].Team;
-    const int32 DesiredVisible=bSubjectRelationship?3:
-        ((bSingleSubject || Kind==EShot::OverShoulder)?1:2);
-    auto SelectVisiblePose=[&](auto&& CountVisible)
+    auto SelectVisiblePose=[&](auto&& CountVisible,bool bCenterPrimary=false)
     {
         static constexpr float YawOffsets[]={0.f,22.f,-22.f,45.f,-45.f,68.f,-68.f,
             92.f,-92.f,130.f,-130.f,180.f};
@@ -596,9 +590,9 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
                 const auto& Main=Battle.Units[Primary];
                 Framing+=CenterScore(TestPose,
                     Main.Foot+FVector(0,0,Main.HeadHeight()*.72),
-                    Kind==EShot::OverShoulder || bSubjectRelationship?-.24:0.);
+                    !bCenterPrimary && (Kind==EShot::OverShoulder || bSubjectRelationship)?-.24:0.);
             }
-            if(Battle.Units.IsValidIndex(SecondaryId))
+            if(!bCenterPrimary && Battle.Units.IsValidIndex(SecondaryId))
             {
                 const auto& Other=Battle.Units[SecondaryId];
                 Framing+=.8f*CenterScore(TestPose,
@@ -625,20 +619,35 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
     // marker alone is not a subject for the camera.
     if(bSingleSubject)
     {
-        C.bValid=Battle.Units.IsValidIndex(Primary) && Battle.Units[Primary].Active() &&
-            SelectVisiblePose([&](const FSnowfordDirectorPose& Pose)
+        C.bValid=false;
+        if(Battle.Units.IsValidIndex(Primary) && Battle.Units[Primary].Active())
+        {
+            const auto& Subject=Battle.Units[Primary];
+            const auto PrimaryVisible=[&](const FSnowfordDirectorPose& Pose)
             {
-                const auto& Subject=Battle.Units[Primary];
                 const FVector Chest=Subject.Foot+FVector(0,0,Subject.HeadHeight()*.69);
-                int32 Visible=int32(SubjectVisible(Controller,Battle,Pose,Chest))*2;
-                if(Battle.Units.IsValidIndex(SecondaryId) &&
-                   Battle.Units[SecondaryId].Active() &&
-                   Battle.Units[SecondaryId].Team!=Subject.Team)
-                    Visible+=int32(SubjectVisible(Controller,Battle,Pose,
-                        Battle.Units[SecondaryId].Foot+
-                        FVector(0,0,Battle.Units[SecondaryId].HeadHeight()*.76)));
-                return Visible;
-            })>=2;
+                return SubjectVisible(Controller,Battle,Pose,Chest);
+            };
+            const int32 Visible=SelectVisiblePose([&](const FSnowfordDirectorPose& Pose)
+            {
+                if(!PrimaryVisible(Pose))return 0;
+                if(!bSubjectRelationship)return 1;
+                const auto& Opponent=Battle.Units[SecondaryId];
+                return 1+int32(SubjectVisible(Controller,Battle,Pose,
+                    Opponent.Foot+FVector(0,0,Opponent.HeadHeight()*.76)));
+            });
+            C.bValid=Visible>=1;
+            if(bSubjectRelationship && Visible<2)
+            {
+                // Keep some space around the primary when the opposite lane
+                // is blocked. The relationship angle can leave them on the edge.
+                const FSnowfordDirectorPose RelationshipPose=C.Pose;
+                C.Pose=MakeSubjectPose(Controller,Focus,Secondary,Subject.HeadHeight(),Key,false);
+                if(SelectVisiblePose([&](const FSnowfordDirectorPose& Pose)
+                    {return int32(PrimaryVisible(Pose));},true)==1)C.bValid=true;
+                else C.Pose=RelationshipPose;
+            }
+        }
     }
     else if(Kind==ESnowfordDirectorShot::Micro || Kind==ESnowfordDirectorShot::Tactical ||
        Kind==ESnowfordDirectorShot::OverShoulder)
@@ -657,24 +666,11 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
                     A.Foot+FVector(0,0,A.HeadHeight()));
                 const bool bBVisible=SubjectVisible(Controller,Battle,Pose,
                     B.Foot+FVector(0,0,B.HeadHeight()));
-                if(Kind==ESnowfordDirectorShot::Micro && bAVisible)
-                {
-                    const bool bImmediateAction=(A.Firing() && Battle.Time-A.LastShot<.85f) ||
-                        Battle.Time-A.LastShot<.85f ||
-                        Battle.Time-A.LastIncoming<.85f ||
-                        Battle.Time-A.LastHit<1.0f ||
-                        (A.Action==EAction::Aim && Battle.Time-A.AimFrom<.60f);
-                    // Prefer a clean two-person frame over a portrait when both
-                    // compositions are possible. A fresh action may carry a
-                    // single visible participant briefly.
-                    return bBVisible?2:int32(bImmediateAction);
-                }
                 return Kind==EShot::OverShoulder?
                     int32(bBVisible && (bAVisible || SubjectVisible(Controller,Battle,Pose,
                         A.Foot+FVector(0,0,A.HeadHeight()*.65)))):int32(bAVisible)+int32(bBVisible);
             });
-            C.bValid=VisibleCount>=(Kind==ESnowfordDirectorShot::OverShoulder?1:2) ||
-                (Kind==ESnowfordDirectorShot::Micro && VisibleCount==1);
+            C.bValid=VisibleCount>=(Kind==ESnowfordDirectorShot::OverShoulder?1:2);
         }
     }
     else if(Kind==ESnowfordDirectorShot::Rescue)
@@ -1242,6 +1238,43 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
     bCameraTraceCut=false;
     CameraTracePrevious=Actual;
     CameraTracePreviousLook=Pose.Look;
+#if WITH_EDITOR
+    // Sample the applied view on *every* trace phase, including cuts and
+    // transitions. Pair each request with the camera record immediately above.
+    static const TArray<FVector2D> MotionWindows=[]()
+    {
+        TArray<FVector2D> Windows;
+        FString Value;
+        if(FParse::Value(FCommandLine::Get(),TEXT("-SnowfordMotionWindows="),Value))
+        {
+            TArray<FString> Ranges;
+            Value.ParseIntoArray(Ranges,TEXT("+"));
+            for(const FString& Range:Ranges)
+            {
+                FString From,To;
+                if(Range.Split(TEXT("-"),&From,&To) && From.IsNumeric() && To.IsNumeric())
+                {
+                    const double A=FCString::Atod(*From),B=FCString::Atod(*To);
+                    if(A>=0. && B>A)Windows.Emplace(A,B);
+                }
+            }
+            if(Windows.IsEmpty())UE_LOG(LogTemp,Warning,TEXT("Expected -SnowfordMotionWindows=6-16+37-41"));
+        }
+        return Windows;
+    }();
+    if(!Battle.bFinished && MotionWindows.ContainsByPredicate([&](const FVector2D& W)
+        { return Battle.Time>=W.X && Battle.Time<W.Y; }) && !FScreenshotRequest::IsScreenshotRequested())
+    {
+        static const FString Folder=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/
+            TEXT("Snowford/Motion")/FGuid::NewGuid().ToString(EGuidFormats::Digits));
+        static int32 Frame=0;
+        if(Frame==0)IFileManager::Get().MakeDirectory(*Folder,true);
+        const FString File=Folder/FString::Printf(TEXT("%06d.png"),++Frame);
+        UE_LOG(LogTemp,Display,TEXT("SnowfordDirector motion_frame t=%.4f seq=%d file=%s"),
+            Battle.Time,TraceShotIndex,*File);
+        FScreenshotRequest::RequestScreenshot(File,false,false);
+    }
+#endif
 }
 
 void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
@@ -1478,24 +1511,12 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
                 MakeGrenadeThrowPose(F,Current.SecondaryFocus,Current.Key);
             Rate=1.25f;
         }
-        else if(Battle.Units.IsValidIndex(Current.Secondary) &&
-           Battle.Units[Current.Secondary].Active() &&
-           Battle.Units[Current.Secondary].Team!=F.Team)
-        {
-            // Keep the selected shoulder side and aim fixed. Rebuilding a
-            // relationship pose from two moving feet made the lens orbit
-            // whenever either soldier crouched or stepped around cover.
-            const FVector FrameCenter=(F.Foot+Battle.Units[Current.Secondary].Foot)*.5;
-            Follow=DesiredPose;
-            Follow.Pivot+=DeadZoneShift(FrameCenter-Current.Focus,160.);
-            Rate=3.0f;
-        }
         else
         {
-            Follow.Pivot+=DeadZoneShift(F.Foot-Current.Focus,220.);
-            Rate=2.2f;
-            const FVector Chest=F.Foot+FVector(0,0,F.HeadHeight()*.70);
-            Follow.Look.Pitch=(Chest-CameraLocation(Follow)).Rotation().Pitch;
+            // The opponent may move or go down without moving the anchor of
+            // this close-up. Preserve the selected angle and follow the primary.
+            Follow.Pivot+=DeadZoneShift(F.Foot-Current.Focus,140.);
+            Rate=2.6f;
         }
     }
     else if(Current.Kind==EShot::Ordnance && Current.Stage==2)
@@ -1704,45 +1725,21 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
        Current.Kind!=EShot::Establishing && Current.Kind!=EShot::Result &&
        Current.Kind!=EShot::Ordnance)
     {
-        const float Offsets[]={0.f,16.f,-16.f,30.f,-30.f};
-        int32 BestCount=-1;
-        float BestFraming=-FLT_MAX;
-        FSnowfordDirectorPose BestPose=Follow;
+        const float Offsets[]={16.f,-16.f,30.f,-30.f};
+        const FVector Camera=CameraLocation(Controller.Rig?CurrentPose(Controller):TargetPose);
         for(const float Offset:Offsets)
         {
-            FSnowfordDirectorPose Test=DesiredPose;
-            Test.Look.Yaw=FRotator::NormalizeAxis(DesiredPose.Look.Yaw+Offset);
-            if(!CameraHasGroundClearance(Controller,CameraLocation(Test)))continue;
-            int32 Count=0;
-            if(Battle.Units.IsValidIndex(Current.Primary))
-            {
-                const auto& A=Battle.Units[Current.Primary];
-                if(A.Active() && SubjectVisible(Controller,Battle,Test,
-                    A.Foot+FVector(0,0,A.HeadHeight()*.72)))++Count;
-            }
-            if(Battle.Units.IsValidIndex(Current.Secondary))
-            {
-                const auto& B=Battle.Units[Current.Secondary];
-                if(B.Active() && SubjectVisible(Controller,Battle,Test,
-                    B.Foot+FVector(0,0,B.HeadHeight()*.72)))++Count;
-            }
-            const float Framing=-FMath::Abs(Offset)*.02f;
-            const int32 Needed=Current.bSingleSubject||Current.Kind==EShot::OverShoulder?1:2;
-            if(Count>=Needed && (Count>BestCount ||
-                (Count==BestCount && Framing>BestFraming)))
-            {
-                BestCount=Count;
-                BestFraming=Framing;
-                BestPose=Test;
-            }
-        }
-        if(BestCount>=0)
-        {
-            DesiredPose=BestPose;
-            Follow=BestPose;
+            FSnowfordDirectorPose Test=Follow;
+            Test.Look.Yaw=FRotator::NormalizeAxis(Follow.Look.Yaw+Offset);
+            if(!ShotCompositionVisible(Controller,Battle,Current,Test) ||
+               !Battle.SpectatorCanSee(Camera,CameraLocation(Test)))continue;
+            // Save the selected angle. Follow already includes the subject's
+            // displacement, so saving its pivot here would apply it again.
+            DesiredPose.Look.Yaw=Follow.Look.Yaw=Test.Look.Yaw;
             Rate=1.05f;
             LastCompositionRecovery=Battle.Time;
             ++CompositionRecoveryCount;
+            break;
         }
     }
 
@@ -1933,20 +1930,8 @@ bool FSnowfordDirector::ShotCompositionVisible(const ASnowfordController& Contro
     {
         if(!Battle.Units.IsValidIndex(Shot.Primary))return false;
         const auto& F=Battle.Units[Shot.Primary];
-        if(!F.Active() || !SubjectVisible(Controller,Battle,Pose,
-            F.Foot+FVector(0,0,F.HeadHeight()*.69)))return false;
-        // The launcher's hands and posture are the story beat. A blocked
-        // distant target may still be reached by the real projectile.
-        if(Shot.Kind==ESnowfordDirectorShot::Ordnance && Shot.Stage==1)return true;
-        if(Shot.Kind==EShot::Micro && Battle.Units.IsValidIndex(Shot.Secondary) &&
-           Battle.Units[Shot.Secondary].Active() && Battle.Units[Shot.Secondary].Team!=F.Team)
-        {
-            // A close shot remains committed to its primary while the
-            // opponent is behind cover. The next editorial decision can move
-            // to a new angle when a genuinely stronger event appears.
-            return true;
-        }
-        return true;
+        return F.Active() && SubjectVisible(Controller,Battle,Pose,
+            F.Foot+FVector(0,0,F.HeadHeight()*.69));
     }
     if(Shot.Kind==ESnowfordDirectorShot::Ordnance)
     {

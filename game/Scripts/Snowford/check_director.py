@@ -8,6 +8,8 @@ import re
 
 def report(path):
     shots = []
+    preparations = {}
+    story_violations = []
     releases = Counter()
     visible = Counter()
     filmed = set()
@@ -37,6 +39,12 @@ def report(path):
         key = row.get("key")
         if record.startswith("shot="):
             shots.append(row)
+            if row.get("shot") == "3" and row.get("stage") == "1" and key:
+                at = float(row["t"])
+                if key in preparations:
+                    story_violations.append(
+                        f"key {key} reused at {at:.2f}s (first shot at {preparations[key]:.2f}s)")
+                preparations[key] = at
         elif record.startswith("flight "):
             if row.get("visible", "1") == "1" and key:
                 flights.add(key)
@@ -95,6 +103,14 @@ def report(path):
                         "key": key, "t": float(row.get("t", "0")),
                         "speed_cm_s": round(speed), "yaw_deg_s": round(yawrate, 1),
                     })
+        event = record.split(" ", 1)[0]
+        if event in ("release_in_frame", "flight", "impact") and key in preparations:
+            at = float(row["t"])
+            prepared = preparations[key]
+            # Trace times round to hundredths of a second.
+            if at < prepared - .01:
+                story_violations.append(
+                    f"{event} at {at:.2f}s predates its preparation shot at {prepared:.2f}s (key {key})")
 
     if len(shots) < 2:
         raise ValueError(f"{path}: expected a complete unattended director run")
@@ -109,6 +125,8 @@ def report(path):
     total = sum(duration.values())
     if total <= 0:
         raise ValueError(f"{path}: no elapsed battle time")
+    if story_violations:
+        raise ValueError(f"{path}: ordnance story identity mismatch: {'; '.join(story_violations)}")
     first = next((float(s["t"]) for s in shots if s["shot"] in ("1", "2", "6")), None)
     # Each segment has exactly one second shot if it reached two or more.
     quick = Counter(s.get("quick") for s in shots)
@@ -124,6 +142,7 @@ def report(path):
         three_quick_shots=quick["3"],
         combat_releases=releases or None,
         visible_releases=visible,
+        preparation_shots=len(preparations),
         visible_release_flight_impact=len(filmed & flights & impacts) if any(
             "key" in s for s in shots) else None,
         visible_impact_cuts=impact_cuts,

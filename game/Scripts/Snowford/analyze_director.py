@@ -230,7 +230,7 @@ def read_trace(path):
             record = line.split("SnowfordDirector ", 1)[1].strip()
             label = "shot" if record.startswith("shot=") else record.partition(" ")[0]
             row = dict(FIELD.findall(record))
-            if label == "capture" and " file=" in record:
+            if label in ("capture", "motion_frame") and " file=" in record:
                 row["file"] = record.split(" file=", 1)[1]
             records[label].append(row)
     return records

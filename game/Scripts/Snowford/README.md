@@ -223,13 +223,30 @@ if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 
 音频资产在 `Content/Maps/Snowford/Audio`。如需重制，先用带 NumPy 和 SciPy 的 Python 执行 `game/Scripts/Snowford/rifle_sounds.py`，再用该项目的 UnrealEditor-Cmd 和 `-run=pythonscript -script=<同一脚本的绝对路径>` 导入。正常游玩直接使用已生成的 uasset。
 
+### 连续运镜检查
+
+在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。每帧保存一张 PNG 到 `Saved/Snowford/Motion`，包括转场、直切和投掷物跟随。建议使用短区间和固定步长。640×360、30 帧每秒时每秒约写入 14 MB，截图会拖慢真实运行速度。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。
+
+下面的命令从仓库根目录运行，只在本地安装分析工具的依赖。已有 NumPy 和 OpenCV 可跳过安装。用浏览器打开输出的独立 HTML。空格播放，左右键逐帧，点击曲线或异常时间可直接定位。CSV 提供逐帧数据。
+
+```powershell
+$Project = (Resolve-Path game\HOMG2.uproject).Path
+$Log = Join-Path (Split-Path $Project) 'Saved\Logs\MotionStudy.log'
+& 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe' $Project -game -RenderOffscreen -windowed -ForceRes -ResX=640 -ResY=360 -dx11 -CombatAutoStart -CombatTrace -CombatSeed=318 -benchmark -fps=30 -seconds=44 -unattended -nosplash -NoSound -SnowfordDirectorTrace '-SnowfordMotionWindows=5-16+37-43' "-abslog=$Log"
+python -m pip install --target game\Saved\MotionDeps numpy opencv-python-headless
+$env:PYTHONPATH = (Resolve-Path game\Saved\MotionDeps).Path
+python -B -X utf8 game\Scripts\Snowford\review_motion.py $Log
+```
+
+切点、采样缺口、特征点不足会使对应光流数据留空。光流按屏宽每秒计算，包含画面内物体和部分 HUD 的运动。主体位移测量同一名士兵的屏幕投影变化。相机速度为 cm/s，水平和俯仰转速为度/秒。CSV 中 `change` 为相邻帧速度向量差的模（m/s），`turn` 为转速向量差的模（度/秒）。这两项比较时应固定采样帧率。检查台不测实时渲染掉帧。
+
 ### 复测
 
 在仓库根目录运行下面的命令。测试使用编辑器目标，在本地生成日志，最后由 Python 读取。正常游玩无需执行。
 
 导演专项自检会编译编辑器目标，运行导演自动化测试和烟雾视线检查，再用固定种子渲染完整对局。它会生成逐帧导演日志、镜头统计、异常截图和截图联络表。日志包含镜头编号、阶段、参与士兵、相机位移速度、水平与俯仰转速、实际切镜标记、构图入画率、遮挡原因、投掷物屏幕位置和火箭距离。RPG 与手雷都会检查从准备、出手、飞行到爆炸的连续性。自检会在投掷物丢失、爆炸后出现异常跳动或支持测试失败时退出。
 
-分析器会按镜头阶段统计直切频率、短镜头、速度突变、移动方向反转、转场峰值速度、构图丢失时长和局部跳区。它还会将异常帧加入联络表，避免只看平均值掩盖单次故障。可以单独复查已有日志。
+分析器会按镜头阶段统计直切频率、短镜头、速度突变、移动方向反转、转场峰值速度、构图丢失时长和局部跳区。它还会将异常帧加入联络表，避免只看平均值掩盖单次故障。可以单独复查已有日志。投掷物检查使用单轮日志。若两个准备镜头复用同一事件标识，或出手、飞行、爆炸的时间早于对应的准备镜头，检查会报告事件标识和时间。
 
 ```powershell
 python -X utf8 game\Scripts\Snowford\analyze_director.py --json --save --contact-sheet game\Saved\Logs\DirectorAuto-*.log

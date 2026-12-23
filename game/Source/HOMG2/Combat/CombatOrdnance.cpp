@@ -514,6 +514,8 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
     Choice.bFromPeek=F.Action==ECombatAction::Aim && Kind!=EPayload::Smoke;
     Choice.Beneficiary=Beneficiary;
     Choice.Purpose=Request;
+    // Preserve the preparation time when the projectile records its actual release.
+    Choice.StoryStamp=Time;
     Choice.Release=Time+FCombatThrow::WindupFor(Kind);
     // All targets are snapshots. An in-flight projectile never follows an actor.
     if(Choice.IsPlayerStrike())
