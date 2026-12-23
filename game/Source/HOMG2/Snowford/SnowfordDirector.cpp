@@ -87,6 +87,7 @@ void FSnowfordDirector::Reset(double Now)
     bActive=false;
     bHasShot=false;
     bTransitioning=false;
+    StopMotion();
     LastPlayerActivity=Now;
     LastDecision=Now;
     LastCut=Now-100.;
@@ -113,17 +114,13 @@ void FSnowfordDirector::Reset(double Now)
     TargetPose=FSnowfordDirectorPose();
     DesiredPose=FSnowfordDirectorPose();
     MotionAmount=1.f;
-    FollowSpeedBudget=0.f;
     LostCompositionSeconds=0.f;
-    LastCompositionRecovery=Now-100.;
-    CompositionRecoveryCount=0;
     bCameraTraceInitialized=false;
     bCameraTraceCut=false;
     TraceShotIndex=0;
     ShoulderYawOffset=0.;
     RocketFlightSide=1.f;
     RocketFlightHeight=420.f;
-    bOrbitWide=false;
     TacticalLockUntil=Now;
     Transition=ESnowfordDirectorTransition::Smooth;
     bProjectileHandoff=false;
@@ -145,6 +142,7 @@ void FSnowfordDirector::Reset(double Now)
 
 void FSnowfordDirector::MarkPlayerActivity(double Now)
 {
+    StopMotion();
     LastPlayerActivity=Now;
     bActive=false;
     bHasShot=false;
@@ -255,16 +253,11 @@ float FSnowfordDirector::ShotMaximumHold(ESnowfordDirectorShot Kind,float Intens
 
 float FSnowfordDirector::ShotTransitionSeconds(ESnowfordDirectorShot Kind,float Distance)
 {
-    // Ease() reaches 1.875 times the average speed. Keep visible transfers
-    // below roughly 3.4 m/s at their peak.
-    const float Speed=Kind==ESnowfordDirectorShot::Establishing?2300.f:1800.f;
-    const float Base=Distance/Speed;
-    const float Minimum=Kind==ESnowfordDirectorShot::Establishing?1.35f:1.15f;
-    // Ease() peaks at 1.875 times the average speed. A wide transfer needs
-    // enough time to keep that peak comfortable, otherwise the five second
-    // cap turns a distant establishing move into a visible rush.
-    const float Maximum=Kind==ESnowfordDirectorShot::Establishing?9.0f:4.2f;
-    return FMath::Clamp(Base,Minimum,Maximum);
+    // A quintic move peaks at 1.875 times the mean. All distances are
+    // centimetres. Refuse an overlong move in BeginCandidate, never compress it.
+    const bool bWide=Kind==EShot::Establishing;
+    const float Peak=bWide?2400.f:Kind==EShot::Tactical?1100.f:340.f;
+    return FMath::Max(bWide?1.8f:.85f,1.875f*Distance/Peak);
 }
 
 bool FSnowfordDirector::SameSubject(const FCandidate& A,const FCandidate& B)
@@ -1136,7 +1129,7 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
     const FVector Displacement=bCameraTraceInitialized?Actual-CameraTracePrevious:FVector::ZeroVector;
     const FRotator Turn=bCameraTraceInitialized?(Pose.Look-CameraTracePreviousLook).GetNormalized():
         FRotator::ZeroRotator;
-    const FVector Velocity=bContinuous?Displacement/double(Seconds):FVector::ZeroVector;
+    const FVector MeasuredVelocity=bContinuous?Displacement/double(Seconds):FVector::ZeroVector;
     const double YawRate=bContinuous?Turn.Yaw/Seconds:0.;
     const double PitchRate=bContinuous?Turn.Pitch/Seconds:0.;
     const FVector Target=CameraLocation(TargetPose);
@@ -1217,7 +1210,7 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
         TEXT("SnowfordDirector camera t=%.4f phase=%s shot=%d stage=%d key=%llu trans=%d p=%.2f actual=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f target=(%.0f,%.0f,%.0f) error=%.0f speed=%.2f yawrate=%.2f pitchrate=%.2f eye=%.0f radius=%.0f fov=%.1f motion=%.2f lost=%.2f comp=%d focusfr=%d focuslos=%d focusvis=%d haze=%.2f pvis=%d pfr=%d plos=%d px=%.2f py=%.2f svis=%d sfr=%d slos=%d sx=%.2f sy=%.2f path=%d ground=%d ordrocket=%d ordvis=%d ordfr=%d ordlos=%d ordx=%.2f ordy=%.2f orddist=%.0f seq=%d dt=%.6f cut=%d step=%.2f turn=%.2f vel=(%.2f,%.2f,%.2f) yawvel=%.2f pitchvel=%.2f primary=%d secondary=%d palive=%d salive=%d single=%d quick=%d action=%d crouch=%.2f intensity=%.2f budget=%.2f"),
         Battle.Time,Phase,int32(Current.Kind),int32(Current.Stage),Current.Key,int32(Transition),
         Progress,Actual.X,Actual.Y,Actual.Z,Pose.Look.Yaw,Pose.Look.Pitch,
-        Target.X,Target.Y,Target.Z,FVector::Dist(Actual,Target),Velocity.Size(),
+        Target.X,Target.Y,Target.Z,FVector::Dist(Actual,Target),MeasuredVelocity.Size(),
         FMath::Abs(YawRate),FMath::Abs(PitchRate),
         Pose.EyeHeight,Pose.Radius,Pose.FOV,MotionAmount,LostCompositionSeconds,
         int32(bCompositionVisible),int32(bFocusInFrame),int32(bFocusLineVisible),
@@ -1228,7 +1221,7 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
         int32(bOrdnanceVisible),int32(bOrdnanceInFrame),int32(bOrdnanceLos),
         OrdnanceX,OrdnanceY,FVector::Dist(Actual,OrdnancePoint),TraceShotIndex,Seconds,
         int32(bCameraTraceCut),Displacement.Size(),FMath::Max(FMath::Abs(Turn.Yaw),FMath::Abs(Turn.Pitch)),
-        Velocity.X,Velocity.Y,Velocity.Z,YawRate,PitchRate,Current.Primary,Current.Secondary,
+        MeasuredVelocity.X,MeasuredVelocity.Y,MeasuredVelocity.Z,YawRate,PitchRate,Current.Primary,Current.Secondary,
         int32(bPrimary && Battle.Units[Current.Primary].Active()),
         int32(bSecondary && Battle.Units[Current.Secondary].Active()),
         int32(Current.bSingleSubject),bQuickShot?QuickShotCount:0,
@@ -1283,6 +1276,7 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
 {
     if(!Candidate.bValid)return;
     const FSnowfordDirectorPose From=CurrentPose(Controller);
+    const FCandidate PreviousShot=Current;
     const int32 PreviousKind=bHasShot?int32(Current.Kind):-1;
     const uint64 PreviousKey=bHasShot?Current.Key:0;
     const float PreviousScore=bHasShot?Current.Score:0.f;
@@ -1294,8 +1288,6 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
     const bool bPreviousShot=bHasShot && !bInitial;
     const bool bSamePrimary=bPreviousShot && Current.Primary!=INDEX_NONE &&
         Current.Primary==Candidate.Primary;
-    bOrbitWide=bPreviousShot && Current.Kind==ESnowfordDirectorShot::Establishing &&
-        Candidate.Kind==ESnowfordDirectorShot::Establishing && YawDelta<105.f;
     const float HeightDelta=FMath::Abs(float(From.EyeHeight-Candidate.Pose.EyeHeight));
     const bool bLocalCandidate=Candidate.Kind!=EShot::Establishing &&
         Candidate.Kind!=EShot::Result;
@@ -1331,64 +1323,52 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
     TransitionElapsed=0.f;
     OrbitSeconds=0.f;
     MotionAmount=1.f;
-    FollowSpeedBudget=0.f;
     LostCompositionSeconds=0.f;
-    LastCompositionRecovery=Now-100.;
-    CompositionRecoveryCount=0;
     ShoulderYawOffset=0.;
     if(Candidate.Kind==EShot::OverShoulder && Battle.Units.IsValidIndex(Candidate.Primary) &&
         Battle.Units.IsValidIndex(Candidate.Secondary))
         ShoulderYawOffset=FRotator::NormalizeAxis(Candidate.Pose.Look.Yaw-
             MakeShoulderPose(Battle.Units[Candidate.Primary],Battle.Units[Candidate.Secondary],Candidate.Key).Look.Yaw);
 
-    const bool bActionMatch=Candidate.Kind==ESnowfordDirectorShot::Ordnance && Candidate.Stage>=2;
-    // Keep launch, flight and impact in one planned action match. A long
-    // flight must not be treated as a reason to cut to a second camera.
-    const bool bFarMacro=Candidate.Kind==EShot::Establishing && !bOrbitWide &&
-        (CameraTravel>15000.f || YawDelta>145.f);
-    const bool bFarLocal=Candidate.Kind!=EShot::Establishing && Candidate.Kind!=EShot::Result &&
-        !bActionMatch && (bOrbitWide?Distance>8500.f:CameraTravel>9000.f || YawDelta>110.f);
-    const bool bFar=bFarMacro || bFarLocal;
-    bool bHard=bForceCut || Candidate.Kind==EShot::Result ||
-        bFar;
-    if(bActionMatch && CameraTravel>7200.f && Now-LastCut>=4.8 && bForceCut)bHard=true;
-    Transition=bActionMatch?ESnowfordDirectorTransition::ActionMatch:
-        bOrbitWide?ESnowfordDirectorTransition::OrbitArc:
-        HeightDelta>5200.f?ESnowfordDirectorTransition::Crane:
-        CameraTravel<3300.f && YawDelta>34.f?ESnowfordDirectorTransition::Pan:
-        bSamePrimary && CameraTravel<8000.f?ESnowfordDirectorTransition::Truck:
-            ESnowfordDirectorTransition::Smooth;
+    EntryVelocity=Velocity;
+    EntryAcceleration=Acceleration;
+    ExitVelocity={};
+    SubjectVelocity=FVector::ZeroVector;
+    const float PitchDelta=AngleDistance(From.Look.Pitch,Candidate.Pose.Look.Pitch);
+    const float LensDelta=FMath::Abs(From.FOV-Candidate.Pose.FOV);
+    const bool bWide=Candidate.Kind==EShot::Establishing;
+    const bool bActionTimingCut=Candidate.Stage!=0 || Candidate.bUrgent || bQuick;
+    const float MaxTime=bWide?4.5f:Candidate.Kind==EShot::Tactical?2.45f:
+        (Candidate.bFreshAction && !bSamePrimary?1.05f:1.75f);
     TransitionDuration=FMath::Max(ShotTransitionSeconds(Candidate.Kind,CameraTravel),
-        FMath::Max(YawDelta/24.f,AngleDistance(From.Look.Pitch,Candidate.Pose.Look.Pitch)/24.f));
-    if(Transition==ESnowfordDirectorTransition::Crane)
-        TransitionDuration=FMath::Max(TransitionDuration,HeightDelta/2800.f);
-    if(bOrbitWide)
-        TransitionDuration=FMath::Max(TransitionDuration,3.5f);
-    // A burst can finish while a long crane move is still in transit.
-    const bool bActionTimingCut=Candidate.bUrgent && IsMajorInterrupt(Candidate) &&
-        TransitionDuration>1.0f;
-    if(bActionTimingCut)bHard=true;
-    bool bPathRejected=false;
-    if(!bHard)
+        FMath::Max3(YawDelta/13.f,PitchDelta/10.f,LensDelta/4.f));
+    const bool bFar=TransitionDuration>MaxTime || LensDelta>6.f;
+    const bool bStale=PreviousLostComposition>.24f && !bSamePrimary;
+    bool bHard=bInitial || bForceCut || bActionTimingCut || bFar || bStale ||
+        Candidate.Kind==EShot::Result || !bPreviousShot || PreviousShot.Storey!=Candidate.Storey ||
+        PreviousShot.Kind==EShot::Ordnance || (PreviousShot.bSingleSubject && !bSamePrimary &&
+        CameraTravel<65.f && YawDelta<4.f);
+    Transition=HeightDelta>2400.f?ESnowfordDirectorTransition::Crane:
+        YawDelta>12.f?ESnowfordDirectorTransition::Pan:
+        bSamePrimary?ESnowfordDirectorTransition::Truck:ESnowfordDirectorTransition::Smooth;
+    if(!bHard && Battle.Units.IsValidIndex(Candidate.Primary) && bSamePrimary)
     {
-        // Check the actual path before committing to a continuous move.
-        FVector Previous=CameraLocation(StartPose);
-        constexpr int32 Samples=12;
-        for(int32 I=1;I<=Samples;++I)
+        // Only a largely stationary exchange can survive the time spent
+        // changing angle. Arrive on the subject's line of travel.
+        SubjectVelocity=Battle.Units[Candidate.Primary].Move.GetClampedToMaxSize(350.);
+        if(SubjectVelocity.Size()*TransitionDuration>120.)bHard=true;
+        else
         {
-            const FVector Next=CameraLocation(TransitionPose(float(I)/Samples));
-            if(!CameraHasGroundClearance(Controller,Next) ||
-                !Battle.SpectatorCanSee(Previous,Next))
-            {
-                bHard=true;
-                bPathRejected=true;
-                break;
-            }
-            Previous=Next;
+            ExitVelocity.Travel=SubjectVelocity;
+            DesiredPose.Pivot+=SubjectVelocity*TransitionDuration;
         }
     }
+    const bool bPathRejected=!bHard && !TransitionReadable(Controller,Battle,PreviousShot);
+    bHard|=bPathRejected;
     if(bHard)
     {
+        StopMotion();
+        DesiredPose=TargetPose=Candidate.Pose;
         Transition=ESnowfordDirectorTransition::HardCut;
         TransitionDuration=0.f;
     }
@@ -1443,7 +1423,8 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
     const TCHAR* Reason=bInitial?TEXT("opening"):
         bQuick?TEXT("quick_sequence"):
         bContinuityFallback?TEXT("local_continuity_reset"):
-        bPathRejected?TEXT("path_blocked_cut"):
+        bStale?TEXT("subject_lost_cut"):
+        bPathRejected?TEXT("unreadable_path_cut"):
         bFar?TEXT("long_transfer_cut"):
         bActionTimingCut?TEXT("action_timing_cut"):
         Candidate.Kind==EShot::Ordnance && Candidate.Stage==1?TEXT("throw_preparation"):
@@ -1468,7 +1449,6 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
     const ACombatBattleSimulation& Battle,float DeltaSeconds)
 {
     FSnowfordDirectorPose Follow=DesiredPose;
-    float Rate=1.8f;
     // The blast is already framed by the arrival match cut. Rebuilding a new
     // wide pose around a damaged soldier here would throw away that deliberate
     // composition and whip the lens hundreds of metres on the next frame.
@@ -1498,7 +1478,6 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
             Focus=(Focus*Active+Battle.Zones[0].Center+Battle.Zones[1].Center)/(Active+2.);
         }
         Follow.Pivot+=DeadZoneShift(Focus-Current.Focus,1900.);
-        Rate=.20f;
     }
     else if(Current.Kind==ESnowfordDirectorShot::Result)return;
     else if(Current.bSingleSubject)
@@ -1509,14 +1488,15 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         {
             Follow=Current.bRocket?MakeRocketLaunchPose(F,Current.SecondaryFocus,Current.Key):
                 MakeGrenadeThrowPose(F,Current.SecondaryFocus,Current.Key);
-            Rate=1.25f;
         }
         else
         {
             // The opponent may move or go down without moving the anchor of
             // this close-up. Preserve the selected angle and follow the primary.
-            Follow.Pivot+=DeadZoneShift(F.Foot-Current.Focus,140.);
-            Rate=2.6f;
+            Follow=Current.Pose;
+            SubjectVelocity=FMath::Lerp(SubjectVelocity,F.Move.GetClampedToMaxSize(425.),
+                1.-FMath::Exp(-double(DeltaSeconds)*9.));
+            Follow.Pivot+=DeadZoneShift(F.Foot-Current.Focus+SubjectVelocity*.16,24.);
         }
     }
     else if(Current.Kind==EShot::Ordnance && Current.Stage==2)
@@ -1652,7 +1632,6 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
                 Follow.Pivot=DesiredPose.Pivot+(Projectile-Current.LaunchOrigin);
                 const FVector Aim=FMath::Lerp(Projectile,Current.SecondaryFocus,.34);
                 Follow.Look=(Aim-CameraLocation(Follow)).Rotation();
-                Rate=8.f;
             }
             else
             {
@@ -1660,13 +1639,11 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
                 // frame and let the landing cut carry the story. Following a
                 // grenade through a wall creates an empty, shaking lens.
                 Follow=DesiredPose;
-                Rate=.35f;
             }
         }
         else if(!Current.bRocket)
         {
             Follow.Pivot=FMath::Lerp(Current.Focus,Current.SecondaryFocus+FVector(0,0,135.),.56);
-            Rate=5.f;
         }
     }
     else if(Current.Kind==EShot::Ordnance && Current.Stage==3 && Current.bImpactSubject &&
@@ -1675,7 +1652,6 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         const auto& Victim=Battle.Units[Current.Secondary];
         const FVector Focus=(Current.Focus+Victim.Foot)*.5+FVector(0,0,55.);
         Follow=MakePose(Controller,Current.Kind,Focus,Victim.Foot,Current.Key,Current.Storey);
-        Rate=3.2f;
     }
     else if(Current.Kind!=ESnowfordDirectorShot::Ordnance)
     {
@@ -1687,9 +1663,10 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         {
             // A shoulder composition is selected once. Follow the pair
             // through a dead zone instead of rotating with weapon animation.
-            Follow=DesiredPose;
-            Follow.Pivot+=DeadZoneShift(Primary.Foot-Current.Focus,180.);
-            Rate=1.6f;
+            Follow=Current.Pose;
+            SubjectVelocity=FMath::Lerp(SubjectVelocity,Primary.Move.GetClampedToMaxSize(425.),
+                1.-FMath::Exp(-double(DeltaSeconds)*9.));
+            Follow.Pivot+=DeadZoneShift(Primary.Foot-Current.Focus+SubjectVelocity*.16,28.);
         }
         else
         {
@@ -1704,179 +1681,18 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
                 Follow.Pivot+=Shift;
                 Follow.Look.Yaw=DesiredPose.Look.Yaw;
                 Follow.Look.Pitch=DesiredPose.Look.Pitch;
-                Rate=Current.Kind==EShot::Tactical?.62f:.88f;
             }
             else
             {
-                FVector Focus=(Primary.Foot+Secondary)*.5;
-                Follow=MakePose(Controller,Current.Kind,Focus,Secondary,Current.Key,Current.Storey);
-                Follow.Look.Yaw=DesiredPose.Look.Yaw;
-                Rate=Current.Kind==EShot::Micro?2.2f:1.8f;
+                Follow=Current.Pose;
+                Follow.Pivot+=DeadZoneShift((Primary.Foot+Secondary)*.5-Current.Focus,35.);
             }
         }
     }
 
-    // Occlusion is a camera problem, not automatically a new story beat.
-    // After a short grace period, make one small same-side reframe around the
-    // existing pivot. This keeps a soldier readable through a doorway or
-    // around a tree without orbiting every time the target crouches.
-    if(LostCompositionSeconds>.20f && Battle.Time-LastCompositionRecovery>.55 &&
-       CompositionRecoveryCount<2 &&
-       Current.Kind!=EShot::Establishing && Current.Kind!=EShot::Result &&
-       Current.Kind!=EShot::Ordnance)
-    {
-        const float Offsets[]={16.f,-16.f,30.f,-30.f};
-        const FVector Camera=CameraLocation(Controller.Rig?CurrentPose(Controller):TargetPose);
-        for(const float Offset:Offsets)
-        {
-            FSnowfordDirectorPose Test=Follow;
-            Test.Look.Yaw=FRotator::NormalizeAxis(Follow.Look.Yaw+Offset);
-            if(!ShotCompositionVisible(Controller,Battle,Current,Test) ||
-               !Battle.SpectatorCanSee(Camera,CameraLocation(Test)))continue;
-            // Save the selected angle. Follow already includes the subject's
-            // displacement, so saving its pivot here would apply it again.
-            DesiredPose.Look.Yaw=Follow.Look.Yaw=Test.Look.Yaw;
-            Rate=1.05f;
-            LastCompositionRecovery=Battle.Time;
-            ++CompositionRecoveryCount;
-            break;
-        }
-    }
-
-    const double Alpha=1.-FMath::Exp(-Rate*double(DeltaSeconds));
-    // A moving fighter can briefly report a large displacement when a shot
-    // begins, leaves cover, or changes animation state. Feeding that raw
-    // displacement into the target pose makes the camera accelerate for one
-    // frame, then stop when the path trace rejects it. Limit the requested
-    // target change to a comfortable screen movement before interpolation.
-    const float FollowSpeed=Current.Kind==ESnowfordDirectorShot::Establishing?1800.f:
-        Current.Kind==ESnowfordDirectorShot::Tactical?1350.f:
-        Current.Kind==ESnowfordDirectorShot::OverShoulder?850.f:
-        Current.Kind==ESnowfordDirectorShot::Micro?1200.f:
-        Current.Kind==ESnowfordDirectorShot::Ordnance?1450.f:1100.f;
-    const FVector RequestedPivotDelta=Follow.Pivot-DesiredPose.Pivot;
-    const FVector RequestedFlat(RequestedPivotDelta.X,RequestedPivotDelta.Y,0.);
-    const bool bNeedsFollowMotion=RequestedFlat.Size()>12.f ||
-        FMath::Abs(RequestedPivotDelta.Z)>12.f ||
-        FMath::Abs(float(Follow.EyeHeight-DesiredPose.EyeHeight))>12.f ||
-        FMath::Abs(float(Follow.Radius-DesiredPose.Radius))>12.f;
-    const float RequestedFollowSpeed=bNeedsFollowMotion?FollowSpeed:0.f;
-    const float BudgetAcceleration=RequestedFollowSpeed>FollowSpeedBudget?2200.f:3200.f;
-    FollowSpeedBudget=FMath::Clamp(FMath::FInterpConstantTo(FollowSpeedBudget,
-        RequestedFollowSpeed,DeltaSeconds,BudgetAcceleration),0.f,FollowSpeed);
-    const float MaxTargetStep=FollowSpeedBudget*FMath::Max(DeltaSeconds,.001f)/
-        FMath::Max(float(Alpha),.015f);
-    FVector LimitedPivotDelta=RequestedPivotDelta;
-    if(RequestedFlat.Size()>MaxTargetStep)
-    {
-        const FVector LimitedFlat=RequestedFlat.GetSafeNormal()*MaxTargetStep;
-        LimitedPivotDelta.X=LimitedFlat.X;
-        LimitedPivotDelta.Y=LimitedFlat.Y;
-        UE_LOG(LogTemp,Verbose,TEXT("SnowfordDirector follow_clamp t=%.4f shot=%d stage=%d requested=%.0f allowed=%.0f speed=%.0f primary=%d secondary=%d"),
-            Battle.Time,int32(Current.Kind),int32(Current.Stage),RequestedFlat.Size(),
-            MaxTargetStep,FollowSpeed,Current.Primary,Current.Secondary);
-    }
-    LimitedPivotDelta.Z=FMath::Clamp(LimitedPivotDelta.Z,-MaxTargetStep,MaxTargetStep);
-    Follow.Pivot=DesiredPose.Pivot+LimitedPivotDelta;
-    const float MaxLensStep=MaxTargetStep;
-    Follow.EyeHeight=FMath::Clamp(Follow.EyeHeight,DesiredPose.EyeHeight-MaxLensStep,
-        DesiredPose.EyeHeight+MaxLensStep);
-    Follow.Radius=FMath::Clamp(Follow.Radius,DesiredPose.Radius-MaxLensStep,
-        DesiredPose.Radius+MaxLensStep);
-    TargetPose.Pivot=FMath::Lerp(TargetPose.Pivot,Follow.Pivot,Alpha);
-    TargetPose.EyeHeight=FMath::Lerp(TargetPose.EyeHeight,Follow.EyeHeight,Alpha);
-    TargetPose.Radius=FMath::Lerp(TargetPose.Radius,Follow.Radius,Alpha);
-    const float MaxYawRate=Current.Kind==EShot::Ordnance && Current.Stage>=2?90.f:
-        Current.Kind==EShot::Establishing?7.f:
-        Current.Kind==EShot::OverShoulder?8.f:
-        Current.bSingleSubject?10.f:14.f;
-    const float MaxPitchRate=Current.Kind==EShot::Ordnance && Current.Stage>=2?35.f:
-        Current.Kind==EShot::Establishing?4.f:9.f;
-    TargetPose.Look.Pitch+=FMath::Clamp(
-        FRotator::NormalizeAxis(Follow.Look.Pitch-TargetPose.Look.Pitch)*Alpha,
-        -MaxPitchRate*DeltaSeconds,MaxPitchRate*DeltaSeconds);
-    TargetPose.Look.Yaw=FRotator::NormalizeAxis(TargetPose.Look.Yaw+FMath::Clamp(
-        FRotator::NormalizeAxis(Follow.Look.Yaw-TargetPose.Look.Yaw)*Alpha,
-        -MaxYawRate*DeltaSeconds,MaxYawRate*DeltaSeconds));
-}
-
-FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amount) const
-{
-    Progress=FMath::Clamp(Progress,0.f,1.f);
-    Amount=FMath::Clamp(Amount,0.f,1.f);
-    // The impact composition is the editorial payoff of the launch. Once it
-    // has been selected, the blast and its consequence should breathe in a
-    // locked frame. Applying the ordinary push/orbit offsets here used to
-    // create a second movement immediately after an impact cut, especially
-    // when the arrival pose was rejected by occlusion.
-    if(Current.Kind==ESnowfordDirectorShot::Ordnance && Current.Stage==3 &&
-       Current.bFollowedLaunch)return TargetPose;
-    if(Current.Kind==ESnowfordDirectorShot::Ordnance && Current.Stage==2 &&
-       Current.bProjectileFollow)return TargetPose;
-    float YawSweep=0.f;
-    float Push=0.f;
-    float SideTravel=0.f;
-    float Lift=0.f;
-    switch(Current.Kind)
-    {
-        case ESnowfordDirectorShot::Establishing:
-            YawSweep=6.f;Push=.035f;SideTravel=1500.f;Lift=260.f;break;
-        case ESnowfordDirectorShot::Tactical:
-            YawSweep=1.f;Push=.012f;SideTravel=160.f;Lift=0.f;break;
-        case ESnowfordDirectorShot::Micro:
-            YawSweep=3.f;Push=.025f;SideTravel=160.f;Lift=8.f;break;
-        case ESnowfordDirectorShot::Ordnance:
-            YawSweep=7.f;Push=.055f;SideTravel=320.f;Lift=70.f;break;
-        case ESnowfordDirectorShot::Rescue:
-            YawSweep=5.f;Push=.055f;SideTravel=230.f;Lift=45.f;break;
-        case ESnowfordDirectorShot::Result:
-            YawSweep=3.5f;Push=.025f;SideTravel=750.f;Lift=180.f;break;
-        case ESnowfordDirectorShot::OverShoulder:
-            YawSweep=1.3f;Push=.012f;SideTravel=35.f;Lift=5.f;break;
-        default:break;
-    }
-
-    if(Current.Stage>=2)
-    {
-        YawSweep=2.f;Push=.035f;SideTravel=25.f;Lift=10.f;
-    }
-    if(bQuickShot)
-    {
-        YawSweep=2.f;
-        Push=.045f;
-        SideTravel=Current.Stage==1?23.f:46.f;
-        Lift=12.f;
-    }
-    else if(Current.bSingleSubject && Current.Kind==EShot::Micro)
-    {
-        YawSweep=.8f;
-        Push=.012f;
-        SideTravel=Current.Stage==1?24.f:48.f;
-        Lift=3.f;
-    }
-    else if(Current.bSingleSubject)
-    {
-        YawSweep=1.2f;
-        Push=.018f;
-        SideTravel=Current.Stage==1?28.f:45.f;
-        Lift=5.f;
-    }
-    const float Sign=(Current.Key&1u)?1.f:-1.f;
-    const float PushAlpha=Ease(Progress)*Amount;
-    const float Parallax=FMath::Square(FMath::Sin(PI*Progress))*Amount;
-    if(Progress<=0.f || Amount<=0.f)return TargetPose;
-    const FVector Pivot=TargetPose.Pivot;
-    FVector Camera=CameraLocation(TargetPose);
-    Camera=Pivot+FRotator(0.,Sign*YawSweep*PushAlpha,0.).RotateVector(Camera-Pivot);
-    Camera=Pivot+(Camera-Pivot)*(1.f-Push*PushAlpha);
-    Camera+=FRotator(0.,TargetPose.Look.Yaw+90.f,0.).Vector()*
-        (Sign*SideTravel*Parallax);
-    Camera.Z+=Lift*Parallax;
-    // An elevated look or shoulder framing keeps its pitch offset through the move.
-    FSnowfordDirectorPose Pose=PoseFromCameraAndFocus(Camera,Pivot,TargetPose.FOV);
-    Pose.Look.Pitch+=FRotator::NormalizeAxis(TargetPose.Look.Pitch-
-        (Pivot-CameraLocation(TargetPose)).Rotation().Pitch);
-    return Pose;
+    // Do not orbit the subject when a trace is momentarily blocked. The
+    // motion integrator below damps both tracking and the editorial offset.
+    TargetPose=Follow;
 }
 
 bool FSnowfordDirector::CameraHasGroundClearance(const ASnowfordController& Controller,
@@ -1972,40 +1788,6 @@ bool FSnowfordDirector::ShotCompositionVisible(const ASnowfordController& Contro
     return IsVisible(Shot.Primary) && IsVisible(Shot.Secondary);
 }
 
-FSnowfordDirectorPose FSnowfordDirector::TransitionPose(float Progress) const
-{
-    if(Progress<=0.f)return StartPose;
-    if(Progress>=1.f)return DesiredPose;
-    const double Alpha=Ease(Progress);
-    const double ArcWeight=FMath::Sin(PI*Alpha);
-    FSnowfordDirectorPose Pose;
-    Pose.Pivot=FMath::Lerp(StartPose.Pivot,DesiredPose.Pivot,Alpha);
-    Pose.EyeHeight=FMath::Lerp(StartPose.EyeHeight,DesiredPose.EyeHeight,Alpha);
-    Pose.Radius=FMath::Lerp(StartPose.Radius,DesiredPose.Radius,Alpha);
-    Pose.Look=FRotator(FMath::Lerp(StartPose.Look.Pitch,DesiredPose.Look.Pitch,Alpha),
-        StartPose.Look.Yaw+FRotator::NormalizeAxis(DesiredPose.Look.Yaw-StartPose.Look.Yaw)*Alpha,0.);
-    Pose.FOV=FMath::Lerp(StartPose.FOV,DesiredPose.FOV,float(Alpha));
-
-    const FVector From=CameraLocation(StartPose);
-    const FVector To=CameraLocation(DesiredPose);
-    FVector Camera=bOrbitWide?CameraLocation(Pose):FMath::Lerp(From,To,Alpha);
-    const double Sign=(Current.Key&1u)?1.:-1.;
-    const FVector Travel=(To-From).GetSafeNormal2D();
-    const FVector Side(-Travel.Y,Travel.X,0.);
-    if(Transition==ESnowfordDirectorTransition::Crane && Current.Kind==EShot::Establishing && !bOrbitWide)
-    {
-        // The endpoints already perform the large rise into the establishing
-        // altitude. Add only a shallow cinematic arc for roof clearance, then
-        // land exactly on the target height instead of overshooting it.
-        const double Lift=FMath::Min(1800.,FMath::Abs(DesiredPose.EyeHeight-StartPose.EyeHeight)*.12);
-        Camera+=FVector(0,0,Lift*ArcWeight)+Side*(Sign*ArcWeight*420.);
-    }
-    // Keep the path and viewing direction independent, as in the player rig.
-    // Re-encode the pivot so UpdateRig reconstructs exactly this camera location.
-    Pose.Pivot=Camera-(CameraLocation(Pose)-Pose.Pivot);
-    return Pose;
-}
-
 FSnowfordDirectorPose FSnowfordDirector::BlendCameraPose(
     const FSnowfordDirectorPose& From,const FSnowfordDirectorPose& To,float Progress)
 {
@@ -2039,6 +1821,12 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
         TransitionElapsed+=Step;
         const float Progress=TransitionElapsed/FMath::Max(.001f,TransitionDuration);
         Controller.ApplyDirectorPose(TransitionPose(Progress),false);
+        if(Progress>=1.f)
+        {
+            TargetPose=DesiredPose;
+            Velocity=ExitVelocity;
+            Acceleration={};
+        }
         TraceCamera(Controller,Battle,DeltaSeconds,TEXT("transition"),FMath::Clamp(Progress,0.f,1.f));
         bTransitioning=Progress<1.f;
         return;
@@ -2122,21 +1910,23 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
     if(ApplyProjectileBlend(bProjectileHandoff?TEXT("projectile_handoff"):
         TEXT("projectile_reframe")))return;
 
-    OrbitSeconds+=Step;
+    OrbitSeconds+=Step*MotionAmount;
     const bool bFollowing=Current.bSingleSubject || Current.Kind==EShot::OverShoulder || Current.Stage==2 ||
         (Current.Stage==3 && Current.bImpactSubject);
     UpdateShotTracking(Controller,Battle,bFollowing?Step:Step*Ease(OrbitSeconds/.65f));
     if(ApplyProjectileBlend(TEXT("projectile_reframe")))return;
     const float Progress=FMath::Clamp(OrbitSeconds/FMath::Max(1.f,ShotMotionDuration),0.f,1.f);
-    float RequestedAmount=0.f;
-    for(const float Amount:{1.f,.65f,.30f})
-        if(ShotCompositionVisible(Controller,Battle,Current,ShotMotionPose(Progress,Amount)))
-        {
-            RequestedAmount=Amount;
-            break;
-        }
-    MotionAmount=FMath::FInterpTo(MotionAmount,RequestedAmount,Step,3.f);
-    const FSnowfordDirectorPose Pose=ShotMotionPose(Progress,MotionAmount);
+    const auto Applied=CurrentPose(Controller);
+    const bool bBallistic=Current.Kind==EShot::Ordnance && Current.Stage>=2;
+    if(!bBallistic)
+    {
+        // Fade the rate of the move when a fighter begins running. Never
+        // rewind distance already travelled when the subject leaves frame.
+        const bool bMoving=SubjectVelocity.SizeSquared2D()>FMath::Square(95.);
+        MotionAmount=FMath::FInterpTo(MotionAmount,bMoving?.25f:1.f,Step,2.f);
+    }
+    const auto Goal=ShotMotionPose(Progress,1.f);
+    const auto Pose=bBallistic?Goal:DampMotion(Applied,Goal,Step);
     const bool bWide=Current.Kind==ESnowfordDirectorShot::Establishing || Current.Kind==ESnowfordDirectorShot::Result;
     const FVector Camera=CameraLocation(Pose);
     const FVector Actual=Controller.Rig->GetActorLocation();
@@ -2148,6 +1938,7 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
     const bool bApplied=bPathClear && bGroundClear;
     if(bApplied)
         Controller.ApplyDirectorPose(Pose,false);
+    else StopMotion();
     const TCHAR* CameraPhase=!bApplied?TEXT("blocked"):
         Current.Kind==ESnowfordDirectorShot::Ordnance && Current.Stage==2 &&
         Current.bProjectileFollow?(Current.bRocket?TEXT("rocket_follow"):TEXT("grenade_follow")):

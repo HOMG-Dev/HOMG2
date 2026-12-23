@@ -144,13 +144,26 @@ private:
     // Keep the staged composition separate from the continuously tracked base.
     // The dolly and orbit offsets are applied to the base without feeding back.
     float MotionAmount=1.f;
-    // Follow tracking has both a speed cap and an acceleration budget. The
-    // latter prevents a newly selected soldier from pulling the lens from
-    // rest to the cap in one rendered frame.
-    float FollowSpeedBudget=0.f;
+    // Velocities in world cm/s and degrees/s at the actual lens, after
+    // tracking and the authored move have been composed.
+    struct FMotion
+    {
+        FVector Travel=FVector::ZeroVector;
+        FVector Aim=FVector::ZeroVector; // pitch, continuous yaw, horizontal FOV
+    };
+    FMotion Velocity,Acceleration,EntryVelocity,EntryAcceleration,ExitVelocity;
+    FVector SubjectVelocity=FVector::ZeroVector;
+    static FVector LensAngles(const FSnowfordDirectorPose& Pose);
+    static FSnowfordDirectorPose PlaceLens(FSnowfordDirectorPose Pose,
+        const FVector& Position,const FVector& Angles);
+    static double SurfaceSpeed(const FSnowfordDirectorPose& Pose,const FVector& Travel,
+        const FVector& Aim,double Depth);
+    bool TransitionReadable(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle,const FCandidate& Previous) const;
+    FSnowfordDirectorPose DampMotion(const FSnowfordDirectorPose& Applied,
+        const FSnowfordDirectorPose& Goal,float Step);
+    void StopMotion();
     float LostCompositionSeconds=0.f;
-    double LastCompositionRecovery=-100.;
-    int32 CompositionRecoveryCount=0;
     bool bCameraTraceInitialized=false;
     bool bCameraTraceCut=false;
     int32 TraceShotIndex=0;
@@ -159,7 +172,6 @@ private:
     double ShoulderYawOffset=0.;
     float RocketFlightSide=1.f;
     float RocketFlightHeight=420.f;
-    bool bOrbitWide=false;
     // A tactical composition keeps its current exchange for a short editorial
     // window. A new nearby pair must earn a switch instead of replacing one
     // half of the frame every decision tick.
