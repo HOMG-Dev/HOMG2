@@ -324,7 +324,7 @@ void ACombatInfantry::StopReport()
     ReportVoice.Reset();
 }
 
-void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength)
+void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength,float ReportPitch)
 {
     const FVector Start=Muzzle().IsNearlyZero()?GetActorLocation()+FVector(0,0,145):Muzzle();
     const FVector Axis=(End-Start).GetSafeNormal();
@@ -344,7 +344,7 @@ void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength)
     const float Metres=FVector::Dist(Eye,Start)*.01;
     const float Volume=bHeavyWeapon?.50f:.54f;
     ReportVoice=UGameplayStatics::SpawnSoundAtLocation(this,Samples[Index],Start,FRotator::ZeroRotator,
-        Volume,1.f,0.f,RifleSpatial);
+        Volume,ReportPitch,0.f,RifleSpatial);
     static const bool Trace=FParse::Param(FCommandLine::Get(),TEXT("CombatAudio"));
     if(Trace)UE_LOG(LogTemp,Display,TEXT("RifleAudio %s %.3f %.1f oneshot=%d playing=%d"),
         *Samples[Index]->GetName(),Volume,Metres,Samples[Index]->IsOneShot(),ReportVoice.IsValid());
