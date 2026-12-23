@@ -869,6 +869,8 @@ bool ACombatBattleSimulation::RunSupportTest()
     const auto RunFuse=[&](FCombatThrow P)
     {
         P.Release=Time;
+        TArray<FVector> Future;
+        const FVector Predicted=PreviewLanding(P,&Future);
         ReleaseProjectile(P);
         const int Steps=FMath::RoundToInt(P.Fuse*ClockHz);
         for(int I=1;I<Steps;++I)
@@ -883,6 +885,8 @@ bool ACombatBattleSimulation::RunSupportTest()
         TickProjectiles();
         const bool Correct=P.Kind==EP::Smoke ? Smoke.Num()==1 && Smoke[0].Origin.Equals(FinalPoint,1.) :
             Blasts.Num()==1 && Blasts[0].Origin.Equals(FinalPoint,1.);
+        Verify(Future.Num()==10 && Future.Last().Equals(FinalPoint,1.) && Predicted.Equals(FinalPoint,1.),
+            TEXT("the terrain-only preview includes bounces and the resting location at fuse time"));
         Verify(Correct && Projectiles.IsEmpty() && FVector::Dist(FinalPoint,P.End)>10.,
             TEXT("the effect originates at the body rather than the requested point"));
         ClearOrdnance();
@@ -925,6 +929,8 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(IntegrateProjectile(Coarse,.10f,true) &&
         FMath::Abs(Coarse.Position.X-Muzzle.X-(839.-Rocket.Radius()))<1.,TEXT("large step cannot skip the panel"));
     Rocket.Release=Time;
+    Verify(PreviewLanding(Rocket).Equals(Coarse.Position,.1) && Rocket.Position==Muzzle &&
+        Projectiles.IsEmpty() && Blasts.IsEmpty(),TEXT("the spectator forecasts the panel without firing or moving a projectile"));
     ReleaseProjectile(Rocket);
     for(int I=0;I<12 && !Projectiles.IsEmpty();++I)
     {

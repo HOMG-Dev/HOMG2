@@ -116,6 +116,32 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
     return false;
 }
 
+FVector ACombatBattleSimulation::PreviewLanding(const FCombatThrow& Live,TArray<FVector>* Path) const
+{
+    auto Probe=Live;
+    if(Path)Path->Reset();
+    const float Left=FMath::Clamp(Probe.Release+Probe.Fuse-Time,0.f,Probe.Fuse);
+    if(Probe.IsRocket())
+    {
+        // The rocket can hit a wall before its aim point or carry on past it.
+        // On a miss keep the original direction, without inventing a blast.
+        const FVector End=Left>0.f && IntegrateProjectile(Probe,Left,true)?Probe.Position:Live.End;
+        if(Path)
+            for(int32 I=1;I<=10;++I)Path->Add(FMath::Lerp(Live.Position,End,I*.1));
+        return End;
+    }
+    // A resting grenade still occupies that part of its fuse. Sample time
+    // uniformly, including the rest, so a kerb can hide a poor camera shot.
+    const int32 Steps=FMath::CeilToInt(Left/FixedStep);
+    for(int32 I=1;I<=Steps;++I)
+    {
+        if(!Probe.bResting)IntegrateProjectile(Probe,FixedStep,true);
+        if(Path && (I*10)/Steps!=((I-1)*10)/Steps)Path->Add(Probe.Position);
+        if(!Path && Probe.bResting)break;
+    }
+    return Probe.Position;
+}
+
 bool ACombatBattleSimulation::ClearArc(const FCombatThrow& P) const
 {
     FCombatThrow Probe=P;

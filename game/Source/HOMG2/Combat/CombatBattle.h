@@ -46,6 +46,8 @@ public:
     float ProjectileAlpha() const {return bFinished?1.f:FMath::Clamp(Remainder/FixedStep,0.f,1.f);}
     float Obscuration(FVector A,FVector B) const;
     bool SpectatorCanSee(FVector A,FVector B) const;
+    // Read-only terrain forecast. A moving actor may still intercept the real projectile.
+    FVector PreviewLanding(const FCombatThrow& Live,TArray<FVector>* Path=nullptr) const;
     float Time=0;
     int32 Winner=-1;
     bool bFinished=false, bFastForward=false;

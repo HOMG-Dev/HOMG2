@@ -177,6 +177,61 @@ bool FSnowfordDirectorMotionTest::RunTest(const FString&)
             MotionNext.Look.Equals(MotionStart.Look,.01));
     TestFalse(TEXT("Hold movement changes the actual camera position"),
         Director.CameraLocation(MotionMid).Equals(Director.CameraLocation(MotionStart),25.));
+    Director.TransitionDuration=1.6f;
+    Director.EntryVelocity.Travel=FVector(72.,-25.,8.);
+    Director.EntryVelocity.Aim=FVector(2.,-3.,0.);
+    Director.EntryAcceleration.Travel=FVector(14.,0.,0.);
+    Director.ExitVelocity.Travel=FVector(0.,138.,0.);
+    constexpr float Sample=.0005f;
+    const auto Opening=Director.TransitionPose(Sample);
+    const auto Closing=Director.TransitionPose(1.f-Sample);
+    TestTrue(TEXT("A transfer inherits the previous velocity in world space"),
+        ((Director.CameraLocation(Opening)-Director.CameraLocation(Director.StartPose))/
+        (Sample*Director.TransitionDuration)).Equals(Director.EntryVelocity.Travel,.1));
+    TestTrue(TEXT("A transfer inherits the previous angular velocity through the wrap"),
+        ((Director.LensAngles(Opening)-Director.LensAngles(Director.StartPose))/
+        (Sample*Director.TransitionDuration)).Equals(Director.EntryVelocity.Aim,.04));
+    TestTrue(TEXT("A moving subject can be tracked immediately on arrival"),
+        ((Director.CameraLocation(Director.DesiredPose)-Director.CameraLocation(Closing))/
+        (Sample*Director.TransitionDuration)).Equals(Director.ExitVelocity.Travel,.1));
+    Director.StopMotion();
+    TestTrue(TEXT("Cuts clear both ends of a move"),
+        Director.EntryVelocity.Travel.IsZero() && Director.EntryAcceleration.Travel.IsZero() &&
+        Director.ExitVelocity.Travel.IsZero() && Director.SubjectVelocity.IsZero());
+
+    auto TrackAtRate=[&](int32 Rate)
+    {
+        FSnowfordDirector Tracker;
+        Tracker.Reset();
+        Tracker.Current.Kind=ESnowfordDirectorShot::Micro;
+        Tracker.Current.bSingleSubject=true;
+        auto Applied=Director.StartPose;
+        double PeakDelta=0.;
+        double PeakTurnDelta=0.;
+        for(int32 I=0;I<Rate*2;++I)
+        {
+            auto Goal=Director.StartPose;
+            Goal.Pivot+=FVector(0.,I<Rate?540.:-220.,0.);
+            Goal.Look.Yaw=I<Rate?-177.:170.;
+            const auto Last=Tracker.Velocity;
+            Applied=Tracker.DampMotion(Applied,Goal,1.f/Rate);
+            PeakDelta=FMath::Max(PeakDelta,(Tracker.Velocity.Travel-Last.Travel).Size()*Rate);
+            PeakTurnDelta=FMath::Max(PeakTurnDelta,(Tracker.Velocity.Aim-Last.Aim).Size()*Rate);
+        }
+        TestTrue(TEXT("Sudden changes in movement retain bounded acceleration"),PeakDelta<=921.);
+        TestTrue(TEXT("Aim reversal takes place without a one-frame whip"),PeakTurnDelta<=69.);
+        TestEqual(TEXT("Ordinary tracking does not pump the lens"),Applied.FOV,Director.StartPose.FOV);
+        Tracker.MarkPlayerActivity(12.);
+        TestTrue(TEXT("Reclaiming the camera clears stored acceleration"),
+            Tracker.Velocity.Travel.IsZero() && Tracker.Acceleration.Aim.IsZero());
+        return Director.CameraLocation(Applied);
+    };
+    const FVector At30=TrackAtRate(30);
+    const FVector At60=TrackAtRate(60);
+    const FVector At165=TrackAtRate(165);
+    TestTrue(TEXT("Tracking has the same response across frame rates"),
+        At30.Equals(At60,2.) && At30.Equals(At165,3.));
+
     Director.bHasShot=true;
     Director.Current.Kind=ESnowfordDirectorShot::Result;
     Director.Current.Key=1;
@@ -288,31 +343,34 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestTrue(TEXT("RPG launch frame stays beside the launcher"),
         FVector::Dist2D(RocketCamera,Launcher.Foot)<900.);
     TestTrue(TEXT("RPG launch frame looks toward the real target"),TargetInFrame.X>0.);
+    const FVector Axis=(Target.Foot-Launcher.Foot).GetSafeNormal2D();
+    TestTrue(TEXT("The lens is out of the tube exhaust"),
+        FMath::Abs(FVector::DotProduct(RocketCamera-Launcher.Foot,FVector(-Axis.Y,Axis.X,0.)))>=275.);
 
     const FVector FlightStart(0.,0.,620.);
     const FVector FlightEnd(11800.,4200.,640.);
     const FVector FlightAxis=(FlightEnd-FlightStart).GetSafeNormal2D();
     const FVector FlightSide(-FlightAxis.Y,FlightAxis.X,0.);
-    FSnowfordDirectorPose FlightFirst,FlightLast;
-    for(int32 I=0;I<3;++I)
+    for(const double Sign:{-1.,1.})
     {
-        const float Alpha=I*.5f;
-        const FVector Rocket=FMath::Lerp(FlightStart,FlightEnd,Alpha);
-        const auto Flight=D.MakeRocketFlightPose(FlightStart,FlightEnd,Rocket,1.f,820.f);
+        const auto Flight=D.MakePassPose(FlightStart,FlightEnd,Sign,575.,true);
         const FVector Camera=D.CameraLocation(Flight);
-        const FVector Local=Flight.Look.UnrotateVector(Rocket-Camera);
-        const double HalfWidth=Local.X*FMath::Tan(FMath::DegreesToRadians(double(Flight.FOV)*.5));
-        const double HalfHeight=HalfWidth/(16./9.);
-        TestTrue(TEXT("The chase frame keeps the live rocket in the viewport"),Local.X>0. &&
-            FMath::Abs(Local.Y)<HalfWidth*.75 && FMath::Abs(Local.Z)<HalfHeight*.75);
-        TestTrue(TEXT("The chase camera remains on its chosen side of the launch line"),
-            FVector::DotProduct(Camera-Rocket,FlightSide)>0.);
-        if(I==0)FlightFirst=Flight;
-        if(I==2)FlightLast=Flight;
+        double FirstX=0.;
+        for(int32 I=0;I<3;++I)
+        {
+            const FVector Rocket=FMath::Lerp(FlightStart,FlightEnd,I*.5);
+            const FVector Local=Flight.Look.UnrotateVector(Rocket-Camera);
+            const double HalfWidth=Local.X*FMath::Tan(FMath::DegreesToRadians(double(Flight.FOV)*.5));
+            const double HalfHeight=HalfWidth/(16./9.);
+            TestTrue(TEXT("A single angle contains release, flight and impact"),Local.X>0. &&
+                FMath::Abs(Local.Y)<HalfWidth*.96 && FMath::Abs(Local.Z)<HalfHeight*.96);
+            TestTrue(TEXT("The lens stays on the established side of the launch line"),
+                FVector::DotProduct(Camera-Rocket,FlightSide)*Sign>0.);
+            if(I==0)FirstX=Local.Y/HalfWidth;
+            if(I==2)TestTrue(TEXT("The projectile visibly crosses the frame"),
+                FMath::Abs(FirstX-Local.Y/HalfWidth)>.45);
+        }
     }
-    TestTrue(TEXT("The chase camera travels with the rocket without losing its framing"),
-        (D.CameraLocation(FlightLast)-D.CameraLocation(FlightFirst)).Equals(
-            FlightEnd-FlightStart,.1));
 
     D.bHasShot=true;
     D.Current.Kind=ESnowfordDirectorShot::Establishing;
@@ -330,6 +388,23 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestFalse(TEXT("A real release still protects its follow-through"),D.CanFilmPreparation(7.5));
     D.Current.Kind=ESnowfordDirectorShot::Ordnance;
     TestFalse(TEXT("No other wind-up may steal a projectile in flight"),D.CanFilmPreparation(10.));
+
+    FSnowfordDirector Follow;
+    Follow.Reset();
+    Follow.bHasShot=true;
+    Follow.Current.Kind=ESnowfordDirectorShot::Micro;
+    Follow.Current.bSingleSubject=true;
+    Follow.TransitionDuration=1.6f;
+    Follow.LastCut=1.;
+    Follow.ShotStarted=6.;
+    TestFalse(TEXT("A protected hold cannot cut to another launcher"),Follow.CanFilmPreparation(6.7));
+    TestTrue(TEXT("A launcher in the held subject position can continue without an edit"),
+        Follow.CanFilmPreparation(6.7,true));
+    Follow.bTransitioning=true;
+    TestFalse(TEXT("A wind-up never interrupts a moving reveal"),Follow.CanFilmPreparation(6.7,true));
+    Follow.bTransitioning=false;
+    Follow.LastCut=5.8;
+    TestFalse(TEXT("A new close shot must have time to settle"),Follow.CanFilmPreparation(6.7,true));
 
     D.bQuickShot=true;
     D.Current.Kind=ESnowfordDirectorShot::Micro;

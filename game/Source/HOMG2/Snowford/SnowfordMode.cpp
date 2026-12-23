@@ -197,6 +197,23 @@ void ASnowfordController::BeginPlay()
     FParse::Value(FCommandLine::Get(),TEXT("CombatFrames="),FrameCount);
     bTestCamera=FParse::Param(FCommandLine::Get(),TEXT("CombatCameraCheck"));
     bSeries=FParse::Param(FCommandLine::Get(),TEXT("CombatSeries"));
+    // Real-time acceptance uses the normal controller, without AuditTick,
+    // a fixed simulation rate or any persistent settings.
+    float RequestedSeconds=0.f;
+    if(GetWorld()->WorldType==EWorldType::Game && !bRecord && !bAudit &&
+       FParse::Value(FCommandLine::Get(),TEXT("SnowfordDirectorAudit="),RequestedSeconds) &&
+       RequestedSeconds>0.f && FMath::IsFinite(RequestedSeconds))
+    {
+        DirectorAuditSeconds=FMath::Clamp(RequestedSeconds,5.f,600.f);
+        bDirectorAudio=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorAudio"));
+        if(bDirectorAudio)
+        {
+            RecordDir=FPaths::ProjectSavedDir()/TEXT("Snowford/DirectorAudio")/
+                FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
+            IFileManager::Get().MakeDirectory(*RecordDir,true);
+            FrameCount=FMath::CeilToInt(DirectorAuditSeconds*30.f);
+        }
+    }
     if(!ShotList.IsEmpty()||bRecord||bAudit)bShowMouseCursor=false;
     if (bRecord) IFileManager::Get().MakeDirectory(*RecordDir,true);
 #endif
@@ -456,9 +473,43 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     const bool bManualHeld=bOrbit || bPanHeld || Orders.bLeft || Orders.bRight ||
         Orders.Tool!=EDeploymentControl::None;
     if(bManualHeld)Director.MarkPlayerActivity(DirectorNow);
+#if WITH_EDITOR
+    const double TickStart=DirectorAuditSeconds>0.f?FPlatformTime::Seconds():0.;
+#endif
     const bool bDirectorTicked=Director.Tick(*this,GetBattle(),DeltaSeconds,DirectorNow,
         bDirectorEnabled && !bManualHeld);
+#if WITH_EDITOR
+    if(DirectorAuditSeconds>0.f && DirectorAuditElapsed>=3.f)
+    {
+        // Wall time inside Tick, including any optional traces. dt is the
+        // engine's preceding frame interval, not GPU time or present rate.
+        const double TickMS=1000.*(FPlatformTime::Seconds()-TickStart);
+        UE_LOG(LogTemp,Display,TEXT("SnowfordDirector timings t=%.4f enabled=%d active=%d dt=%.6f tickms=%.4f"),
+            DirectorAuditElapsed,int32(bDirectorEnabled),int32(bDirectorTicked),DeltaSeconds,TickMS);
+    }
+#endif
     if(!bDirectorTicked)FreeLook(DeltaSeconds);
+#if WITH_EDITOR
+    if(DirectorAuditSeconds>0.f)
+    {
+        if(bDirectorAudio && bDirectorTicked && AudioStart<0.f)
+        {
+            AudioStart=DirectorAuditElapsed;
+            RecordOutput(true);
+            UE_LOG(LogTemp,Display,TEXT("Snowford director audio start=%.4f directory=%s"),
+                AudioStart,*FPaths::ConvertRelativePathToFull(RecordDir));
+        }
+        DirectorAuditElapsed+=DeltaSeconds;
+        if(DirectorAuditElapsed>=DirectorAuditSeconds)
+        {
+            if(bDirectorAudio && AudioStart>=0.f)RecordOutput(false);
+            UE_LOG(LogTemp,Display,TEXT("Snowford director audit seconds=%.3f active=%d"),
+                DirectorAuditElapsed,int32(bDirectorTicked));
+            DirectorAuditSeconds=0.f;
+            FPlatformMisc::RequestExit(false);
+        }
+    }
+#endif
 #if !UE_BUILD_SHIPPING
     if(bDeploymentTest)CheckDeploymentInput();
 #endif

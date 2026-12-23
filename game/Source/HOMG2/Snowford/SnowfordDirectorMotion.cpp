@@ -38,7 +38,7 @@ void FSnowfordDirector::StopMotion()
     EntryVelocity={};
     EntryAcceleration={};
     ExitVelocity={};
-    SubjectVelocity=FVector::ZeroVector;
+    SubjectVelocity=TrackOffset=FVector::ZeroVector;
 }
 
 FVector FSnowfordDirector::LensAngles(const FSnowfordDirectorPose& Pose)
@@ -103,8 +103,12 @@ bool FSnowfordDirector::TransitionReadable(const ASnowfordController& Controller
            !CameraHasGroundClearance(Controller,B) ||
            (!A.Equals(B,.1) && !Battle.SpectatorCanSee(A,B)))return false;
         const bool bDestination=ShotCompositionVisible(Controller,Battle,Current,Next);
+        const bool bBridge=Current.bReveal && !Current.bTreating &&
+            Battle.Units.IsValidIndex(Current.Primary) &&
+            SubjectVisible(Controller,Battle,Next,Battle.Units[Current.Primary].Foot+
+                FVector(0,0,Battle.Units[Current.Primary].HeadHeight()*.72));
         if(I==Samples && !bDestination)return false;
-        if(!bDestination && !ShotCompositionVisible(Controller,Battle,Previous,Next))
+        if(!bDestination && !bBridge && !ShotCompositionVisible(Controller,Battle,Previous,Next))
         {
             if(++Empty*Dt>.18)return false;
         }
@@ -142,24 +146,44 @@ FSnowfordDirectorPose FSnowfordDirector::DampMotion(const FSnowfordDirectorPose&
 FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amount) const
 {
     using EKind=ESnowfordDirectorShot;
-    if(Current.Stage>=2 || Progress<=0.f || Amount<=0.f)return TargetPose;
+    if(Current.bReveal || (Current.Stage==1 && Current.bOnSubject) ||
+        Progress<=0.f || Amount<=0.f)return TargetPose;
+    if(Current.Stage==2 && !Current.bRocket && Current.bPassView)
+    {
+        // Settle before detonation. The path is fixed in world space even
+        // as the grenade skips, rolls or comes to rest behind the kerb.
+        const double Travel=FMath::Min(75.,TargetPose.Radius*.055)*Ease(Progress/.62f);
+        return PlaceLens(TargetPose,CameraLocation(TargetPose)+TargetPose.Look.Vector()*Travel,
+            LensAngles(TargetPose));
+    }
+    if(Current.Stage>=2)return TargetPose;
     // One dolly OR a lateral reveal. The subject's optical depth, rather
     // than the virtual ground pivot, controls parallax and the compensating pan.
-    const double U=Ease(FMath::Clamp(Progress,0.f,1.f))*FMath::Clamp(Amount,0.f,1.f);
+    const bool bPortrait=(Current.bSingleSubject || Current.Kind==EKind::OverShoulder) &&
+        Current.Kind!=EKind::Ordnance && !bQuickShot;
+    const double U=Ease(Progress*(bPortrait?1.52f:1.f))*FMath::Clamp(Amount,0.f,1.f);
     const bool bClose=Current.bSingleSubject || Current.Kind==EKind::OverShoulder;
     const bool bWide=Current.Kind==EKind::Establishing || Current.Kind==EKind::Result;
     const double Depth=bClose?340.:TargetPose.Radius;
     const double Sign=((Current.Key>>32)&1u)?1.:-1.;
     const FVector Eye=CameraLocation(TargetPose);
     const FVector Forward=TargetPose.Look.Vector();
+    if(Current.bFireLane)
+    {
+        // Reveal a little more of the street above cover. Tilt about a point
+        // downrange rather than following the shooter's vertical animation.
+        const FVector Move=Current.LaneMove*U;
+        const FRotator Look=(Forward*840.-Move).Rotation();
+        return PlaceLens(TargetPose,Eye+Move,FVector(Look.Pitch,Look.Yaw,TargetPose.FOV));
+    }
     const bool bPush=Current.Kind==EKind::Ordnance || Current.Kind==EKind::OverShoulder ||
         (Current.Kind==EKind::Micro && ((Current.Key>>16)&1u)) || bQuickShot;
     if(bPush)
     {
-        const double Travel=Current.Kind==EKind::Ordnance?6.:bQuickShot?8.:Depth*.062;
+        const double Travel=Current.Kind==EKind::Ordnance?6.:bQuickShot?11.:Depth*(bPortrait?.141:.088);
         return PlaceLens(TargetPose,Eye+Forward*(Travel*U),LensAngles(TargetPose));
     }
-    const double Span=bWide?.125:bClose?.14:.095;
+    const double Span=bWide?.125:bClose?.205:.118;
     const FVector Right=FRotator(0.,TargetPose.Look.Yaw+90.,0.).Vector();
     const FVector Camera=Eye+Right*(Sign*Depth*Span*U);
     const FRotator Pan=(Eye+Forward*Depth-Camera).Rotation();

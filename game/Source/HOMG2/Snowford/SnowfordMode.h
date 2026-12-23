@@ -142,6 +142,9 @@ private:
     FVector OriginalPivot = FVector::ZeroVector;
     void CaptureTick();
     bool bAudit=false;
+    float DirectorAuditSeconds=0.f;
+    float DirectorAuditElapsed=0.f;
+    bool bDirectorAudio=false;
     bool bRecord=false;
     bool bListen=false;
     float AudioStart=-1.f;

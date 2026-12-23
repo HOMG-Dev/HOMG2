@@ -5,6 +5,8 @@
 class ASnowfordController;
 class ACombatBattleSimulation;
 struct FCombatFighter;
+struct FCombatThrow;
+enum class ECombatPayload : uint8;
 
 /** The kind of story beat currently being filmed by the Snowford director. */
 enum class ESnowfordDirectorShot : uint8
@@ -88,8 +90,17 @@ private:
         bool bSingleSubject=false;
         bool bFreshAction=false;
         bool bRocket=false;
-        bool bFollowedLaunch=false;
-        bool bProjectileFollow=false;
+        bool bTrackedProjectile=false;
+        bool bIncoming=false;
+        bool bOnSubject=false; // the current shot already shows the wind-up
+        bool bPassView=false;
+        bool bReveal=false;
+        bool bSupport=false;
+        bool bFireLane=false;
+        FVector LaneMove=FVector::ZeroVector;
+        bool bReturn=false;
+        bool bTreating=false;
+        float RevealDuration=0.f;
         bool bImpactSubject=false;
         int32 Primary=INDEX_NONE;
         int32 Secondary=INDEX_NONE;
@@ -105,6 +116,7 @@ private:
         uint64 Key=0;
         double At=0.;
         FVector Focus=FVector::ZeroVector;
+        int32 LaneSubject=INDEX_NONE;
     };
 
     bool bActive=false;
@@ -114,6 +126,7 @@ private:
     double LastDecision=0.;
     double LastCut= -100.;
     double ShotStarted=0.;
+    double HoldUntil=0.;
     double LastMacro= -100.;
     double LastDetail=0.;
     double LastShoulder=0.;
@@ -153,6 +166,7 @@ private:
     };
     FMotion Velocity,Acceleration,EntryVelocity,EntryAcceleration,ExitVelocity;
     FVector SubjectVelocity=FVector::ZeroVector;
+    FVector TrackOffset=FVector::ZeroVector;
     static FVector LensAngles(const FSnowfordDirectorPose& Pose);
     static FSnowfordDirectorPose PlaceLens(FSnowfordDirectorPose Pose,
         const FVector& Position,const FVector& Angles);
@@ -169,30 +183,10 @@ private:
     int32 TraceShotIndex=0;
     FVector CameraTracePrevious=FVector::ZeroVector;
     FRotator CameraTracePreviousLook=FRotator::ZeroRotator;
-    double ShoulderYawOffset=0.;
-    float RocketFlightSide=1.f;
-    float RocketFlightHeight=420.f;
     // A tactical composition keeps its current exchange for a short editorial
     // window. A new nearby pair must earn a switch instead of replacing one
     // half of the frame every decision tick.
     double TacticalLockUntil=0.;
-    // Projectile shots have their own handoff.  A short reposition from the
-    // thrower's frame to the chase frame is blended while the projectile keeps
-    // moving.  This avoids treating a nearby action-match move as a cut.
-    bool bProjectileHandoff=false;
-    float ProjectileHandoffElapsed=0.f;
-    float ProjectileHandoffDuration=.18f;
-    FSnowfordDirectorPose ProjectileHandoffStart;
-    FSnowfordDirectorPose ProjectileHandoffTarget;
-    bool bProjectileReframe=false;
-    float ProjectileReframeElapsed=0.f;
-    float ProjectileReframeDuration=.28f;
-    FSnowfordDirectorPose ProjectileReframeStart;
-    FSnowfordDirectorPose ProjectileReframeTarget;
-    bool bPresentedProjectile=false;
-    FVector PresentedProjectile=FVector::ZeroVector;
-    float ProjectileOcclusionSeconds=0.f;
-    int32 ProjectileReframeCount=0;
     FCandidate Current;
     TArray<FHistory> History;
 
@@ -200,7 +194,22 @@ private:
         double Now,TArray<FCandidate>& Out) const;
     FCandidate FindPreparation(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
         double Now) const;
-    bool CanFilmPreparation(double Now) const;
+    bool CanFilmPreparation(double Now,bool bInPlace=false) const;
+    static uint64 MakeKey(ESnowfordDirectorShot Kind,int32 A=INDEX_NONE,int32 B=INDEX_NONE,int32 Extra=0);
+    static uint64 OrdnanceKey(int32 Owner,ECombatPayload Kind,float StoryStamp);
+    FCandidate FindTreatment(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle) const;
+    FCandidate FindReveal(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle,double Now) const;
+    static bool BackblastBlocks(const ACombatBattleSimulation& Battle,
+        const FVector& Eye,const FVector& Subject);
+    bool FrameFireLane(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle,FCandidate& Shot) const;
+    static bool FrameRescue(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle,FCandidate& Shot);
+    bool ActionFinished(const ACombatBattleSimulation& Battle,double Age) const;
+    float RescueEndAge=0.f;
+    uint64 InterruptedRescue=0;
     FCandidate FindQuickCut(const TArray<FCandidate>& Candidates,double Now) const;
     bool CanBeginQuickSequence(double Now) const;
     bool CanContinueQuickSequence(double Now) const;
@@ -223,14 +232,14 @@ private:
         const FCombatFighter& Opponent,uint64 Key);
     static FSnowfordDirectorPose MakeRocketLaunchPose(const FCombatFighter& Shooter,
         const FVector& Target,uint64 Key);
-    static FSnowfordDirectorPose MakeRocketFlightPose(const FVector& Start,const FVector& End,
-        const FVector& Rocket,float SideSign,float HeightOffset);
-    static FSnowfordDirectorPose MakeGrenadeFlightPose(const FVector& Start,const FVector& End,
-        const FVector& Grenade,float SideSign,float HeightOffset);
+    static FSnowfordDirectorPose MakePassPose(const FVector& Projectile,const FVector& End,
+        double Side,double Height,bool bRocket);
+    void BeginFlight(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        const FCombatThrow& Projectile,double Now);
     static FSnowfordDirectorPose MakeGrenadeThrowPose(const FCombatFighter& Thrower,
         const FVector& Target,uint64 Key);
     FSnowfordDirectorPose MakeSubjectPose(const ASnowfordController& Controller,
-        const FVector& Foot,const FVector& Aim,double HeadHeight,uint64 Key,bool bPreparation) const;
+        const FVector& Foot,const FVector& Aim,double HeadHeight,uint64 Key) const;
     FSnowfordDirectorPose MakeSubjectRelationshipPose(const FCombatFighter& Subject,
         const FCombatFighter& Opponent,uint64 Key) const;
     FCandidate SelectBest(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
@@ -244,8 +253,6 @@ private:
     void UpdateShotTracking(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         float DeltaSeconds);
     FSnowfordDirectorPose ShotMotionPose(float Progress,float Amount) const;
-    static FSnowfordDirectorPose BlendCameraPose(const FSnowfordDirectorPose& From,
-        const FSnowfordDirectorPose& To,float Progress);
     bool ShotCompositionVisible(const ASnowfordController& Controller,
         const ACombatBattleSimulation& Battle,const FCandidate& Shot,
         const FSnowfordDirectorPose& Pose) const;
