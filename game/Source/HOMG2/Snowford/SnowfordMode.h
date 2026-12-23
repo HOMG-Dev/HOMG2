@@ -5,6 +5,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Snowford/SnowfordDeployment.h"
 #include "Snowford/SnowfordOrders.h"
+#include "Snowford/SnowfordDirector.h"
 #include "SnowfordMode.generated.h"
 
 class ACameraActor;
@@ -54,7 +55,11 @@ public:
     const FSnowfordDeployment& DeploymentState() const { return Deployment; }
     const FSnowfordOrderInput& OrderState() const { return Orders; }
     bool InSelectionBox(int32 Id) const;
+    bool IsAutoDirectorActive() const { return Director.IsActive(); }
+    bool IsAutoDirectorShowingGlobal() const { return Director.IsShowingGlobal(); }
+    bool GetDirectorDebug(FSnowfordDirectorDebug& Out) const;
 private:
+    friend class FSnowfordDirector;
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
     TMap<int32, TWeakObjectPtr<ACameraActor>> Locations;
@@ -65,7 +70,8 @@ private:
     bool bAnyClipped=false;
     FCollisionQueryParams GroundQuery;
     double EyeHeight = 14500., DesiredHeight=14500., PendingTurn=0., PendingTilt=0.;
-    bool bOrbit=false, bHallOpen=false, bFloorPlan=false;
+    bool bOrbit=false, bHallOpen=false, bFloorPlan=false, bPreserveDirectorGround=false;
+    double ManualRadiusScale=1.;
     FVector2D LocalPanVelocity=FVector2D::ZeroVector;
     void FreeLook(float DeltaSeconds);
     void RefreshHall(bool bOpen);
@@ -111,6 +117,12 @@ private:
     void ShowStorey(int32 Index);
     void MoveTo(int32 Index);
     void UpdateRig();
+    void ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bool bCut);
+    bool bDirectorEnabled=true;
+    bool bDirectorDebug=false;
+    TOptional<float> PriorMaxFPS;
+    void ApplyFrameLimit();
+    FSnowfordDirector Director;
 #if WITH_EDITOR
     FString ShotList;
     int32 ShotFrame = 0;

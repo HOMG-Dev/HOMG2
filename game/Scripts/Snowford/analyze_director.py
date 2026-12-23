@@ -1,0 +1,532 @@
+"""Summarize unattended Snowford director logs and flag visible composition faults."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+
+
+
+FIELD = re.compile(r"(?:^|\s)([A-Za-z_]\w*)=([^\s]+)")
+VECTOR2 = re.compile(r"focus=\((-?[\d.]+),(-?[\d.]+)\)")
+LOCAL_SHOTS = {"1", "2", "4", "6"}
+DETAIL_SHOTS = {"1", "2", "6"}
+MAX_LOCAL_HOP_CM = 6800.0
+
+
+def failure_cause(row: dict[str, str]) -> str:
+    if row.get("ground") == "0":
+        return "camera_below_ground_or_in_geometry"
+    if row.get("path") == "0":
+        return "camera_path_blocked"
+    if row.get("shot") == "3" and row.get("stage") == "2":
+        return "projectile_occluded" if row.get("ordfr") == "1" else "projectile_out_of_frame"
+    if row.get("shot") == "3" and row.get("stage") == "3":
+        return "impact_occluded" if row.get("focusfr") == "1" else "impact_out_of_frame"
+    if row.get("palive") == "0":
+        return "primary_inactive"
+    if row.get("pfr") == "0":
+        return "primary_out_of_frame"
+    if row.get("plos") == "0":
+        return "primary_occluded"
+    if row.get("salive") == "0":
+        return "secondary_inactive"
+    if row.get("sfr") == "0":
+        return "secondary_out_of_frame"
+    if row.get("slos") == "0":
+        return "secondary_occluded"
+    return "shot_semantic_condition"
+
+
+def number(row: dict[str, str], key: str, default: float = 0.0) -> float:
+    try:
+        return float(row[key])
+    except (KeyError, ValueError):
+        return default
+
+
+def percentile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    at = (len(ordered) - 1) * q
+    lo = int(at)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (at - lo)
+
+
+def summarize_motion(rows: list[dict[str, str]]) -> dict:
+    result = {}
+    for phase in sorted({row.get("phase", "unknown") for row in rows}):
+        group = [row for row in rows if row.get("phase", "unknown") == phase]
+        speeds = [number(row, "speed") for row in group]
+        yawrates = [number(row, "yawrate") for row in group]
+        pitchrates = [number(row, "pitchrate") for row in group]
+        result[phase] = {
+            "samples": len(group),
+            "speed_cm_s_p50": round(percentile(speeds, 0.50) or 0.0, 1),
+            "speed_cm_s_p95": round(percentile(speeds, 0.95) or 0.0, 1),
+            "speed_cm_s_max": round(max(speeds, default=0.0), 1),
+            "yaw_deg_s_p95": round(percentile(yawrates, 0.95) or 0.0, 1),
+            "yaw_deg_s_max": round(max(yawrates, default=0.0), 1),
+            "pitch_deg_s_p95": round(percentile(pitchrates, .95) or 0.0, 2),
+            "pitch_deg_s_max": round(max(pitchrates, default=0.0), 2),
+            "high_speed_samples_over_60m_s": sum(value > 6000.0 for value in speeds),
+            "fast_yaw_samples_over_90deg_s": sum(value > 90.0 for value in yawrates),
+        }
+    return result
+
+
+def visibility_summary(camera: list[dict[str, str]]) -> dict:
+    stable = [row for row in camera if row.get("phase") != "transition"]
+    by_stage: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for row in stable:
+        by_stage[f"shot{row.get('shot', '?')}_stage{row.get('stage', '?')}"].append(row)
+
+    stages = {}
+    for label, rows in sorted(by_stage.items()):
+        comp_rows = [row for row in rows if "comp" in row]
+        focus_rows = [row for row in rows if "focusvis" in row]
+        haze = [number(row, "haze") for row in rows if "haze" in row]
+        stages[label] = {
+            "samples": len(rows),
+            "composition_visible_percent": round(
+                100.0 * sum(row.get("comp") == "1" for row in comp_rows) / max(1, len(comp_rows)), 1
+            ) if comp_rows else None,
+            "composition_samples": len(comp_rows),
+            "focus_visible_percent": round(
+                100.0 * sum(row.get("focusvis") == "1" for row in focus_rows) / max(1, len(focus_rows)), 1
+            ) if focus_rows else None,
+            "focus_samples": len(focus_rows),
+            "haze_p95": round(percentile(haze, .95) or 0.0, 3) if haze else None,
+            "haze_over_block_threshold": sum(value >= .64 for value in haze),
+            "lost_seconds_max": round(max((number(row, "lost") for row in rows), default=0.0), 2),
+        }
+
+    # Do not stitch repeated visits to a person or two stages of a shot together.
+    loss_episodes = []
+    run = []
+
+    def close_loss():
+        if not run:
+            return
+        first, last = run[0], run[-1]
+        seconds = max(number(last, "lost"), sum(number(row, "dt") for row in run),
+                      number(last, "t") - number(first, "t"))
+        if seconds >= .38:
+            causes = Counter(failure_cause(item) for item in run)
+            loss_episodes.append({
+                "t": number(first, "t"), "duration_seconds": round(seconds, 3),
+                "shot": first.get("shot"), "stage": first.get("stage"), "seq": first.get("seq"),
+                "key": first.get("key"), "primary": first.get("primary"), "secondary": first.get("secondary"),
+                "haze_peak": round(max(number(item, "haze") for item in run), 3),
+                "main_cause": causes.most_common(1)[0][0], "cause_samples": dict(causes),
+            })
+        run.clear()
+
+    for row in stable:
+        if run and (row.get("comp") != "0" or row.get("cut") == "1" or
+                    any(run[-1].get(k) != row.get(k) for k in ("seq", "key", "stage")) or
+                    number(row, "t") - number(run[-1], "t") > .6):
+            close_loss()
+        if row.get("comp") == "0":
+            run.append(row)
+    close_loss()
+    loss_episodes.sort(key=lambda item: item["duration_seconds"], reverse=True)
+
+    visible_subject_rows = [row for row in stable if row.get("shot") in LOCAL_SHOTS]
+    primary = [row for row in visible_subject_rows if "pvis" in row]
+    secondary = [row for row in visible_subject_rows
+                 if "svis" in row and row.get("shot") in {"1", "2", "4", "6"}]
+    lost_rows = [row for row in stable if row.get("comp") == "0"]
+    causes = Counter(failure_cause(row) for row in lost_rows)
+    close_to_edge = [row for row in primary if row.get("pfr") == "1"]
+    return {
+        "samples": len(stable),
+        "composition_samples": sum("comp" in row for row in stable),
+        "composition_visible_percent": round(
+            100.0 * sum(row.get("comp") == "1" for row in stable if "comp" in row) /
+            max(1, sum("comp" in row for row in stable)), 1
+        ) if any("comp" in row for row in stable) else None,
+        "focus_in_frame_percent": percentage(stable, "focusfr"),
+        "focus_visible_percent": round(
+            100.0 * sum(row.get("focusvis") == "1" for row in stable if "focusvis" in row) /
+            max(1, sum("focusvis" in row for row in stable)), 1
+        ) if any("focusvis" in row for row in stable) else None,
+        "smoke_blocked_focus_samples": sum(
+            number(row, "haze") >= .64 and row.get("focusvis") == "0" for row in stable
+        ),
+        "composition_failure_causes": dict(causes),
+        "local_composition_percent": percentage(visible_subject_rows, "comp"),
+        "local_bad_seconds": round(sum(number(row, "dt") for row in visible_subject_rows
+                                        if row.get("comp") == "0"), 3),
+        "primary_within_12_percent_of_frame_edge_percent": round(
+            100.0 * sum(max(abs(number(row, "px")), abs(number(row, "py"))) >= .88
+                        for row in close_to_edge) / max(1, len(close_to_edge)), 1
+        ) if close_to_edge else None,
+        "non_ordnance_primary_visible_percent": round(
+            100.0 * sum(row.get("pvis") == "1" for row in primary) / max(1, len(primary)), 1
+        ) if primary else None,
+        "non_ordnance_secondary_visible_percent": round(
+            100.0 * sum(row.get("svis") == "1" for row in secondary) / max(1, len(secondary)), 1
+        ) if secondary else None,
+        "loss_episodes_over_0_38s": loss_episodes,
+        "by_shot_stage": stages,
+    }
+
+
+def rocket_flight_summary(camera: list[dict[str, str]]) -> dict:
+    samples = [row for row in camera if row.get("ordrocket") == "1"]
+    visible = [row for row in samples if row.get("ordvis") == "1"]
+    centered = [row for row in visible
+                if max(abs(number(row, "ordx")), abs(number(row, "ordy"))) <= .75]
+    impact_spikes = []
+    for row in camera:
+        if row.get("shot") != "3" or row.get("stage") != "3" or row.get("cut") == "1":
+            continue
+        speed = number(row, "speed")
+        yawrate = number(row, "yawrate")
+        if speed > 2500.0 or yawrate > 45.0:
+            impact_spikes.append({
+                "t": number(row, "t"), "key": row.get("key"),
+                "speed_cm_s": round(speed), "yaw_deg_s": round(yawrate, 1),
+                "focus_in_frame": row.get("focusfr"),
+            })
+    return {
+        "samples": len(samples),
+        "visible_samples": len(visible),
+        "visible_percent": round(100.0 * len(visible) / max(1, len(samples)), 1)
+        if samples else None,
+        "centered_within_75_percent_samples": len(centered),
+        "centered_percent": round(100.0 * len(centered) / max(1, len(visible)), 1)
+        if visible else None,
+        "camera_to_rocket_cm_p50": round(percentile(
+            [number(row, "orddist") for row in visible], .50) or 0.0, 1)
+        if visible else None,
+        "impact_motion_spikes": impact_spikes,
+    }
+
+
+def percentage(rows, field):
+    measured = [row for row in rows if field in row]
+    return round(100 * sum(row[field] == "1" for row in measured) / len(measured), 1) if measured else None
+
+
+def read_trace(path):
+    """One parser for the report and pass/fail checks. Preserve paths with spaces."""
+    records = defaultdict(list)
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if "LogCombat: Display: release " in line:
+                fields = line.split("Display: release ", 1)[1].split()
+                if len(fields) >= 3 and fields[2] in ("rpg", "frag"):
+                    records["combat"].append(dict(t=fields[0], primary=fields[1], payload=fields[2]))
+            if "SnowfordDirector " not in line:
+                continue
+            record = line.split("SnowfordDirector ", 1)[1].strip()
+            label = "shot" if record.startswith("shot=") else record.partition(" ")[0]
+            row = dict(FIELD.findall(record))
+            if label == "capture" and " file=" in record:
+                row["file"] = record.split(" file=", 1)[1]
+            records[label].append(row)
+    return records
+
+
+def vector(row, name):
+    return tuple(float(v) for v in row.get(name, "(0,0,0)").strip("()").split(","))
+
+
+def continuity(camera):
+    # A hard edit has a recorded displacement but no velocity. Inspect continuous
+    # stage boundaries as well as the interior of each shot. A rocket chase
+    # intentionally matches the projectile speed and is judged separately.
+    spikes, reversals, transfers = [], [], []
+    paths = defaultdict(list)
+    previous = None
+    for row in camera:
+        phase, shot = row.get("phase"), row.get("shot")
+        if phase == "transition":
+            paths[row.get("seq", row.get("key"))].append(row)
+        if row.get("cut") == "1" or phase == "rocket_follow":
+            previous = None
+            continue
+        if previous is not None and phase != previous.get("phase") and phase in {
+                "projectile_handoff", "projectile_reframe", "grenade_follow"}:
+            previous = None
+        dt = number(row, "dt")
+        speed, yaw = number(row, "speed"), number(row, "yawrate")
+        pitch = number(row, "pitchrate")
+        delta, turn = 0., 0.
+        if previous is not None and 0 <= number(row, "t") - number(previous, "t") <= .5:
+            delta = abs(speed - number(previous, "speed"))
+            turn = max(abs(number(row, k) - number(previous, k)) for k in ("yawvel", "pitchvel"))
+            # Only compare consecutive frames, excluding slow movement below 1 m/s.
+            if dt and min(speed, number(previous, "speed")) >= 100 and (
+                    sum(a * b for a, b in zip(vector(row, "vel"), vector(previous, "vel")))
+                    < -.25 * speed * number(previous, "speed")):
+                reversals.append({"t": number(row, "t"), "seq": row.get("seq"), "shot": shot})
+        if phase in {"projectile_handoff", "projectile_reframe"}:
+            speed_limit, yaw_limit, pitch_limit = 6000, 105, 85
+        elif phase == "grenade_follow":
+            speed_limit, yaw_limit, pitch_limit = 3500, 45, 45
+        else:
+            speed_limit, yaw_limit, pitch_limit = (6000, 45, 45) if phase == "transition" else (2500, 45, 45)
+        # A fast projectile can naturally decelerate at the top of its arc.
+        # Treat an abrupt acceleration as a camera fault, while allowing a
+        # measured slowdown to be reported in the phase summary.
+        accelerating = previous is None or speed >= number(previous, "speed")
+        if (speed > speed_limit or yaw > yaw_limit or pitch > pitch_limit or
+                (dt and accelerating and (delta > 800 or turn > 15))):
+            spikes.append({"t": number(row, "t"), "seq": row.get("seq"), "phase": phase, "shot": shot,
+                           "stage": row.get("stage"), "key": row.get("key"), "speed_cm_s": round(speed),
+                           "speed_jump_cm_s": round(delta), "yawrate_jump_deg_s": round(turn, 1),
+                           "yaw_deg_s": yaw, "pitch_deg_s": pitch})
+        previous = row
+
+    for seq, rows in paths.items():
+        if len(rows) < 2:
+            continue
+        points = [vector(r, "actual") for r in rows]
+        arc = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+        direct = math.dist(points[0], points[-1])
+        z = [p[2] for p in points]
+        transfers.append(dict(seq=seq, t=number(rows[0], "t"), seconds=round(sum(number(r, "dt") for r in rows), 3),
+                              peak_cm_s=max(number(r, "speed") for r in rows),
+                              detour_cm=round(max(0., arc - direct), 2),
+                              overshoot_cm=round(max(z)-min(z)-abs(z[-1]-z[0]), 2)))
+    return spikes, reversals, transfers
+
+
+def analyze(path: Path, trace=None) -> dict:
+    records = read_trace(path) if trace is None else trace
+    shots, camera, captures = records["shot"], records["camera"], records["capture"]
+    reasons = Counter(row.get("reason", "legacy") for row in shots)
+    transitions = Counter(row.get("transition", "unknown") for row in shots)
+    if not shots:
+        raise ValueError(f"{path}: no SnowfordDirector shot records")
+
+    elapsed = 0.0
+    transfer_seconds = 0.0
+    long_hops = []
+    shot_counts: Counter[str] = Counter()
+    shot_seconds: Counter[str] = Counter()
+    for row in shots:
+        shot_counts[row.get("shot", "unknown")] += 1
+    for previous, following in zip(shots, shots[1:]):
+        interval = number(following, "t") - number(previous, "t")
+        if interval < 0:
+            raise ValueError(f"{path}: battle restarted, use a single round")
+        elapsed += interval
+        travel = min(number(previous, "seconds"), interval)
+        transfer_seconds += travel
+        shot_seconds[previous.get("shot", "unknown")] += interval - travel
+        focus_distance = None
+        if previous.get("shot") in LOCAL_SHOTS and following.get("shot") in LOCAL_SHOTS:
+            prev = VECTOR2.search(" ".join(f"{k}={v}" for k, v in previous.items()))
+            nxt = VECTOR2.search(" ".join(f"{k}={v}" for k, v in following.items()))
+            if prev and nxt:
+                dx = float(nxt.group(1)) - float(prev.group(1))
+                dy = float(nxt.group(2)) - float(prev.group(2))
+                focus_distance = (dx * dx + dy * dy) ** .5
+        anchor_hop = number(following, "anchorhop", -1.0)
+        measured_hop = anchor_hop if anchor_hop >= 0.0 else (focus_distance or 0.0)
+        if following.get("shot") in LOCAL_SHOTS and measured_hop > MAX_LOCAL_HOP_CM:
+            long_hops.append({"t": number(following, "t"),
+                              "distance_cm": round(measured_hop),
+                              "from": previous.get("shot"), "to": following.get("shot"),
+                              "reason": following.get("reason"),
+                              "urgent": following.get("urgent"),
+                              "major": following.get("major"),
+                              "anchor_hop_cm": round(anchor_hop) if anchor_hop >= 0.0 else None})
+
+    # The last shot has no following shot record. Per-frame clocks cover it,
+    # including aftermath when the simulation clock has already stopped.
+    timed = [r for r in camera if number(r, "dt") > 0]
+    if timed:
+        elapsed = sum(number(r, "dt") for r in timed)
+        transfer_seconds = sum(number(r, "dt") for r in timed if r.get("phase") == "transition")
+        shot_seconds.clear()
+        for r in timed:
+            if r.get("phase") != "transition":
+                shot_seconds[r["shot"]] += number(r, "dt")
+    cuts = sum(row.get("cut") == "1" for row in timed) if timed else (
+        transitions["cut"] + sum(r.get("cut") == "1" for r in records["flight"] + records["impact"]))
+    shaky, reversals, transfers = continuity(camera)
+    durations = Counter()
+    for r in timed:
+        durations[r["seq"]] += number(r, "dt")
+    ordinary = [r for r in shots[:-1] if r["shot"] in LOCAL_SHOTS and r.get("quick") == "0"
+                and r.get("seq") in durations]
+    short = [dict(t=number(r, "t"), seq=r["seq"], shot=r["shot"], seconds=round(durations[r["seq"]], 3))
+             for r in ordinary if durations[r["seq"]] < 1.2 - .001]
+    return {
+        "file": str(path),
+        "shot_count": len(shots),
+        "hard_cut_count": cuts,
+        "hard_cuts_per_minute": round(cuts * 60 / max(1., elapsed), 2),
+        "short_local_shots": short,
+        "reversals": reversals,
+        "transfers": transfers,
+        "events": {k: records[k] for k in ("release_in_frame", "flight", "impact")},
+        "measured_seconds": round(elapsed, 2),
+        "transition_seconds": round(transfer_seconds, 2),
+        "shots_per_minute": round(len(shots) * 60.0 / max(1.0, elapsed), 2),
+        "detail_percent": round(100.0 * sum(shot_seconds[k] for k in DETAIL_SHOTS) /
+                                max(1.0, elapsed), 1),
+        "shot_counts": dict(shot_counts),
+        "shot_seconds": {key: round(value, 2) for key, value in shot_seconds.items()},
+        "transition_reasons": dict(reasons),
+        "transition_types": dict(transitions),
+        "local_focus_hops_over_68m": long_hops,
+        "local_continuity_resets": reasons["local_continuity_reset"],
+        "camera_samples": len(camera),
+        "blocked_camera_samples": sum(row.get("phase") == "blocked" for row in camera),
+        "path_blocked_camera_samples": sum(row.get("path") == "0" for row in camera),
+        "ground_blocked_camera_samples": sum(row.get("ground") == "0" for row in camera),
+        "camera_motion": summarize_motion(camera),
+        "visibility": visibility_summary(camera),
+        "rocket_flight": rocket_flight_summary(camera),
+        "motion_spikes": shaky,
+        "capture_count": len(captures),
+        "captures": captures,
+        "grenade_visible_percent": percentage([r for r in camera if r.get("shot") == "3" and
+                                               r.get("stage") == "2" and r.get("ordrocket") == "0"], "ordvis"),
+    }
+
+
+def print_report(report: dict) -> None:
+    print(f"\n{report['file']}")
+    print(f"  镜头 {report['shot_count']} 次，覆盖 {report['measured_seconds']:.1f}s，"
+          f"实际直切 {report['hard_cut_count']} 次，每分钟 {report['hard_cuts_per_minute']:.1f} 次")
+    print(f"  细节镜头占比 {report['detail_percent']:.1f}%，转场占用 "
+          f"{report['transition_seconds']:.1f}s，截图 {report['capture_count']} 张")
+    print(f"  普通局部不足 1.2s {len(report['short_local_shots'])} 次，连续帧明显反向 {len(report['reversals'])} 次")
+    print(f"  转场原因 {report['transition_reasons']}")
+    print(f"  转场方式 {report['transition_types']}")
+    for phase, motion in report["camera_motion"].items():
+        print(f"  {phase}: 速度 p50/p95/max "
+              f"{motion['speed_cm_s_p50']:.0f}/{motion['speed_cm_s_p95']:.0f}/"
+              f"{motion['speed_cm_s_max']:.0f} cm/s，转速 p95/max "
+              f"{motion['yaw_deg_s_p95']:.1f}/{motion['yaw_deg_s_max']:.1f} deg/s")
+    visibility = report["visibility"]
+    if visibility["composition_visible_percent"] is not None and visibility["focus_in_frame_percent"] is not None:
+        print(f"  稳定镜头构图有效率 {visibility['composition_visible_percent']:.1f}%，"
+              f"焦点在画面内 {visibility['focus_in_frame_percent']:.1f}%，"
+              f"烟雾遮挡焦点 {visibility['smoke_blocked_focus_samples']} 个样本")
+    print(f"  构图丢失超过 0.38s {len(visibility['loss_episodes_over_0_38s'])} 段，"
+          f"局部跳区超过 68m {len(report['local_focus_hops_over_68m'])} 次，"
+          f"疑似速度或转向突变 {len(report['motion_spikes'])} 次")
+    if visibility["composition_failure_causes"]:
+        print(f"  失构图原因 {visibility['composition_failure_causes']}")
+    flight = report["rocket_flight"]
+    if flight["visible_samples"]:
+        print(f"  RPG 飞行弹体入画率 {flight['visible_percent']:.1f}%，入画时位于画面中央区域 "
+              f"{flight['centered_percent']:.1f}%，镜头到弹体中位距离 "
+              f"{flight['camera_to_rocket_cm_p50']:.0f}cm")
+    elif flight["samples"]:
+        print("  RPG 飞行阶段没有可见弹体")
+    if report["grenade_visible_percent"] is not None:
+        print(f"  手雷飞行阶段弹体可见率 {report['grenade_visible_percent']}%")
+    print(f"  爆炸镜头运动突变 {len(flight['impact_motion_spikes'])} 次")
+    if visibility["primary_within_12_percent_of_frame_edge_percent"] is not None:
+        print(f"  主体贴近画面边缘的样本 {visibility['primary_within_12_percent_of_frame_edge_percent']:.1f}%")
+    print(f"  摄像机移动被挡 {report['blocked_camera_samples']} 次，其中路径 {report['path_blocked_camera_samples']} 次、离地检查 {report['ground_blocked_camera_samples']} 次")
+    for sample in visibility["loss_episodes_over_0_38s"][:8]:
+        print(f"    构图丢失 t={sample['t']:.2f}s 持续 {sample['duration_seconds']:.2f}s "
+              f"shot={sample['shot']} stage={sample['stage']} cause={sample['main_cause']} "
+              f"haze={sample['haze_peak']:.2f}")
+    for sample in report["motion_spikes"][:8]:
+        print(f"    运镜突变 t={sample['t']:.2f}s {sample['phase']} shot={sample['shot']} "
+              f"速度差={sample['speed_jump_cm_s']}cm/s 转速差={sample['yawrate_jump_deg_s']:.1f}deg/s")
+
+
+def make_contact_sheet(report: dict, output: Path) -> Path | None:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    captures = []
+    for row in report["captures"]:
+        image_path = Path(row.get("file", ""))
+        if image_path.is_file():
+            captures.append((row, image_path))
+    captures.sort(key=lambda item: number(item[0], "t"))
+    if not captures:
+        return None
+
+    # Keep one view for each shot phase and one additional frame per phase
+    # when the log recorded multiple visits. Release frames stay distinct.
+    selected = []
+    seen = Counter()
+    for item in captures:
+        row = item[0]
+        group = (row.get("shot", "?"), row.get("stage", "?"),
+                 "release" if "_release" in row.get("file", "") else "normal")
+        limit = 3 if row.get("stage") == "2" else 2
+        if seen[group] < limit:
+            selected.append(item)
+            seen[group] += 1
+    for item in captures:
+        if item[0].get("sample") == "9" and item not in selected:
+            selected.append(item)
+    selected.sort(key=lambda item: number(item[0], "t"))
+    if len(selected) > 48:
+        indices = [round(index * (len(selected) - 1) / 47) for index in range(48)]
+        selected = [selected[index] for index in indices]
+
+    tile_width = 480
+    image_height = 270
+    caption_height = 30
+    columns = 3
+    rows = (len(selected) + columns - 1) // columns
+    canvas = Image.new("RGB", (tile_width * columns, (image_height + caption_height) * rows),
+                       (22, 25, 31))
+    draw = ImageDraw.Draw(canvas)
+    try:
+        font = ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 15)
+    except OSError:
+        font = ImageFont.load_default()
+    for index, (row, image_path) in enumerate(selected):
+        x = index % columns * tile_width
+        y = index // columns * (image_height + caption_height)
+        with Image.open(image_path) as source:
+            thumb = ImageOps.contain(source.convert("RGB"), (tile_width, image_height))
+        canvas.paste(thumb, (x + (tile_width - thumb.width) // 2, y))
+        release = " release" if "_release" in image_path.name else ""
+        if row.get("sample") == "9":
+            release = " lost frame"
+        caption = (f"t={number(row, 't'):.2f}s  shot={row.get('shot', '?')}  "
+                   f"stage={row.get('stage', '?')}{release}")
+        draw.text((x + 6, y + image_height + 5), caption, fill=(235, 239, 244), font=font)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(output, quality=88)
+    return output
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", type=Path, nargs="+")
+    parser.add_argument("--save", action="store_true", help="write a JSON report alongside each log")
+    parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    parser.add_argument("--contact-sheet", action="store_true",
+                        help="save a visual review sheet beside each log")
+    args = parser.parse_args()
+    reports = [analyze(path) for path in args.logs]
+    if args.contact_sheet:
+        for report in reports:
+            sheet = make_contact_sheet(report, Path(report["file"]).with_suffix(".contact.jpg"))
+            report["contact_sheet"] = str(sheet) if sheet else None
+    if args.save:
+        for report in reports:
+            Path(report["file"]).with_suffix(".report.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.json:
+        print(json.dumps(reports, ensure_ascii=False, indent=2))
+    else:
+        for report in reports:
+            print_report(report)
+
+
+if __name__ == "__main__":
+    main()

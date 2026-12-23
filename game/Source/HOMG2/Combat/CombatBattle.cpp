@@ -278,6 +278,12 @@ bool ACombatBattleSimulation::HasIndoorPresence() const
     return false;
 }
 
+bool ACombatBattleSimulation::SpectatorCanSee(FVector A,FVector B) const
+{
+    return RouteProvider && Obscuration(A,B)<FCombatSmoke::BlockThreshold &&
+        RoutesRef().Sees(A,B);
+}
+
 bool ACombatBattleSimulation::FriendlyClear(const FCombatFighter& From,FVector Start,FVector End) const
 {
     for(const auto& Ally:Units)

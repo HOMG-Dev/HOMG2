@@ -45,6 +45,7 @@ public:
     float EffectsTime() const {return Time+Aftermath;}
     float ProjectileAlpha() const {return bFinished?1.f:FMath::Clamp(Remainder/FixedStep,0.f,1.f);}
     float Obscuration(FVector A,FVector B) const;
+    bool SpectatorCanSee(FVector A,FVector B) const;
     float Time=0;
     int32 Winner=-1;
     bool bFinished=false, bFastForward=false;

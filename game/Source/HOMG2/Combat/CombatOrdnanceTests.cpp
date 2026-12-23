@@ -416,12 +416,15 @@ bool ACombatBattleSimulation::RunSupportTest()
     OpenPeek();
     Q.Contacts[0].Stamp=Q.ObservedFire[0].Stamp=Time-1.f;
     Smoke.Add({RangeOrigin+FVector(2800.,0,0),Time-3.f});
+    const FVector SmokeViewStart=Units[3].Foot+FVector(0,0,143);
+    const FVector SmokeViewEnd=Q.Contacts[0].Last+FVector(0,0,100);
     PlanSupport(0);
     Verify(Obscuration(Units[3].Foot+FVector(0,0,143),Q.Contacts[0].Last+FVector(0,0,100))>.64f &&
+        RoutesRef().Sees(SmokeViewStart,SmokeViewEnd) && !SpectatorCanSee(SmokeViewStart,SmokeViewEnd) &&
         Units[3].Action==EA::Launch &&
         Units[3].Pending.bAimThroughSmoke && Units[3].Pending.ReservedArea().Equals(Q.Contacts[0].Last,.2) &&
         FVector::Dist2D(Units[3].Pending.End,Q.Contacts[0].Last)<3750.,
-        TEXT("recent visual firing position allows bounded inaccurate RPG fire through smoke"));
+        TEXT("spectator rejects a clear but smoke-obscured view while RPG fire retains its report"));
     const FVector Report=Q.Contacts[0].Last;
     const FVector ChosenRay=Units[3].Pending.End;
     Units[7].Foot=Report+FVector(0.,3000.,0.);

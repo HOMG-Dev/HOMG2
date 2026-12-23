@@ -187,8 +187,23 @@ python game\Scripts\Combat\check_impact.py --dir "$Out"
 
 在仓库根目录运行下面的命令。测试使用编辑器目标，在本地生成日志，最后由 Python 读取。正常游玩无需执行。
 
+导演专项自检会编译编辑器目标，运行导演自动化测试和烟雾视线检查，再用固定种子渲染完整对局。它会生成逐帧导演日志、镜头统计、异常截图和截图联络表。日志包含镜头编号、阶段、参与士兵、相机位移速度、水平与俯仰转速、实际切镜标记、构图入画率、遮挡原因、投掷物屏幕位置和火箭距离。RPG 与手雷都会检查从准备、出手、飞行到爆炸的连续性。自检会在投掷物丢失、爆炸后出现异常跳动或支持测试失败时退出。
+
+分析器会按镜头阶段统计直切频率、短镜头、速度突变、移动方向反转、转场峰值速度、构图丢失时长和局部跳区。它还会将异常帧加入联络表，避免只看平均值掩盖单次故障。可以单独复查已有日志。
+
 ```powershell
-$Engine = 'F:\Program Files\Epic Games\UE_5.8\Engine'
+python -X utf8 game\Scripts\Snowford\analyze_director.py --json --save --contact-sheet game\Saved\Logs\DirectorAuto-*.log
+python -X utf8 game\Scripts\Snowford\check_director.py game\Saved\Logs\DirectorAuto-*.log
+```
+
+若只想查看自己的日志，可给专项自检加 `-SkipBuild -SkipTests -SkipReplay`。`-EngineRoot` 可指定 Unreal Engine 安装目录。`-NoCapture` 关闭截图以缩短复测时间，`-Seeds 318,527,323` 可复现多个固定战局。
+
+```powershell
+pwsh -NoProfile -File game\Scripts\Snowford\run_director_selfcheck.ps1
+```
+
+```powershell
+$Engine = 'E:\UE_5.8\Engine'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
 $Checks = (New-Item -ItemType Directory -Force game\Saved\Snowford\Skirmish).FullName
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -game -nullrhi -unattended -nosound -UseFixedTimeStep -FPS=60 -CombatCameraCheck "-abslog=$Checks\mainkeys.log"

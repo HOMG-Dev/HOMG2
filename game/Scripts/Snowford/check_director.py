@@ -1,0 +1,172 @@
+"""Compare single-round, hands-off Snowford runs with -CombatTrace enabled."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+
+
+def report(path):
+    shots = []
+    releases = Counter()
+    visible = Counter()
+    filmed = set()
+    flights = set()
+    rocket_flight = set()
+    impacts = set()
+    flight_cuts = Counter()
+    projectile_framing = Counter()
+    projectile_samples = Counter()
+    visible_projectile_samples = Counter()
+    grenade_samples = Counter()
+    visible_grenade_samples = Counter()
+    projectile_phase_violations = []
+    grenade_handoff_spikes = []
+    previous_projectile_phase = None
+    impact_motion_spikes = []
+    impact_cuts = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "LogCombat: Display: release " in line:
+            payload = line.split("Display: release ", 1)[1].split()[2]
+            if payload in ("rpg", "frag"):
+                releases[payload] += 1
+        if "SnowfordDirector " not in line:
+            continue
+        record = line.split("SnowfordDirector ", 1)[1]
+        row = dict(re.findall(r"(\w+)=([^ ]+)", record))
+        key = row.get("key")
+        if record.startswith("shot="):
+            shots.append(row)
+        elif record.startswith("flight "):
+            if row.get("visible", "1") == "1" and key:
+                flights.add(key)
+            if key:
+                projectile_framing[key] = int(row.get("rocketfr") == "1")
+                if row.get("payload") == "rpg":
+                    rocket_flight.add(key)
+                    flight_cuts[key] = int(row.get("cut") == "1")
+        elif record.startswith("release_in_frame ") and row["visible"] == "1":
+            visible[row["payload"]] += 1
+            if key:
+                filmed.add(key)
+        elif record.startswith("impact "):
+            if (row.get("arrivalvis") == "1" or row.get("lensvis") == "1" or
+                    row.get("visible") == "1"):
+                impacts.add(key)
+            impact_cuts += int(row.get("cut") == "1")
+        elif record.startswith("camera "):
+            phase = row.get("phase", "")
+            if phase in ("projectile_handoff", "projectile_reframe"):
+                speed = float(row.get("speed", "0"))
+                yawrate = float(row.get("yawrate", "0"))
+                pitchrate = float(row.get("pitchrate", "0"))
+                if speed > 6000.0 or yawrate > 105.0 or pitchrate > 85.0:
+                    projectile_phase_violations.append({
+                        "phase": phase, "key": key,
+                        "t": float(row.get("t", "0")),
+                        "speed_cm_s": round(speed),
+                        "yaw_deg_s": round(yawrate, 1),
+                        "pitch_deg_s": round(pitchrate, 1),
+                    })
+            if phase == "grenade_follow" and previous_projectile_phase in (
+                    "projectile_handoff", "projectile_reframe"):
+                speed = float(row.get("speed", "0"))
+                if speed > 3500.0:
+                    grenade_handoff_spikes.append({
+                        "key": key, "t": float(row.get("t", "0")),
+                        "speed_cm_s": round(speed),
+                    })
+            previous_projectile_phase = phase
+            if row.get("ordrocket") == "1" and key:
+                projectile_samples[key] += 1
+                if row.get("ordvis") == "1":
+                    visible_projectile_samples[key] += 1
+                    flights.add(key)
+            if row.get("shot") == "3" and row.get("stage") == "2" and \
+                    row.get("ordrocket") == "0" and key:
+                grenade_samples[key] += 1
+                if row.get("ordvis") == "1":
+                    visible_grenade_samples[key] += 1
+            if row.get("shot") == "3" and row.get("stage") == "3":
+                speed = float(row.get("speed", "0"))
+                yawrate = float(row.get("yawrate", "0"))
+                if speed > 2500.0 or yawrate > 45.0:
+                    impact_motion_spikes.append({
+                        "key": key, "t": float(row.get("t", "0")),
+                        "speed_cm_s": round(speed), "yaw_deg_s": round(yawrate, 1),
+                    })
+
+    if len(shots) < 2:
+        raise ValueError(f"{path}: expected a complete unattended director run")
+    duration = Counter()
+    for current, following in zip(shots, shots[1:]):
+        interval = float(following["t"]) - float(current["t"])
+        if interval < 0:
+            raise ValueError(f"{path}: battle restarted, use a single round")
+        travel = min(float(current["seconds"]), interval)
+        duration["travel"] += travel
+        duration[current["shot"]] += interval - travel
+    total = sum(duration.values())
+    if total <= 0:
+        raise ValueError(f"{path}: no elapsed battle time")
+    first = next((float(s["t"]) for s in shots if s["shot"] in ("1", "2", "6")), None)
+    # Each segment has exactly one second shot if it reached two or more.
+    quick = Counter(s.get("quick") for s in shots)
+    flight_sample_count = sum(projectile_samples.values())
+    visible_flight_sample_count = sum(visible_projectile_samples.values())
+    result = dict(
+        measured_seconds=round(total, 2),
+        travel_seconds=round(duration["travel"], 2),
+        first_detail_at=first,
+        detail_percent=round(100 * (duration["1"] + duration["2"] + duration["6"]) / total, 1),
+        shoulder_shots=sum(s["shot"] == "6" for s in shots),
+        two_or_more_quick_shots=quick["2"],
+        three_quick_shots=quick["3"],
+        combat_releases=releases or None,
+        visible_releases=visible,
+        visible_release_flight_impact=len(filmed & flights & impacts) if any(
+            "key" in s for s in shots) else None,
+        visible_impact_cuts=impact_cuts,
+        rocket_launches=len(rocket_flight),
+        rocket_flight_cuts=sum(flight_cuts.values()),
+        rocket_projectile_samples=flight_sample_count,
+        rocket_visible_samples=visible_flight_sample_count,
+        rocket_visible_percent=round(100*visible_flight_sample_count/max(1,flight_sample_count),1)
+            if flight_sample_count else None,
+        grenade_flight_samples=sum(grenade_samples.values()),
+        grenade_visible_samples=sum(visible_grenade_samples.values()),
+        grenade_visible_percent=round(100*sum(visible_grenade_samples.values())/
+            max(1,sum(grenade_samples.values())),1) if grenade_samples else None,
+        impact_motion_spikes=impact_motion_spikes,
+        projectile_phase_violations=projectile_phase_violations,
+        grenade_handoff_spikes=grenade_handoff_spikes,
+    )
+    failed = [key for key in rocket_flight if not projectile_framing[key]]
+    if failed:
+        raise ValueError(f"{path}: RPG flight camera did not enter a visible projectile composition for keys {failed}")
+    # A very short rocket flight can finish before the 0.25 s camera sampler
+    # emits its first row. The transition record itself still carries the
+    # visible projectile decision. Require sampled visibility when samples
+    # exist, while keeping short-range, physically valid impacts in the report.
+    unseen = [key for key in rocket_flight
+              if projectile_samples[key] and not visible_projectile_samples[key]]
+    if unseen:
+        raise ValueError(f"{path}: the RPG was never visible in its flight camera for keys {unseen}")
+    grenade_unseen = [key for key, count in grenade_samples.items()
+                      if count >= 3 and visible_grenade_samples[key] * 2 < count]
+    if grenade_unseen:
+        raise ValueError(f"{path}: the grenade was visible for less than half of its flight samples for keys {grenade_unseen}")
+    if impact_motion_spikes:
+        raise ValueError(f"{path}: impact camera jumped during the follow-through: {impact_motion_spikes}")
+    if projectile_phase_violations:
+        raise ValueError(f"{path}: projectile transition exceeded the comfort envelope: {projectile_phase_violations}")
+    if grenade_handoff_spikes:
+        raise ValueError(f"{path}: grenade follow had a handoff catch-up spike: {grenade_handoff_spikes}")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("logs", type=Path, nargs="+")
+    args = parser.parse_args()
+    print(json.dumps({str(p): report(p) for p in args.logs}, indent=2))

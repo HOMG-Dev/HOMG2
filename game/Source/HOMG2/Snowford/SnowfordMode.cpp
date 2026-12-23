@@ -8,6 +8,8 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
+#include "Engine/Engine.h"
+#include "Misc/App.h"
 #include "EngineUtils.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/StaticMesh.h"
@@ -93,10 +95,40 @@ ASnowfordController::ASnowfordController()
     bShowMouseCursor=true;
 }
 
+void ASnowfordController::ApplyFrameLimit()
+{
+    // This override belongs to this launch only. Leave fixed-time captures alone.
+    if(!GEngine || GetWorld()->WorldType!=EWorldType::Game || FApp::IsBenchmarking() ||
+        FApp::UseFixedTimeStep())return;
+    FString Value;
+    if(!FParse::Value(FCommandLine::Get(),TEXT("-SnowfordMaxFPS="),Value))return;
+    const float Limit=FCString::Atof(*Value);
+    if(!Value.IsNumeric() || !FMath::IsFinite(Limit) || (Limit!=0.f && Limit<1.f))
+    {
+        UE_LOG(LogTemp,Warning,TEXT("Snowford: invalid FPS limit '%s', use 0 or a number >= 1."),*Value);
+        return;
+    }
+    PriorMaxFPS=GEngine->GetMaxFPS();
+    GEngine->SetMaxFPS(Limit);
+    UE_LOG(LogTemp,Display,TEXT("Snowford MaxFPS=%g source=command"),GEngine->GetMaxFPS());
+}
+
+bool ASnowfordController::GetDirectorDebug(FSnowfordDirectorDebug& Out) const
+{
+    if(!bDirectorDebug)return false;
+    Out=Director.DescribeShot();
+    if(!bDirectorEnabled)Out.Move=TEXT("自动导演已关闭");
+    return true;
+}
+
 void ASnowfordController::BeginPlay()
 {
     Super::BeginPlay();
     if(!IsLocalController())return;
+    Director.Reset(GetWorld()?GetWorld()->GetTimeSeconds():0.);
+    bDirectorEnabled=!FParse::Param(FCommandLine::Get(),TEXT("NoSnowfordDirector"));
+    bDirectorDebug=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug"));
+    ApplyFrameLimit();
     for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
         if(It->ActorHasTag(TEXT("SnowfordView"))&&It->Tags.Num()>=4)
             Locations.Add(FCString::Atoi(*It->Tags[1].ToString()), *It);
@@ -161,6 +193,7 @@ void ASnowfordController::BeginPlay()
 
 void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
 {
+    if(GEngine && PriorMaxFPS.IsSet())GEngine->SetMaxFPS(PriorMaxFPS.GetValue());
     for(UDecalComponent* Decal:OrderDecals)
         if(IsValid(Decal))Decal->DestroyComponent();
     OrderDecals.Reset();
@@ -222,6 +255,8 @@ void ASnowfordController::RefreshHall(bool bOpen)
 }
 void ASnowfordController::FocusBattle(int Index)
 {
+    ManualRadiusScale=1.;
+    bPreserveDirectorGround=false;
     bFloorPlan=Index==2 && GetBattle() && GetBattle()->IsDeploying();
     Look=FRotator(bFloorPlan?-72.:-57.,-90,0);
     ShowStorey(0); bHallOpen=false;
@@ -248,6 +283,19 @@ void ASnowfordController::FocusBattle(int Index)
 
 bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 {
+    const bool bMouseAxis=P.Key==EKeys::MouseX || P.Key==EKeys::MouseY;
+    const bool bMouseOrbit=bMouseAxis && bOrbit && P.Event==IE_Axis &&
+        FMath::Abs(P.AmountDepressed)>.01f;
+    const bool bMouseZoom=P.Key==EKeys::MouseWheelAxis && P.Event==IE_Axis &&
+        FMath::Abs(P.AmountDepressed)>.01f;
+    const bool bIntentionalClick=(P.Key==EKeys::LeftMouseButton ||
+        P.Key==EKeys::RightMouseButton) &&
+        (P.Event==IE_Pressed || P.Event==IE_DoubleClick);
+    // Mouse movement exists even when the player is only moving the cursor or
+    // another window is being dismissed. Only an orbit delta or a real camera
+    // or command gesture may interrupt the shared cinematic camera.
+    if(bMouseOrbit || bMouseZoom || bIntentionalClick)
+        Director.MarkPlayerActivity(GetWorld()?GetWorld()->GetTimeSeconds():0.);
     const bool Handled=Super::InputKey(P);
     if((P.Key==EKeys::LeftMouseButton || P.Key==EKeys::RightMouseButton) && HandleDeploymentInput(P))return true;
     if(HandleOrderInput(P))return true;
@@ -277,6 +325,9 @@ bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 void ASnowfordController::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    // Unreal calls this when focus changes and when a modal window consumes
+    // input. Losing focus is not a camera command and must not stop the
+    // director's film. The held camera state is still cleared below.
     Orders.bShiftLeft=Orders.bShiftRight=false;
     CancelOrderGesture();
     CancelDeploymentInput();
@@ -306,11 +357,13 @@ void ASnowfordController::FreeLook(float Dt)
         const FVector Projected=Look.Vector().GetSafeNormal2D();
         const FVector Forward=Projected.IsNearlyZero()?Heading:Projected;
         Pivot+=(Forward*LocalPanVelocity.X+Right*LocalPanVelocity.Y)*Step;
+        if(!LocalPanVelocity.IsNearlyZero())bPreserveDirectorGround=false;
         Pivot.X=FMath::Clamp(Pivot.X,-99900.,99900.);
         Pivot.Y=FMath::Clamp(Pivot.Y,-99900.,99900.);
     }
     FHitResult Hit;
-    if(GetWorld()->LineTraceSingleByChannel(Hit,Pivot+FVector(0,0,16000),Pivot-FVector(0,0,16000),ECC_Visibility,GroundQuery))
+    if(!bPreserveDirectorGround &&
+        GetWorld()->LineTraceSingleByChannel(Hit,Pivot+FVector(0,0,16000),Pivot-FVector(0,0,16000),ECC_Visibility,GroundQuery))
     {
         const double Level=Hit.ImpactPoint.Z+double(FMath::Max(0,Storey-1))*327.;
         Pivot.Z=Dt>0?FMath::FInterpTo(Pivot.Z,Level,Step,9.):Level;
@@ -319,7 +372,7 @@ void ASnowfordController::FreeLook(float Dt)
     // Zoom retains its calibrated elevation curve. Camera pitch can now move
     // through the horizon without changing the camera's physical height.
     const double BasePitch=bFloorPlan?-72.:SnowfordCamera::Tilt(EyeHeight)-90.;
-    Radius=EyeHeight/FMath::Max(.01,-FRotator(BasePitch,0.,0.).Vector().Z);
+    Radius=EyeHeight*ManualRadiusScale/FMath::Max(.01,-FRotator(BasePitch,0.,0.).Vector().Z);
     if(!Storey)
         if(const auto* Encounter=GetBattle())
             RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. && FVector::Dist2D(Pivot,Encounter->Zones[0].Center)<1750.));
@@ -336,6 +389,14 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     if(!ShotList.IsEmpty()){CaptureTick();return;}
     if (bAudit||bRecord) { AuditTick(DeltaSeconds);return; }
 #endif
+    const double DirectorNow=GetWorld()?GetWorld()->GetTimeSeconds():0.;
+    const bool bCameraShortcut=WasInputKeyJustPressed(EKeys::Home)||WasInputKeyJustPressed(EKeys::Zero)||
+        WasInputKeyJustPressed(EKeys::One)||WasInputKeyJustPressed(EKeys::Two)||WasInputKeyJustPressed(EKeys::Three)||
+        WasInputKeyJustPressed(EKeys::Four)||WasInputKeyJustPressed(EKeys::Five)||WasInputKeyJustPressed(EKeys::Six)||
+        WasInputKeyJustPressed(EKeys::Seven)||WasInputKeyJustPressed(EKeys::Eight)||WasInputKeyJustPressed(EKeys::Nine)||
+        WasInputKeyJustPressed(EKeys::F)||WasInputKeyJustPressed(EKeys::G)||WasInputKeyJustPressed(EKeys::H)||
+        WasInputKeyJustPressed(EKeys::J)||WasInputKeyJustPressed(EKeys::R)||WasInputKeyJustPressed(EKeys::BackSpace);
+    if(bCameraShortcut)Director.MarkPlayerActivity(DirectorNow);
     if(WasInputKeyJustPressed(EKeys::Home)||WasInputKeyJustPressed(EKeys::Zero))FocusBattle(0);
     if(WasInputKeyJustPressed(EKeys::One))FocusBattle(1);
     if(WasInputKeyJustPressed(EKeys::Four))FocusBattle(2);
@@ -346,11 +407,13 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     for(int I=0;I<10;++I)if(WasInputKeyJustPressed(Keys[I]))
     {
         MoveTo(Slots[I]);
+        ManualRadiusScale=1.;
+        bPreserveDirectorGround=false;
         EyeHeight=DesiredHeight=FMath::Clamp(-Look.Vector().Z*Radius,SnowfordCamera::Minimum,SnowfordCamera::Maximum);
         Rig->GetCameraComponent()->SetFieldOfView(62.f);
         LocalPanVelocity=FVector2D::ZeroVector;
     }
-    if(WasInputKeyJustPressed(EKeys::R)){ShowStorey((Storey+1)%4);bHallOpen=false;}
+    if(WasInputKeyJustPressed(EKeys::R)){ShowStorey((Storey+1)%4);bHallOpen=false;bPreserveDirectorGround=false;}
     if(WasInputKeyJustPressed(EKeys::Tab)) bDrawStatus=!bDrawStatus;
     if(WasInputKeyJustPressed(EKeys::BackSpace))
     {
@@ -365,7 +428,14 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
             FocusBattle(0);
         }
     }
-    FreeLook(DeltaSeconds);
+    const bool bPanHeld=IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::A) ||
+        IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::D);
+    const bool bManualHeld=bOrbit || bPanHeld || Orders.bLeft || Orders.bRight ||
+        Orders.Tool!=ECombatOrder::Auto;
+    if(bManualHeld)Director.MarkPlayerActivity(DirectorNow);
+    const bool bDirectorTicked=Director.Tick(*this,GetBattle(),DeltaSeconds,DirectorNow,
+        bDirectorEnabled && !bManualHeld);
+    if(!bDirectorTicked)FreeLook(DeltaSeconds);
 #if !UE_BUILD_SHIPPING
     if(bDeploymentTest)CheckDeploymentInput();
 #endif
@@ -620,6 +690,29 @@ void ASnowfordController::UpdateRig()
     const double Horizontal=FMath::Sqrt(FMath::Max(0.,FMath::Square(Radius)-FMath::Square(EyeHeight)));
     const FVector Back=FRotator(0.,Look.Yaw,0.).Vector()*-Horizontal;
     Rig->SetActorLocationAndRotation(Pivot+Back+FVector(0,0,EyeHeight), Look);
+}
+
+void ASnowfordController::ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bool bCut)
+{
+    if(!Rig)return;
+    bFloorPlan=false;
+    Pivot=Pose.Pivot;
+    Look=Pose.Look;
+    Look.Roll=0.f;
+    EyeHeight=FMath::Clamp(Pose.EyeHeight,SnowfordCamera::Minimum,SnowfordCamera::Maximum);
+    DesiredHeight=EyeHeight;
+    Radius=FMath::Max(Pose.Radius,EyeHeight);
+    ManualRadiusScale=Radius/EyeHeight*(-FRotator(SnowfordCamera::Tilt(EyeHeight)-90.,0.,0.).Vector().Z);
+    bPreserveDirectorGround=true;
+    LocalPanVelocity=FVector2D::ZeroVector;
+    Rig->GetCameraComponent()->SetFieldOfView(Pose.FOV);
+    if(!Storey)
+        if(const auto* Encounter=GetBattle())
+            RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. &&
+                FVector::Dist2D(Pivot,Encounter->Zones[0].Center)<1750.));
+    UpdateRig();
+    ClearSightline();
+    if(bCut && PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
 }
 
 #if WITH_EDITOR

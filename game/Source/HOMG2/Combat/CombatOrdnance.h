@@ -72,6 +72,8 @@ struct FCombatThrow
     const FVector& ReservedArea() const { return RocketAim.IsSet()?RocketAim.GetValue():End; }
     static FVector RocketScatter(FRandomStream& Stream,float Range,float Pressure,float Age,float Cloud);
     float Release=0, Flight=0, Fuse=0;
+    // Stable identity time for launch, flight and impact camera continuity.
+    float StoryStamp=0.f;
     float AimHeight=5.8f; // Snapshot target height above ground. Diagnostics may still aim at the ground.
     FVector Position=FVector::ZeroVector, Previous=FVector::ZeroVector;
     FVector Velocity=FVector::ZeroVector, Angular=FVector::ZeroVector;
@@ -107,6 +109,8 @@ struct FCombatSmoke
 {
     FVector Origin=FVector::ZeroVector;
     float Born=0;
+    int32 Owner=INDEX_NONE;
+    float StoryStamp=0.f;
     static constexpr float Lifetime=18.f;
     static constexpr float BlockThreshold=.64f;
     float Density(float Time) const
@@ -133,6 +137,13 @@ struct FCombatBlast
     FVector Normal=FVector::UpVector;
     EImpactGround Ground=EImpactGround::None;
     float CraterRadius=0.f;
+    // Presentation-only ownership preserves the causal launch -> impact chain.
+    int32 Owner=INDEX_NONE;
+    float Release=0.f;
+    float StoryStamp=0.f;
+    // Exact hostile fighters that received damage from this blast. The
+    // director uses this causal list when it follows the consequence.
+    TArray<int32> Affected;
     static constexpr float MaximumLifetime=42.f;
     float Lifetime() const {return Kind==ECombatPayload::RPG?MaximumLifetime:23.f;}
 };

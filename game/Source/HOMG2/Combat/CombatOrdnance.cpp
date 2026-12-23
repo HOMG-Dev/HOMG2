@@ -388,6 +388,7 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
     Choice.bFromPeek=F.Action==ECombatAction::Aim && Kind!=EPayload::Smoke;
     Choice.Beneficiary=Beneficiary;
     Choice.Purpose=Request;
+    Choice.StoryStamp=Time;
     Choice.Release=Time+FCombatThrow::WindupFor(Kind);
     // All targets are snapshots. An in-flight projectile never follows an actor.
     const FVector Report=Point;
@@ -763,10 +764,15 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
     if(Throw.Kind==EPayload::Smoke)
     {
         Smoke.Add({Throw.Position,Time});
+        Smoke.Last().Owner=Throw.Owner;
+        Smoke.Last().StoryStamp=Throw.StoryStamp;
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("cloud %.3f %d %.2f %.2f"),Time,Throw.Owner,Throw.Position.X*.01,Throw.Position.Y*.01);
         return;
     }
     Blasts.Add({Throw.Position,Time,Throw.Kind,Throw.ImpactNormal});
+    Blasts.Last().Owner=Throw.Owner;
+    Blasts.Last().Release=Throw.Release;
+    Blasts.Last().StoryStamp=Throw.StoryStamp;
     const int32 Side=Units[Throw.Owner].Team;
     const float Radius=BlastRadius(Throw.Kind);
     const FVector Center=Throw.Position+FVector(0,0,22);
@@ -786,6 +792,7 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
         E.Organisation=FMath::Max(0.f,E.Organisation-Stress*25.f);
         if(Distance>=Radius)continue;
         const float Damage=FCombatBlastProfile::For(Throw.Kind).PeakDamage*float(1.-Distance/Radius);
+        Blasts.Last().Affected.Add(E.Id);
         ApplyWound(E,Damage,Throw.Position,Throw.Owner);
         ++Hits;
     }
