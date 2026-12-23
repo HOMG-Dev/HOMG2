@@ -8,6 +8,7 @@ struct FSnowfordRocketSelection
 {
     int32 Heavies=0, Rounds=0, Available=0, AssignedCount=0;
     int32 Assigned=INDEX_NONE, LastShooter=INDEX_NONE;
+    float LastWallLost=-1000.f;
 };
 
 // Viewport selection is local to the player. Clearing it does not cancel a command.
@@ -26,6 +27,11 @@ struct FSnowfordOrderInput
     ECombatOrder GroundOrder() const
     {
         return Tool==EDeploymentControl::AttackOrder?ECombatOrder::Attack:ECombatOrder::Move;
+    }
+    FVector TargetWallNormal(const FCombatFighter& F) const
+    {
+        if(Aiming())return TargetingRocket()?Rocket.WallNormal:FVector::ZeroVector;
+        return F.Strike.OnWall()?F.Strike.WallNormal:FVector::ZeroVector;
     }
     TOptional<FVector> Destination(const FCombatFighter& F) const
     {

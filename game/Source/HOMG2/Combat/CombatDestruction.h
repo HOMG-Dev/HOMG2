@@ -43,6 +43,9 @@ class HOMG2_API UCombatDestructionComponent final : public UActorComponent
     GENERATED_BODY()
 public:
     UCombatDestructionComponent();
+    // Only registered building and masonry components (including their cut
+    // replacements) can be designated. Other vertical obstacles still block.
+    static FName WallTag() {return TEXT("Combat.Wall");}
     void Bind(UCombatGroundData* InAtlas,TFunctionRef<FCombatStructureProfile(const UStaticMesh&)> Classify,
               const TArray<TObjectPtr<UMaterialInterface>>& Materials);
     FCombatGeometryChange Strike(const FCombatBlast& Blast,int32 Seed,const TArray<FCombatFighter>& People);

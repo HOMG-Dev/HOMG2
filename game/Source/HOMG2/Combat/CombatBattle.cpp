@@ -1372,7 +1372,11 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
             Time,F.Id,E.Id,Haze,Accuracy,Visible,Hit,Aim.X*.01,Aim.Y*.01,F.BurstTarget.Last.X*.01,F.BurstTarget.Last.Y*.01,Blind);
     Shots.Add({F.Id,From,To,Time});
     if (!IsRunningDedicatedServer() && !IsRunningCommandlet() && !bFastForward)
-        Figures[F.Id]->Discharge(To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
+    {
+        auto* Fighter=Figures[F.Id].Get();
+        Fighter->Discharge(To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
+        Effects->Gunshot(Shots.Last(),Fighter->Muzzle(),F.Kit.IsHeavy(),Hit,Block,RoutesRef(),*ImpactGround);
+    }
     if(E.Active() && (Hit || FVector::Dist2D(To,E.Foot)<(F.Kit.IsHeavy()?440.:330.)))
     {
         E.RecordIncoming(F.Id,Time,Hit);

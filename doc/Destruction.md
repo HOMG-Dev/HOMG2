@@ -17,6 +17,8 @@
 
 ## 砖墙按局部受损
 
+`UCombatDestructionComponent::WallTag()` 标识可点选的建筑与砖石构件。替换破损表面时将标记传给程序网格。`StrikeWallAt` 按原始坐标及法线复查局部墙芯，避免原网格被替换后丢失指定任务。见[指定墙面与精度](PlayerOrders.md#指定墙面与精度)。
+
 入口为 [CombatDestruction.cpp](../game/Source/HOMG2/Combat/CombatDestruction.cpp)。每次 RPG 爆炸只在修改前的几何上选择一个直接命中的可切墙面，手雷不会推动砖墙贯通阶段。以每个构件的 `FWallSite` 为单位记录朝向、原点、受击阶段和已去除的砖格。同面邻近约半米才会累积到同一处，拐角、相邻房间和其他立面分别计数。
 
 | 同一位置有效命中 | 取材与结果 |

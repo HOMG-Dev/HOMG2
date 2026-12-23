@@ -65,6 +65,7 @@ public:
     UCombatGroundComponent();
     void Bind(UCombatGroundData* Source);
     bool Excavate(FCombatBlast& Blast,int32 RoundSeed);
+    EImpactGround SurfaceAt(const FHitResult& Contact,bool& bExcavated) const;
     void ResetGround();
     virtual void EndPlay(const EEndPlayReason::Type Reason) override;
     static FName PavedTag();

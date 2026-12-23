@@ -1,5 +1,6 @@
 #include "Combat/CombatBattle.h"
 #include "Combat/CombatGround.h"
+#include "Combat/CombatDestruction.h"
 
 #if WITH_EDITOR
 #include "Components/BoxComponent.h"
@@ -715,6 +716,84 @@ bool ACombatBattleSimulation::RunSupportTest()
     ClearOrdnance();
     Verify(!Units[3].Strike.Active(),TEXT("no player strike survives a round boundary"));
 
+    // Exercise both surfaces using the real fixed-step flight, not just the
+    // scatter sampler. Vary the encounter seed, keep the lane unobstructed.
+    const FVector FacePoint=Mark+FVector(0.,0.,520.);
+    const FVector FaceNormal(-1.,0.,0.);
+    auto CheckPlayerAccuracy=[&](bool Wall)
+    {
+        constexpr int Trials=16384;
+        const auto Target=Wall?FacePoint:Mark;
+        const auto Normal=Wall?FaceNormal:FVector::ZeroVector;
+        int Arrived=0,Near=0,Far=0,WrongFloor=0;
+        const TGuardValue<bool> QuietTrace(bTrace,false);
+        const TGuardValue<int32> OriginalSeed(Seed,Seed);
+        for(int I=0;I<Trials;++I)
+        {
+            QuietRange();
+            Seed=31007+I+(Wall?Trials:0);
+            if(!IssueRocketStrike(0,{3},Target,Normal).Valid())continue;
+            PlanSupport(0);
+            Release();
+            if(Projectiles.Num()!=1 || Units[3].Kit.Rounds!=7 || Units[3].Strike.Active())continue;
+            auto P=Projectiles[0];
+            if(P.RocketAim!=Target || !P.IsPlayerStrike() || P.bWallStrike!=Wall)continue;
+            const int Steps=FMath::CeilToInt(P.Fuse*ClockHz);
+            for(int J=0;J<Steps;++J)
+            {
+                if(!IntegrateProjectile(P,FixedStep,false))continue;
+                const double Error=FVector::Dist2D(P.Position,Target);
+                Near+=Error<=1000.;
+                Far+=Error<=2000.;
+                WrongFloor+=Wall && (FMath::Abs(P.Position.Z-Target.Z)>66. || P.ImpactNormal.Dot(Normal)<.95);
+                ++Arrived;
+                break;
+            }
+        }
+        UE_LOG(LogCombat,Display,TEXT("designation_accuracy %s samples=%d impacts=%d within10=%d within20=%d wrong_height=%d"),
+            Wall?TEXT("wall"):TEXT("ground"),Trials,Arrived,Near,Far,WrongFloor);
+        Verify(Arrived==Trials && WrongFloor==0,Wall?TEXT("upper-wall strikes make physical contact at height"):
+            TEXT("designated ground strikes reach physical terrain"));
+        Verify(FMath::Abs(double(Near)/Trials-.5)<.02 && FMath::Abs(double(Far)/Trials-.9)<.02,
+            Wall?TEXT("wall designation actual 10 m and 20 m quantiles"):TEXT("ground designation actual 10 m and 20 m quantiles"));
+    };
+    Verify(FMath::Abs(FCombatThrow::DesignatedRadius(.5)-1000.)<.01 &&
+        FMath::Abs(FCombatThrow::DesignatedRadius(.9)-2000.)<.01,TEXT("manual dispersion is calibrated independently"));
+    CheckPlayerAccuracy(false);
+
+    auto* Facade=NewObject<UBoxComponent>(this);
+    Facade->SetBoxExtent(FVector(14.,8500.,550.));
+    Facade->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    Facade->SetCollisionResponseToAllChannels(ECR_Ignore);
+    Facade->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+    Facade->SetCanEverAffectNavigation(false);
+    Facade->SetWorldLocation(FacePoint-FaceNormal*14.);
+    Facade->RegisterComponent();
+    QuietRange();
+    Verify(!IssueRocketStrike(0,{3},FacePoint,FaceNormal).Valid(),TEXT("a vertical prop is not a building"));
+    Facade->ComponentTags.Add(UCombatDestructionComponent::WallTag());
+    Verify(!CheckRocketStrike(0,{3},FacePoint,FVector::UpVector).Valid() &&
+        !CheckRocketStrike(0,{3},FacePoint+FVector(28.,0.,0.),-FaceNormal).Valid(),
+        TEXT("no striking the roof or the back side through the building"));
+    Verify(CheckRocketStrike(0,{3},FacePoint,FaceNormal).Valid() &&
+        !CheckRocketStrike(0,{3},Mark+FVector(1200.,0.,0.)).Valid(),TEXT("the target face is allowed, the ground behind it is blocked"));
+    CheckPlayerAccuracy(true);
+    QuietRange();
+    IssueRocketStrike(0,{3},FacePoint,FaceNormal);
+    PlanSupport(0);
+    const auto AimBefore=Units[3].Pending.End;
+    Units[3].Suppression=82;
+    Time+=.1f;
+    TickOrdnance();
+    Units[3].Suppression=0;
+    Time+=2.f;
+    PlanSupport(0);
+    Verify(Units[3].Strike.OnWall() && Units[3].Pending.IsPlayerStrike() &&
+        Units[3].Pending.End.Equals(AimBefore,.01),TEXT("retry preserves the picked floor and shot dispersion"));
+    Facade->DestroyComponent();
+    Release();
+    Verify(!Units[3].Strike.Active() && Unspent() && Units[3].Strike.LastWallLost==Time,
+        TEXT("destroyed target cancels at release instead of shooting the floor"));
     RangeFloor->DestroyComponent();
 
     FirePosition(true);
@@ -915,21 +994,33 @@ bool ACombatBattleSimulation::RunSupportTest()
     return Failures==0;
 }
 
+FVector ACombatBattleSimulation::ProjectilePreviewTarget() const
+{
+    const bool Soil=ProjectileView==21 || ProjectileView==23;
+    FVector Target=Soil?FVector(4200.,850.,0.):FVector(3400.,0.,0.);
+    if(ProjectileView>=20 && ProjectileView<=23 && FParse::Param(FCommandLine::Get(),TEXT("BurstView")))
+    {
+        FParse::Value(FCommandLine::Get(),TEXT("BurstX="),Target.X);
+        FParse::Value(FCommandLine::Get(),TEXT("BurstY="),Target.Y);
+    }
+    return RoutesRef().Ground(Target);
+}
+
 // Render-only fixture. The normal throw preparation, contact recheck,
 // release socket, collision and effects run unchanged in the playable world.
 void ACombatBattleSimulation::ProjectilePreviewTick()
 {
+    if(ProjectileView==25 || ProjectileView==26)return;
     if(ProjectileView>=20 && ProjectileView<=24)
     {
         if(SimFrame==4)
         {
             for(auto& U:Units)U.Action=ECombatAction::Look;
         }
-        const bool Soil=ProjectileView==21 || ProjectileView==23;
         const bool Frag=ProjectileView==22 || ProjectileView==23;
-        const FVector P=RoutesRef().Ground(Soil?FVector(4200.,850.,0.):FVector(3400.,0.,0.));
         if(SimFrame==ClockHz)
         {
+            const FVector P=ProjectilePreviewTarget();
             FCombatThrow Round;
             Round.Owner=3;
             Round.Kind=Frag?ECombatPayload::Frag:ECombatPayload::RPG;
@@ -949,7 +1040,7 @@ void ACombatBattleSimulation::ProjectilePreviewTick()
             FCombatThrow R;
             R.Kind=ECombatPayload::Frag;
             R.Owner=3;
-            R.Position=RoutesRef().Ground(P+FVector(426.,52.,0.))+FVector(0.,0.,5.);
+            R.Position=RoutesRef().Ground(ProjectilePreviewTarget()+FVector(426.,52.,0.))+FVector(0.,0.,5.);
             Detonate(R);
         }
         if(FParse::Param(FCommandLine::Get(),TEXT("GroundReveal")) && SimFrame==int32(ClockHz*2.6f))

@@ -74,6 +74,8 @@ private:
     FSnowfordOrderInput Orders;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> OrderGroundMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> OrderWallMaterial;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UDecalComponent>> OrderDecals;
     ECombatPlacement ResolveOrderTarget(const ACombatBattleSimulation& Battle,FVector2D Pixel,
@@ -84,6 +86,7 @@ private:
     void SetOrderTool(EDeploymentControl Control);
     void TargetRocket(ACombatBattleSimulation& Battle,bool bConfirm);
     void GiveOrder(FVector2D Pixel,ECombatOrder Type,TOptional<FVector> PressArea={});
+    bool TraceCommandSurface(FVector2D Pixel,FHitResult& Hit,bool AllowUpward=false) const;
     ECombatPlacement TraceCommandGround(FVector2D Pixel,FVector& Ground) const;
     void CancelDeploymentInput();
     bool ReadPointer();

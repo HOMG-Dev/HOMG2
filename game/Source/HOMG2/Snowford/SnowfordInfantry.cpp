@@ -1,7 +1,6 @@
 #include "Snowford/SnowfordInfantry.h"
 
 #include "Combat/CombatBattle.h"
-#include "Materials/MaterialInterface.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -18,9 +17,5 @@ ASnowfordInfantry::ASnowfordInfantry()
             RifleReports.Add(Sample.Object);
         }
     }
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> FlashMaterial(
-        TEXT("/Game/Maps/Snowford/Effects/M_RifleFlash"));
-    static ConstructorHelpers::FObjectFinder<UMaterialInterface> TracerMaterial(
-        TEXT("/Game/Maps/Snowford/Effects/M_RifleTrace"));
-    ConfigurePresentation(RifleReports,FlashMaterial.Object,TracerMaterial.Object);
+    ConfigureReports(RifleReports);
 }

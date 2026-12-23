@@ -334,6 +334,25 @@ int32 UCombatGroundComponent::Count() const
     return Runtime?Runtime->Stamps.Num():0;
 }
 
+EImpactGround UCombatGroundComponent::SurfaceAt(const FHitResult& Contact,bool& bExcavated) const
+{
+    bExcavated=false;
+    const auto* Mesh=Contact.GetComponent();
+    if(!Runtime || !Mesh)return EImpactGround::None;
+    // The ground may already have been replaced by a cut collision section.
+    // A road edge, a wall cap and a patch of snow can all have the same normal.
+    const auto* Layer=Runtime->Layers.FindByPredicate([Mesh](const FGroundLayer& L){return L.Contains(Mesh);});
+    if(!Layer)return EImpactGround::None;
+    const auto Kind=EImpactGround(Layer->Source->Surface);
+    for(const auto& C:Runtime->Stamps)
+        if(C.Surface==Kind && C.Disturbs(Contact.ImpactPoint) && C.Distance(Contact.ImpactPoint)<1.06)
+        {
+            bExcavated=true;
+            break;
+        }
+    return Kind;
+}
+
 bool UCombatGroundComponent::Excavate(FCombatBlast& Blast,int32 RoundSeed)
 {
     if(!Data || !Runtime || Blast.Kind==ECombatPayload::Smoke)return false;

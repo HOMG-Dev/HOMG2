@@ -8,6 +8,13 @@
 class ACombatBattleSimulation;
 class UCombatBlastVolume;
 class UTextureRenderTargetVolume;
+class UCombatGroundComponent;
+class UTexture2D;
+class UInstancedStaticMeshComponent;
+class UDecalComponent;
+struct FCombatFireState;
+struct FCombatShot;
+struct FCombatRouteProvider;
 class UMaterialInterface;
 class UStaticMeshComponent;
 class UPointLightComponent;
@@ -23,8 +30,19 @@ public:
     UCombatEffectsComponent();
     virtual void BeginPlay() override;
     void Update(const ACombatBattleSimulation& Sim);
+    // Standalone playback shares the presentation with the battle simulation.
+    void UpdateBlasts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind);
     void Report(ECombatPayload Kind,FVector Position,bool bImpact);
     void Bounce(FVector Position,float Speed,bool Hard);
+    // Map surface colour is sampled in the shader, including on a cooked build.
+    void SetGroundColour(UTexture2D* Map,float SpanCm);
+    void SetBlastSmokeAppearance(float Width,float Rise,float Density)
+    {
+        BlastSmokeShape=FVector2f(FMath::Clamp(Width,.60f,1.f),FMath::Clamp(Rise,.55f,1.f));
+        BlastSootDensity=FMath::Clamp(Density,.60f,1.80f);
+    }
+    void Gunshot(const FCombatShot& Shot,FVector Muzzle,bool Heavy,bool BodyHit,const FHitResult& Block,
+        const FCombatRouteProvider& Routes,const UCombatGroundComponent& Ground);
     void Reset();
     void CollapseDust(const FBox& Bounds,float Now) { StructuralDust.Emplace(Bounds,Now); }
 private:
@@ -39,7 +57,8 @@ private:
     TObjectPtr<UMaterialInterface> RefractionMaterial;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> WaveShells;
-    void RenderPressureFronts(const ACombatBattleSimulation& Sim,float Now);
+    void RenderPressureFronts(TConstArrayView<FCombatBlast> Blasts,float Now);
+    void RenderImpactLights(TConstArrayView<FCombatBlast> Blasts,float Now);
     UPROPERTY()
     TObjectPtr<UMaterialInterface> ImpactMaterial;
     UPROPERTY()
@@ -49,7 +68,35 @@ private:
     // Periodic detail is built once per encounter, shared by every blast.
     UPROPERTY(Transient)
     TObjectPtr<UTextureRenderTargetVolume> ImpactEddies;
-    void RenderImpacts(const ACombatBattleSimulation& Sim,float Now);
+    void RenderImpacts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind);
+    void LoadGunEffects();
+    void PrimeGunEffects();
+    void RenderGunEffects(const ACombatBattleSimulation& Sim,float Now);
+    void ResetGunEffects();
+    UPROPERTY()
+    TObjectPtr<UTexture2D> GroundColour;
+    float GroundSpan=0.f;
+    FVector2f BlastSmokeShape=FVector2f(1.f,1.f);
+    float BlastSootDensity=1.f;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> PowderMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> FleckMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> GlintMaterial;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> StrikeMaterial;
+    UPROPERTY()
+    TObjectPtr<UStaticMesh> FleckMesh;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UStaticMeshComponent>> Powder;
+    UPROPERTY(Transient)
+    TObjectPtr<UInstancedStaticMeshComponent> Glints;
+    UPROPERTY(Transient)
+    TObjectPtr<UInstancedStaticMeshComponent> Flecks;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UDecalComponent>> Strikes;
+    TSharedPtr<FCombatFireState> GunFX;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> Plumes;
     UPROPERTY()
