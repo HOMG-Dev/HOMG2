@@ -6,7 +6,7 @@ enum class ECombatPlacement : uint8;
 
 enum class EDeploymentControl : uint8
 {
-    None, Panel, Soldier, Roster, Locate, Undo, Restore, Start, Objective, MoveOrder, AttackOrder, ReleaseOrder
+    None, Panel, Soldier, Roster, Locate, Undo, Restore, Start, Objective, MoveOrder, AttackOrder, ReleaseOrder, RocketOrder, CancelRocket
 };
 
 struct FDeploymentTarget

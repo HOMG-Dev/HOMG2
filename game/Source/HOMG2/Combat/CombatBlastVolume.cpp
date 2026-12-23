@@ -6,24 +6,86 @@
 #include "Components/DecalComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/DirectionalLight.h"
+#include "Engine/Texture2D.h"
 #include "Engine/TextureRenderTargetVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 #include "ImpactVolume.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 namespace
 {
 FImpactDomain Domain(FIntVector Cells,const FImpactEnvironment& Env,float Age)
 {
     const float Scale=Env.Scale;
-    const float Width=Scale*(9.2f+5.5f*(1.f-FMath::Exp(-2.2f*Age)))+Age*.75f;
+    // Preserve cell size during the launch, then open headroom and leave
+    // room for the slower ground dust. Backtracing stays in metres.
+    const float LaunchWidth=9.2f+7.35f*(1.f-FMath::Exp(-10.5f*Age));
+    const float Width=Scale*(LaunchWidth+4.4f*FMath::SmoothStep(.32f,2.8f,Age))+Age*.88f;
     const float Cell=Width/Cells.X;
     const FVector3f Center=Env.Wind*(Age*(.46f+.24f*FMath::SmoothStep(0.f,15.f,Age)));
     return {FVector3f(Center.X-Width*.5f,Center.Y-Width*.5f,-1.1f-Cell*2.f),Cell};
 }
 
 FLinearColor VectorColor(FVector3f V){return FLinearColor(V.X,V.Y,V.Z,1.f);}
+
+struct FImpactGridBudget
+{
+    FIntVector Cells;
+    const TCHAR* Tier;
+};
+
+FImpactGridBudget GridForViewDistance(bool Large,float DistanceCm)
+{
+    // At these distances the smoke occupies fewer screen pixels, so reducing
+    // the voxel count preserves its silhouette while lowering both the GPU
+    // solver workload and the three persistent 3D textures per impact.
+    if(DistanceCm>=60000.f)
+        return {Large?FIntVector(56,56,48):FIntVector(40,40,36),TEXT("Far")};
+    if(DistanceCm>=30000.f)
+        return {Large?FIntVector(72,72,60):FIntVector(48,48,42),TEXT("Mid")};
+    return {Large?FIntVector(96,96,80):FIntVector(64,64,56),TEXT("Near")};
+}
+
+FImpactGridBudget GridForCurrentViewDistance(bool Large,float DistanceCm,FIntVector Current)
+{
+    const FIntVector Near=Large?FIntVector(96,96,80):FIntVector(64,64,56);
+    const FIntVector Mid=Large?FIntVector(72,72,60):FIntVector(48,48,42);
+    const FIntVector Far=Large?FIntVector(56,56,48):FIntVector(40,40,36);
+    if(Current==Near)
+        return DistanceCm>=63000.f?FImpactGridBudget{Far,TEXT("Far")}:
+            DistanceCm>=31000.f?FImpactGridBudget{Mid,TEXT("Mid")}:
+                FImpactGridBudget{Near,TEXT("Near")};
+    if(Current==Mid)
+        return DistanceCm<27000.f?FImpactGridBudget{Near,TEXT("Near")}:
+            DistanceCm>=63000.f?FImpactGridBudget{Far,TEXT("Far")}:
+                FImpactGridBudget{Mid,TEXT("Mid")};
+    if(Current==Far)
+        return DistanceCm<27000.f?FImpactGridBudget{Near,TEXT("Near")}:
+            DistanceCm<57000.f?FImpactGridBudget{Mid,TEXT("Mid")}:
+                FImpactGridBudget{Far,TEXT("Far")};
+    return GridForViewDistance(Large,DistanceCm);
+}
+
+bool IsGridPromotion(FIntVector Current,FIntVector Desired)
+{
+    return Desired.X>=Current.X && Desired.Y>=Current.Y && Desired.Z>=Current.Z && Desired!=Current;
+}
+
+float DistanceToView(UWorld* World,const FVector& Origin)
+{
+    if(!World)return 0.f;
+    APlayerController* Controller=World->GetFirstPlayerController();
+    if(!Controller)return 0.f; // Keep full detail when no player view is available.
+    FVector ViewLocation;
+    FRotator ViewRotation;
+    Controller->GetPlayerViewPoint(ViewLocation,ViewRotation);
+    return FVector::Distance(ViewLocation,Origin);
+}
 
 UTextureRenderTargetVolume* CreateGrid(UObject* Outer,FIntVector Size)
 {
@@ -57,6 +119,51 @@ void SampleTerrain(UWorld* World,FImpactEnvironment& Scene,const FVector& Origin
     }
 }
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCombatImpactSmokeLODTest,"HOMG2.FX.ImpactSmokeLOD",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FCombatImpactSmokeLODTest::RunTest(const FString& Parameters)
+{
+    const auto Check=[this](bool Large,float Distance,FIntVector Expected,const TCHAR* Label)
+    {
+        const FIntVector Actual=GridForViewDistance(Large,Distance).Cells;
+        TestTrue(Label,Actual==Expected);
+    };
+    Check(true,29999.f,FIntVector(96,96,80),TEXT("RPG close retains full grid"));
+    Check(true,30000.f,FIntVector(72,72,60),TEXT("RPG mid selects medium grid"));
+    Check(true,60000.f,FIntVector(56,56,48),TEXT("RPG far selects low grid"));
+    TestTrue(TEXT("RPG near grid leaves a gap before the mid-tier transition"),
+        GridForCurrentViewDistance(true,30500.f,FIntVector(96,96,80)).Cells==FIntVector(96,96,80));
+    TestTrue(TEXT("RPG near grid moves to mid beyond the first threshold"),
+        GridForCurrentViewDistance(true,31000.f,FIntVector(96,96,80)).Cells==FIntVector(72,72,60));
+    TestTrue(TEXT("RPG mid grid needs to return below its hysteresis band to promote"),
+        GridForCurrentViewDistance(true,27500.f,FIntVector(72,72,60)).Cells==FIntVector(72,72,60));
+    TestTrue(TEXT("RPG mid grid promotes near below the lower threshold"),
+        GridForCurrentViewDistance(true,26900.f,FIntVector(72,72,60)).Cells==FIntVector(96,96,80));
+    TestTrue(TEXT("RPG mid grid waits before demoting to far"),
+        GridForCurrentViewDistance(true,62000.f,FIntVector(72,72,60)).Cells==FIntVector(72,72,60));
+    TestTrue(TEXT("RPG mid grid demotes to far above the upper threshold"),
+        GridForCurrentViewDistance(true,63000.f,FIntVector(72,72,60)).Cells==FIntVector(56,56,48));
+    TestTrue(TEXT("RPG far grid waits before promoting to mid"),
+        GridForCurrentViewDistance(true,57500.f,FIntVector(56,56,48)).Cells==FIntVector(56,56,48));
+    TestTrue(TEXT("RPG far grid promotes to mid below the upper threshold"),
+        GridForCurrentViewDistance(true,56900.f,FIntVector(56,56,48)).Cells==FIntVector(72,72,60));
+    TestTrue(TEXT("RPG promotes the live grid after a far camera approaches"),
+        IsGridPromotion(FIntVector(56,56,48),FIntVector(72,72,60)));
+    TestTrue(TEXT("RPG can promote directly from far to close"),
+        IsGridPromotion(FIntVector(56,56,48),FIntVector(96,96,80)));
+    TestTrue(TEXT("RPG near grid can demote when the camera pulls past the far threshold"),
+        GridForCurrentViewDistance(true,63000.f,FIntVector(96,96,80)).Cells==FIntVector(56,56,48));
+    Check(false,29999.f,FIntVector(64,64,56),TEXT("Fragment close retains full grid"));
+    Check(false,30000.f,FIntVector(48,48,42),TEXT("Fragment mid selects medium grid"));
+    Check(false,60000.f,FIntVector(40,40,36),TEXT("Fragment far selects low grid"));
+    TestTrue(TEXT("Fragment promotes the live grid after a far camera approaches"),
+        IsGridPromotion(FIntVector(40,40,36),FIntVector(48,48,42)));
+    return true;
+}
+#endif
 
 UCombatBlastVolume::UCombatBlastVolume()
 {
@@ -97,6 +204,54 @@ void UCombatBlastVolume::ReleaseBlast()
     Embers.Reset();
     if(Residue)Residue->SetVisibility(false);
     Chips.Reset();
+    Sprays.Reset();
+}
+
+void UCombatBlastVolume::ReleaseResampleSources()
+{
+    if(!bGridResamplePending || !GridResampleFence.IsFenceComplete())return;
+    RetiredAir=nullptr;
+    RetiredMedium=nullptr;
+    RetiredFlowLight=nullptr;
+    bGridResamplePending=false;
+}
+
+void UCombatBlastVolume::UpdateGridForView(float DistanceCm)
+{
+    if(!Scene || IsFree())return;
+    ReleaseResampleSources();
+    const bool Large=Scene->Scale>.8f;
+    const FImpactGridBudget Desired=GridForCurrentViewDistance(Large,DistanceCm,Grid);
+    if(Grid==Desired.Cells || bGridResamplePending)return;
+
+    const FIntVector PreviousSize=Grid;
+    const FImpactDomain PreviousDomain=Domain(PreviousSize,*Scene,Integrated);
+    const FImpactDomain NextDomain=Domain(Desired.Cells,*Scene,Integrated);
+    auto* NextAir=CreateGrid(this,Desired.Cells);
+    auto* NextMedium=CreateGrid(this,Desired.Cells);
+    auto* NextFlow=CreateGrid(this,Desired.Cells);
+    if(!ImpactVolume::Resample(Air,Medium,FlowLight,NextAir,NextMedium,NextFlow,PreviousDomain,NextDomain))
+    {
+        NextAir->MarkAsGarbage();
+        NextMedium->MarkAsGarbage();
+        NextFlow->MarkAsGarbage();
+        return;
+    }
+    RetiredAir=Air;
+    RetiredMedium=Medium;
+    RetiredFlowLight=FlowLight;
+    Air=NextAir;
+    Medium=NextMedium;
+    FlowLight=NextFlow;
+    Grid=Desired.Cells;
+    Display->SetTextureParameterValue(TEXT("FlowLight"),FlowLight);
+    Display->SetTextureParameterValue(TEXT("Velocity"),Air);
+    Display->SetTextureParameterValue(TEXT("Gas"),Medium);
+    GridResampleFence.BeginFence();
+    bGridResamplePending=true;
+    const double PersistentMiB=double(Grid.X)*Grid.Y*Grid.Z*3.*8./(1024.*1024.);
+    UE_LOG(LogCombat,Display,TEXT("SmokeGrid adjusted from=%dx%dx%d to=%s view=%.0fm cells=%dx%dx%d persistent~%.2fMiB"),
+        PreviousSize.X,PreviousSize.Y,PreviousSize.Z,Desired.Tier,DistanceCm*.01,Grid.X,Grid.Y,Grid.Z,PersistentMiB);
 }
 
 void UCombatBlastVolume::Prime(UMaterialInterface* Material,UStaticMesh* Shell,UTextureRenderTargetVolume* Eddies)
@@ -128,10 +283,15 @@ void UCombatBlastVolume::Prime(UMaterialInterface* Material,UStaticMesh* Shell,U
     SetVisibility(false);
 }
 
-void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind)
+void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTexture2D* GroundColour,float GroundSpan,
+    FVector2f SmokeShape,float SootDensity)
 {
     const bool Large=B.Kind==ECombatPayload::RPG;
-    const FIntVector Desired=Large?FIntVector(96,96,80):FIntVector(64,64,56);
+    const float ViewDistance=DistanceToView(GetWorld(),B.Origin);
+    const FImpactGridBudget Budget=GridForViewDistance(Large,ViewDistance);
+    const FIntVector Desired=Budget.Cells;
+    if(bGridResamplePending && Grid!=Desired)GridResampleFence.Wait();
+    ReleaseResampleSources();
 #if WITH_EDITOR
     ProbeStep=0;
 #endif
@@ -153,9 +313,19 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind)
     Lifetime=B.Lifetime();
     Scene->Seed=FMath::Fmod(float(Origin.X*.021+Origin.Y*.0073+Born*2.9),157.f);
     Scene->Scale=Large?1.f:.58f;
+    Scene->SmokeShape=SmokeShape;
     Scene->Wind=FVector3f(Wind*.01);
     Scene->Normal=FVector3f(B.Normal.GetSafeNormal());
-    Scene->Dust=Large?1.f:1.25f;
+    const bool Soil=B.Ground==EImpactGround::Soil;
+    const bool Paved=B.Ground==EImpactGround::Pavement;
+    Scene->Dust=(Large?1.f:1.21f)*(Soil?1.27f:Paved?.95f:.84f);
+    const bool SampleMap=Soil && GroundColour && GroundSpan>0 &&
+        FMath::Max(FMath::Abs(Origin.X),FMath::Abs(Origin.Y))<.5*GroundSpan;
+    if(SampleMap)Display->SetTextureParameterValue(TEXT("Terrain"),GroundColour);
+    Display->SetVectorParameterValue(TEXT("GroundSample"),SampleMap?
+        FLinearColor(.5+Origin.X/GroundSpan,.5+Origin.Y/GroundSpan,1.f):FLinearColor(.5f,.5f,0.f));
+    Display->SetScalarParameterValue(TEXT("SurfaceKind"),float(B.Ground));
+    Display->SetScalarParameterValue(TEXT("SootDensityScale"),SootDensity);
     Scene->ToSun=FVector3f(.85f,.21f,.48f);
     for(TActorIterator<ADirectionalLight> It(GetWorld());It;++It)
     {
@@ -166,6 +336,7 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind)
     const double SamplingStart=FPlatformTime::Seconds();
     SampleTerrain(GetWorld(),*Scene,Origin);
     UE_LOG(LogCombat,Verbose,TEXT("Impact surfaces %.3f ms"),(FPlatformTime::Seconds()-SamplingStart)*1000.);
+    LaunchSprays(B);
     Scatter(B);
     Ignite(B);
     Display->SetVectorParameterValue(TEXT("Sun"),VectorColor(Scene->ToSun));
@@ -173,12 +344,15 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind)
     Display->SetScalarParameterValue(TEXT("Seed"),Scene->Seed);
     Display->SetScalarParameterValue(TEXT("SizeFactor"),Scene->Scale);
     SetVisibility(true);
-    UE_LOG(LogCombat,Verbose,TEXT("SmokeGrid %dx%dx%d life=%.1f origin=%s"),Grid.X,Grid.Y,Grid.Z,Lifetime,*Origin.ToString());
+    const double PersistentMiB=double(Grid.X)*Grid.Y*Grid.Z*3.*8./(1024.*1024.);
+    UE_LOG(LogCombat,Display,TEXT("SmokeGrid tier=%s view=%.0fm cells=%dx%dx%d persistent~%.2fMiB life=%.1f origin=%s"),
+        Budget.Tier,ViewDistance*.01,Grid.X,Grid.Y,Grid.Z,PersistentMiB,Lifetime,*Origin.ToString());
 }
 
 void UCombatBlastVolume::Simulate(float Age)
 {
     if(!Scene || IsFree())return;
+    UpdateGridForView(DistanceToView(GetWorld(),Origin));
     UpdateChips(Age);
     UpdateSparks(Age);
     // Resolve early jets at 60 Hz. Cooler, slow gas can take longer steps.
@@ -193,7 +367,8 @@ void UCombatBlastVolume::Simulate(float Age)
         if(Integrated+Dt>Target+.0001f)break;
         const FImpactDomain Old=Domain(Grid,*Scene,Integrated);
         Integrated+=Dt;
-        Steps.Add({Old,Domain(Grid,*Scene,Integrated),Integrated,Dt});
+        auto& Step=Steps.Add_GetRef({Old,Domain(Grid,*Scene,Integrated),Integrated,Dt,{}});
+        if(Integrated<2.1f)SampleSprays(Step);
     }
     if(!Steps.IsEmpty())ImpactVolume::Advance(Air,Medium,FlowLight,*Scene,MoveTemp(Steps),Reset);
     const auto Box=Domain(Grid,*Scene,Integrated);
@@ -210,10 +385,29 @@ void UCombatBlastVolume::Simulate(float Age)
     Display->SetScalarParameterValue(TEXT("Fade"),Fade);
 #if WITH_EDITOR
     static const bool Inspect=FParse::Param(FCommandLine::Get(),TEXT("BlastInspect"));
-    constexpr float Samples[]={.05f,.18f,.5f,1.f,2.f,4.f,6.f,10.f,14.f,18.f,22.f,26.f,30.f,35.f,40.f,41.8f};
+    constexpr float Samples[]={.05f,.11f,.18f,.30f,.5f,.75f,1.f,1.25f,1.5f,1.75f,2.f,4.f,6.f,10.f,14.f,18.f,22.f,26.f,30.f,35.f,40.f,41.8f};
     if(Inspect && ProbeStep<UE_ARRAY_COUNT(Samples) && Age>=Samples[ProbeStep])
     {
-        ImpactVolume::Probe(Medium,Box,Age,Fade);
+        ImpactVolume::Probe(Medium,Air,Box,Age,Fade,Born,Scene->Scale);
+        if(Age<=2.1f)
+        {
+            int32 Thrown=0,Descending=0,Contacts=0;
+            double LandingRadius=0.;
+            for(const auto& Chip:Chips)
+            {
+                if(Chip.Kick.IsNearlyZero())continue;
+                ++Thrown;
+                if(Chip.FirstContact>=0.f)
+                {
+                    ++Contacts;
+                    LandingRadius=FMath::Max(LandingRadius,FVector::Dist2D(Chip.Contact,Origin)*.01);
+                }
+                else if(Chip.V.Z+Chip.Kick.Z*Chip.Resistance*FMath::Exp(-Chip.Resistance*(GritTime-Chip.Delay))<0.)
+                    ++Descending;
+            }
+            UE_LOG(LogCombat,Display,TEXT("ImpactDebris t=%.2f born=%.4f launched=%d descending=%d contacts=%d radius=%.2f"),
+                Age,Born,Thrown,Descending,Contacts,LandingRadius);
+        }
         ++ProbeStep;
     }
 #endif
@@ -223,8 +417,16 @@ void UCombatEffectsComponent::BeginPlay()
 {
     Super::BeginPlay();
     if(!ImpactVolume::Available() || !ImpactMaterial || !ImpactBox)return;
+#if WITH_EDITOR
+    // The preview and PIE start with all effect meshes hidden. Request the
+    // shaders during deployment so a cold first hit still shows its launch.
+    for(auto* Material:{ImpactMaterial.Get(),FlowMaterial.Get(),RefractionMaterial.Get(),CloudMaterial.Get(),
+        PowderMaterial.Get(),GlintMaterial.Get(),FleckMaterial.Get(),StrikeMaterial.Get()})
+        if(Material && !Material->IsComplete())Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
+#endif
     ImpactEddies=CreateGrid(this,FIntVector(96,96,96));
     ImpactVolume::BuildEddies(ImpactEddies);
+    PrimeGunEffects();
 #if WITH_EDITOR
     if(FParse::Param(FCommandLine::Get(),TEXT("BlastInspect")))ImpactVolume::ProbeEddies(ImpactEddies);
 #endif
@@ -234,16 +436,16 @@ void UCombatEffectsComponent::BeginPlay()
     ImpactVolumes.Add(Volume);
 }
 
-void UCombatEffectsComponent::RenderImpacts(const ACombatBattleSimulation& Sim,float Now)
+void UCombatEffectsComponent::RenderImpacts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind)
 {
     if(!ImpactEddies)return;
     for(auto& Slot:ImpactVolumes)
     {
         if(Slot->IsFree())continue;
-        if(!Sim.Blasts.ContainsByPredicate([&](const auto& B){return Slot->Matches(B) && Now-B.Born<B.Lifetime();}))
+        if(!Blasts.ContainsByPredicate([&](const auto& B){return Slot->Matches(B) && Now-B.Born<B.Lifetime();}))
             Slot->ReleaseBlast();
     }
-    for(const auto& B:Sim.Blasts)
+    for(const auto& B:Blasts)
     {
         const float Age=Now-B.Born;
         if(Age>=B.Lifetime())continue;
@@ -258,7 +460,7 @@ void UCombatEffectsComponent::RenderImpacts(const ACombatBattleSimulation& Sim,f
                 Volume->RegisterComponent();
                 Current=&ImpactVolumes.Add_GetRef(Volume);
             }
-            (*Current)->ActivateBlast(B,Sim.Wind);
+            (*Current)->ActivateBlast(B,Wind,GroundColour,GroundSpan,BlastSmokeShape,BlastSootDensity);
         }
         (*Current)->Simulate(Age);
     }

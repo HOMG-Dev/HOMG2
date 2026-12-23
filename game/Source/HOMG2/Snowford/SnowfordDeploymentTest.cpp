@@ -7,6 +7,9 @@
 #include "UnrealClient.h"
 #if WITH_EDITOR
 #include "AssetCompilingManager.h"
+#include "Combat/CombatEffectsComponent.h"
+#include "Combat/CombatGround.h"
+#include "Snowford/SnowfordBattle.h"
 #endif
 
 FVector2D ASnowfordHUD::TestPoint(FDeploymentTarget Target) const
@@ -79,7 +82,8 @@ void ASnowfordController::CheckDeploymentInput()
     int32 ViewIndex=INDEX_NONE;
     if(FParse::Value(FCommandLine::Get(),TEXT("ProjectileView="),ViewIndex))
     {
-        const FString Out=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/SupportUse/Frames"));
+        FString Out=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/SupportUse/Frames"));
+        FParse::Value(FCommandLine::Get(),TEXT("ProjectileFramesDir="),Out);
         if(Frame==1)IFileManager::Get().MakeDirectory(*Out,true);
         if(Frame==50)
         {
@@ -172,6 +176,34 @@ void ASnowfordController::CheckDeploymentInput()
             Distance=FMath::Lerp(Grenade?1110.:1690.,Grenade?393.:746.,Zoom);
             if(ViewIndex==24){Centre=FVector(3600.,22.,6.);Distance=1120.;Look=FRotator(-65.,-90.,0.);}
         }
+        const bool TestGun=ViewIndex==25 || ViewIndex==26;
+        if(TestGun)
+        {
+            // Actual scene traces, no injected contact points or material IDs.
+            // The first single shot is followed by four close hits. A separate
+            // sky miss and a body hit must not generate ground debris.
+            const bool Road=ViewIndex==26;
+            Centre=Road?FVector(3400.,0.,39.):FVector(4200.,850.,42.);
+            Look=FRotator(-32.,-103.,0.);
+            Distance=Road?408.:508.;
+            auto* Battle=CastChecked<ASnowfordBattle>(B);
+            const auto* Map=Battle->CreateRouteProvider();
+            constexpr int32 Frames[]={60,113,118,122,127,161,165};
+            const FVector2D Offset[]={{-46.,-1.},{-108.,16.},{-15.,-27.},{68.,12.},{117.,-11.},{0.,0.},{0.,0.}};
+            for(int I=0;I<UE_ARRAY_COUNT(Frames);++I)
+            {
+                if(Age!=Frames[I]*Scale)continue;
+                const auto Point=Map->Ground(Centre+FVector(Offset[I],0.));
+                const FVector Start=Point+FVector(-1170.,253.,230.);
+                const FVector End=I>=5?Start+FVector(0.,0.,900.):Point+(Point-Start)*.05;
+                FHitResult Hit;
+                const bool Blocked=!Map->Sees(Start,End,&Hit);
+                auto* FX=B->FindComponentByClass<UCombatEffectsComponent>();
+                auto* Ground=B->FindComponentByClass<UCombatGroundComponent>();
+                Check(FX && Ground && Blocked==(I<5),TEXT("gun effect contact"));
+                if(FX && Ground)FX->Gunshot({0,Start,Blocked?Hit.ImpactPoint:End,B->Time},Start,I>1,I==6,Hit,*Map,*Ground);
+            }
+        }
         // Optional side light for comparing the same impact from different
         // azimuths. Only the review camera changes, never the light or seed.
         float PlumeYaw=0.f;
@@ -218,6 +250,30 @@ void ASnowfordController::CheckDeploymentInput()
             Distance=321.;
             Look=FRotator(-16.,-87.,0.);
         }
+        // Hold a fixed world-space camera for comparing the same initial
+        // impulse and the return of the debris in plan and elevation.
+        const bool BurstView=ViewIndex>=20 && ViewIndex<=23 && FParse::Param(FCommandLine::Get(),TEXT("BurstView"));
+        if(BurstView)
+        {
+            const bool Earth=ViewIndex==21 || ViewIndex==23;
+            const float Size=ViewIndex>=22?.62f:1.f;
+            float Angle=35.f,Heading=-108.f,Range=2210.f;
+            FParse::Value(FCommandLine::Get(),TEXT("BurstAngle="),Angle);
+            FParse::Value(FCommandLine::Get(),TEXT("PlumeYaw="),Heading);
+            FParse::Value(FCommandLine::Get(),TEXT("BurstRange="),Range);
+            Look=FRotator(-FMath::Clamp(Angle,3.f,89.f),Heading,0.);
+            Centre=Earth?FVector(4200.,850.,16.):FVector(3400.,0.,20.);
+            // Keep the pre-impact elevation even after the crater is cut.
+            float Coordinate=0.f;
+            if(FParse::Value(FCommandLine::Get(),TEXT("BurstX="),Coordinate) ||
+               FParse::Value(FCommandLine::Get(),TEXT("BurstY="),Coordinate))
+            {
+                if(Frame==1)TestPosition=B->ProjectilePreviewTarget();
+                Centre=TestPosition+FVector(0.,0.,16.);
+            }
+            Centre.Z+=Size*452.*FMath::Cos(FMath::DegreesToRadians(Angle));
+            Distance=Size*Range;
+        }
         Pivot=Centre;
         Radius=Distance;
         EyeHeight=DesiredHeight=-Look.Vector().Z*Distance;
@@ -259,9 +315,13 @@ void ASnowfordController::CheckDeploymentInput()
             if(Quick)Sample=(Age>=56 && Age<=82 && Age%2==0) || Age==100 || Age==170 || Age==240 || Age==305 || Age==348;
             if(Slow)Sample=Age>=224 && Age<348;
         }
-        if(Age>=Begin && Age<Count && Sample && !FScreenshotRequest::IsScreenshotRequested())
+        if(BurstView)Sample=!Quick || (Age>=60 && Age<100 && Age%2==0) || Age%10==0;
+        if(TestGun)Sample=Age>=42*Scale && Age<192*Scale && (!Quick || Age%3==0);
+        const int32 EndFrame=TestGun?192*Scale:BurstView?(Quick?220:288)*Scale:
+            ViewIndex>=20 && ViewIndex<=24?(Slow?350:360):Count+2;
+        if(Age>=Begin && Age<Count && Age<EndFrame && Sample && !FScreenshotRequest::IsScreenshotRequested())
             FScreenshotRequest::RequestScreenshot(Out/FString::Printf(TEXT("FX%d_%04d.png"),ViewIndex,Age),false,false);
-        if(Age>=(ViewIndex>=20 && ViewIndex<=24?(Slow?350:360):Count+2) && !FScreenshotRequest::IsScreenshotRequested())
+        if(Age>=EndFrame && !FScreenshotRequest::IsScreenshotRequested())
         {
             UE_LOG(LogCombat,Display,TEXT("Projectile clip %d complete %.2f"),ViewIndex,Seconds);
             FPlatformMisc::RequestExit(false);

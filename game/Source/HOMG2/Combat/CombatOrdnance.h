@@ -5,7 +5,38 @@
 enum class ECombatRole : uint8 { Infantry, Heavy };
 enum class ECombatPayload : uint8 { Frag, Smoke, RPG };
 enum class EImpactGround : uint8 { None, Soil, Pavement, Dressing };
-enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate };
+enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike };
+
+// A surface designation is independent of both a unit's movement order and any
+// particular throw animation. It can survive a cancelled windup, never a launch.
+enum class ERocketCheck : uint8
+{
+    Unavailable, Empty, Assigned, NoGround, WallGone, TooClose, TooFar, Blocked, Friendly, Clear
+};
+
+struct FCombatRocketChoice
+{
+    ERocketCheck Check=ERocketCheck::Unavailable;
+    int32 Shooter=INDEX_NONE;
+    double Distance=0.;
+    FVector WallNormal=FVector::ZeroVector;
+    bool Valid() const { return Check==ERocketCheck::Clear && Shooter!=INDEX_NONE; }
+};
+
+struct FCombatRocketTask
+{
+    static constexpr double MinRange=2450., MaxRange=32000.;
+    TOptional<FVector> Target;
+    // Zero means ground. A wall retains both the picked elevation and facing
+    // even if a new procedural mesh replaces the original facade.
+    FVector WallNormal=FVector::ZeroVector;
+    bool OnWall() const { return Active() && !WallNormal.IsZero(); }
+    int32 SpreadSeed=0;
+    float LastWallLost=-1000.f;
+    ERocketCheck Lane=ERocketCheck::Clear;
+    float LastLaunch=-1000.f;
+    bool Active() const { return Target.IsSet(); }
+};
 
 // Gameplay damage and how much terrain it can disturb are separate properties.
 // Footprint is derived from the integrated blast strength, not just peak damage.
@@ -69,7 +100,10 @@ struct FCombatThrow
     // along the chosen launch ray. Neither one steers the body after release.
     TOptional<FVector> RocketAim;
     bool bAimThroughSmoke=false;
+    bool bWallStrike=false;
+    FVector DesignatedSight() const {return ReservedArea()+FVector(0.,0.,bWallStrike?0.:90.);}
     const FVector& ReservedArea() const { return RocketAim.IsSet()?RocketAim.GetValue():End; }
+    static double DesignatedRadius(double Sample);
     static FVector RocketScatter(FRandomStream& Stream,float Range,float Pressure,float Age,float Cloud);
     float Release=0, Flight=0, Fuse=0;
     // Stable identity time for launch, flight and impact camera continuity.
@@ -88,7 +122,9 @@ struct FCombatThrow
     static float DamageRadiusFor(ECombatPayload Payload){return FCombatBlastProfile::For(Payload).Radius;}
     static float WindupFor(ECombatPayload Payload){return Payload==ECombatPayload::RPG?.86f:.68f;}
     bool IsRocket() const {return Kind==ECombatPayload::RPG;}
-    double Radius() const {return IsRocket()?5.8:Kind==ECombatPayload::Smoke?4.7:4.1;}
+    bool IsPlayerStrike() const {return IsRocket() && Purpose==ECombatRequest::PlayerStrike;}
+    static constexpr double RocketRadius=5.8;
+    double Radius() const {return IsRocket()?RocketRadius:Kind==ECombatPayload::Smoke?4.7:4.1;}
     double GroundOffset() const {return IsRocket()?AimHeight:10.;}
     float Arrival() const {return Release+(IsRocket()?Flight:Fuse);}
     void Launch(FVector Origin,float Seconds,double Gravity);

@@ -157,12 +157,21 @@ def ordnance_metrics(events, shots):
     # every fighter, including a casualty, retains the unspent balance.
     remaining = {unit: stock.copy() for unit, stock in expected.items()}
     pending, finals, arrivals = {}, {}, {}
+    designations = {}
     rockets, impacts, bounces = {}, {}, Counter()
     total_bounces = expired = 0
     deviations = []
     releases, cancelled, reasons, screens_released = Counter(), Counter(), Counter(), Counter()
     for name, *a in events:
-        if name == 'inventory_end':
+        if name == 'strike_order':
+            unit = int(a[1])
+            assert unit not in designations and remaining[unit]['rpg'] > 0, a
+            designations[unit] = tuple(map(float, a[2:4]))
+        elif name == 'strike_cancel':
+            assert designations.pop(int(a[1]), None) is not None, a
+        elif name == 'rpg_plan' and int(a[1]) in designations:
+            assert math.dist(designations[int(a[1])], tuple(map(float, a[4:6]))) < .002, ('retargeted strike', a)
+        elif name == 'inventory_end':
             unit = int(a[1])
             assert unit not in finals and unit not in pending, ('unresolved reservation', a)
             finals[unit] = dict(zip(('frag', 'smoke', 'rpg'), map(int, a[2:5])))
@@ -172,7 +181,10 @@ def ordnance_metrics(events, shots):
             assert unit not in pending and unit not in finals and remaining[unit][kind] > 0, a
             assert sum(team_of(p) == team_of(unit) for p in pending) < 2, ('too many support reservations', a)
             assert kind != 'smoke' or not any(team_of(p) == team_of(unit) and v[1] == 'smoke' for p, v in pending.items()), ('duplicate smoke reservation', a)
-            assert subject != unit and (team_of(subject) == team_of(unit)) == (kind == 'smoke'), a
+            if purpose == 'player_strike':
+                assert kind == 'rpg' and subject == -1 and unit in designations, a
+            else:
+                assert subject in kits and subject != unit and (team_of(subject) == team_of(unit)) == (kind == 'smoke'), a
             pending[unit] = (t, kind, purpose, subject, a[5:7])
         elif name == 'cancel_throw':
             unit, reason, kind, balance = int(a[1]), a[2], a[3], int(a[4])
@@ -197,6 +209,10 @@ def ordnance_metrics(events, shots):
                 assert targets == 0, a
                 screens_released[(a[0], unit, subject)] += 1
                 reasons[purpose] += 1
+            elif purpose == 'player_strike':
+                assert reason == 'designation' and targets == 0 and unit in designations, a
+                del designations[unit]
+                reasons[reason] += 1
             else:
                 assert purpose == 'attack' and reason in ('cluster', 'pressure', 'firing_position', 'ordered', 'engaged_target', 'smoke_suppression'), a
                 assert targets >= 1, a
@@ -266,6 +282,7 @@ def ordnance_metrics(events, shots):
             assert all(deadline >= float(a[0])-.011 for _, _, deadline in arrivals.values()), ('lost projectile', arrivals)
             assert set(rockets) == {u for u, v in arrivals.items() if v[0] == 'rpg'}
     assert not impacts, ('missing impact effects', impacts)
+    assert not designations, ('unfinished player strikes', designations)
     assert not pending and finals == remaining, ('missing final inventory', pending, finals)
     unspent = {k: sum(row[k] for row in finals.values()) for k in ('frag', 'smoke', 'rpg')}
 
@@ -313,12 +330,75 @@ def ordnance_metrics(events, shots):
                                                           if dense_smoke(a)), default=1.), 3))
 
 
+def orders_pie_probe(path):
+    """Verify the ground and real upper-facade fixtures in a traced OrdersPIE run."""
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    assert "Result={Success} Name={OrdersPIE}" in raw, "OrdersPIE did not complete successfully"
+    assert not any(e in raw for e in ("Fatal error:", "Ensure condition failed", "LogCombat: Error:"))
+    rounds = [r for r in raw.split("LogCombat: Display: Round ") if "LogCombat: Display: strike_order " in r]
+    assert len(rounds) == 2, "expected ground and wall rounds, run OrdersPIE once with -CombatTrace"
+    result = {}
+    for block in rounds:
+        events = [line.split("LogCombat: Display: ")[-1].split() for line in block.splitlines()
+                  if "LogCombat: Display: " in line]
+        surface = next(a[-1] for name, *a in events if name == "strike_order")
+        assert surface not in result and surface in ("ground", "wall"), surface
+        result[surface] = _designation_probe(events, surface)
+    return result
+
+
+def _designation_probe(events, surface):
+    orders = [a for name, *a in events if name == "strike_order"]
+    cancels = [a for name, *a in events if name == "strike_cancel"]
+    releases = [a for name, *a in events if name == "release" and a[3] == "player_strike"]
+    ground = surface == "ground"
+    assert len(orders) == (2 if ground else 1) and len(cancels) == int(ground) and len(releases) == 1, (orders, cancels, releases)
+    shot = releases[0]
+    unit = shot[1]
+    order = orders[-1]
+    assert all(a[1] == unit and a[5] == surface for a in orders)
+    if ground:
+        assert unit == cancels[0][1] and float(orders[0][0]) <= float(cancels[0][0]) <= float(order[0])
+    assert float(order[0]) < float(shot[0])
+    assert shot[2:5] == ["rpg", "player_strike", "-1"] and shot[9:] == ["designation", "0"]
+    kit = next(a for name, *a in events if name == "kit" and a[0] == unit)
+    assert kit[1] == "heavy" and int(kit[-1]) - 1 == int(shot[5]), ("incorrect stock", kit, shot)
+    def for_owner(event):
+        return [a for name, *a in events if name == event and a[1] == unit and
+                float(order[0]) <= float(a[0]) <= float(shot[0])]
+    prepared = [a for a in for_owner("prepare") if a[3] == "player_strike"][-1]
+    assert prepared[5:7] == shot[6:8] and .85 <= float(shot[0]) - float(prepared[0]) < .91
+    target = tuple(map(float, order[2:4]))
+    plans = for_owner("rpg_plan")
+    assert plans and all(math.dist(target, tuple(map(float, p[4:6]))) < .002 for p in plans)
+    assert [r[0] for r in for_owner("rocket")] == [shot[0]], "expected a single physical launch"
+    impact = next(a for name, *a in events if name == "rpg_accuracy" and a[1] == unit and float(a[0]) > float(shot[0]))
+    assert math.dist(target, tuple(map(float, impact[2:4]))) < .002
+    miss = math.dist(target, tuple(map(float, impact[4:6])))
+    assert abs(miss - float(impact[6])) < .002
+    contact = next(a for name, *a in events if name == "impact" and a[:2] == impact[:2])
+    target_z, impact_z = float(order[4]), float(contact[4])
+    if not ground:
+        assert target_z > 3. and abs(impact_z - target_z) < .7, ("wrong floor", order, contact)
+    return dict(unit=int(unit), cancelled=len(cancels), launched=1, balance=int(shot[5]), at_s=float(shot[0]),
+                target_m=(*target, target_z), impact_z_m=impact_z, impact_error_m=round(miss, 2))
+
+
 def support_probe(path):
     raw = path.read_text(encoding='utf-8', errors='replace')
     result = re.search(r"support_test cases=(\d+) failures=(\d+)", raw)
     assert result and int(result[1]) > 0 and int(result[2]) == 0, ('support decision test failed', path)
     assert 'LogCombat: Error:' not in raw and 'LogExit: Exiting.' in raw
-    return dict(cases=int(result[1]), failures=0)
+    accuracy = {}
+    for surface, samples, hits, near, far, wrong_height in re.findall(
+            r"designation_accuracy (ground|wall) samples=(\d+) impacts=(\d+) within10=(\d+) within20=(\d+) wrong_height=(\d+)", raw):
+        total = int(samples)
+        assert total >= 4096 and int(hits) == total and int(wrong_height) == 0, (surface, hits, wrong_height)
+        p10, p20 = int(near) / total, int(far) / total
+        assert abs(p10 - .50) < .02 and abs(p20 - .90) < .02, (surface, p10, p20)
+        accuracy[surface] = dict(samples=total, within10=p10, within20=p20)
+    assert set(accuracy) == {"ground", "wall"}, "missing designated strike accuracy results"
+    return dict(cases=int(result[1]), failures=0, designations=accuracy)
 
 
 def cqb_probe(path):
@@ -420,7 +500,9 @@ def rescue_metrics(events):
             t, key, slot = float(a[0]), (a[1], a[2]), int(a[3])
             assert slot >= 0 and key[0] != key[1] and team_of(int(key[0])) == team_of(int(key[1]))
             if name == 'drag':
-                assert key not in active and a[9].startswith('SM_'), ('no physical cover', a)
+                # SnowfordRoutes assigns these names to collision-backed tree, debris and damaged wall slots.
+                assert key not in active, ('overlapping evacuation', a)
+                assert a[9].startswith('SM_') or a[9] in ('TreeTrunk', 'Rubble', 'BreachedWall'), ('no physical cover', a)
                 counts['from_road'] += int(a[4])
             else:
                 previous, old_slot, start = active[key]
@@ -530,10 +612,14 @@ if __name__=="__main__":
     p.add_argument("--prefix",default="main")
     p.add_argument("--cqb",type=Path,default=None)
     p.add_argument("--support",type=Path)
+    p.add_argument("--orders-pie", type=Path, help="check only a traced OrdersPIE log, without a full battle")
     p.add_argument("--evac",type=Path)
     p.add_argument("--interrupted",type=Path)
     p.add_argument("--shadows",type=Path,nargs="+")
     a=p.parse_args()
+    if a.orders_pie:
+        print("OrdersPIE", orders_pie_probe(a.orders_pie))
+        raise SystemExit(0)
     result=dict(camera=camera(a.dir/(a.prefix+"keys.log")),rounds=report(a.dir/(a.prefix+"rounds.log")))
     if a.support:result["support"]=support_probe(a.support)
     if a.cqb:result["cqb"]=cqb_probe(a.cqb)

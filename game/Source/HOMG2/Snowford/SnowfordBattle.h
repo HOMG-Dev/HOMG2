@@ -23,6 +23,8 @@ private:
     UPROPERTY()
     TObjectPtr<UCombatGroundData> GroundAtlas;
     UPROPERTY()
+    TObjectPtr<UTexture2D> GroundColour;
+    UPROPERTY()
     TObjectPtr<UCombatGroundData> FractureAtlas;
     UPROPERTY()
     TArray<TObjectPtr<UMaterialInterface>> Finishes;

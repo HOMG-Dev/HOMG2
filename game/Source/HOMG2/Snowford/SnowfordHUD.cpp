@@ -161,19 +161,7 @@ void ASnowfordHUD::DrawHUD()
             Regions.Add({Taken.Last(),{EDeploymentControl::Objective,I}});
         }
     }
-    for(const auto& Shot:B->Shots)
-    {
-        if(PC->GetEyeHeight()<1350.)break;
-        FVector2D A,Z;
-        if(!Projected(Shot.From,A)||!Projected(Shot.To,Z))continue;
-        const float T=FMath::Clamp((B->Time-Shot.At)/.165f,0.f,1.f);
-        const FVector2D L=FMath::Lerp(A,Z,FMath::Max(0.f,T-.135f));
-        const FVector2D H=FMath::Lerp(A,Z,FMath::Min(1.f,T+.028f));
-        Hair(L,H,Gold.CopyWithNewOpacity(.49f),3.3f*S);
-        Hair(L,H,Ink(255,244,196),1.26f*S);
-    }
-    // Keep close shots unobstructed. The effects component draws the live
-    // projectile, exhaust and wake in world space at every camera height.
+    // Both rifle tracers and support projectiles are depth tested in the world.
     if(PC->GetEyeHeight()>3000.)for(const auto& P:B->Projectiles)
     {
         FVector2D XY;
@@ -207,8 +195,9 @@ void ASnowfordHUD::DrawHUD()
         const bool Inventory=F.Active() && (Inspect || PC->GetEyeHeight()<4200.);
         const float NameHeight=(Wide?20:23)*S;
         float W=(Wide?52:62)*S,H=NameHeight+(Inventory?18.f*S:0.f);
-        if (FCString::Strlen(F.Label())==3)W+=10*S;
-        if (FCString::Strlen(F.Label())==4)W+=17*S;
+        const int32 LabelLength=FCString::Strlen(F.Label());
+        if(LabelLength==3)W+=10*S;
+        else if(LabelLength>=4)W+=(F.Action==ECombatAction::Launch?34.f:17.f)*S;
         if(Heavy)W+=32*S;
         if(Inventory)W=FMath::Max(W,(Heavy?126.f:83.f)*S);
         if(Width<W || Height<H+92)continue;

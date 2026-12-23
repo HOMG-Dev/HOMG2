@@ -1,5 +1,6 @@
 // Local Eulerian gas and entrained soil for game VFX. Units are metres and seconds.
-// Air.xyz is world velocity, w is the solid mask. Medium.rgb holds suspended
+// Air.xyz is world velocity. Positive w is solid, negative w is the density
+// of airborne clods (never advected as gas). Medium.rgb holds suspended
 // soot, heavier mineral dust and residual heat. Medium.a is optical thickness.
 #include "/Engine/Public/Platform.ush"
 
@@ -10,8 +11,10 @@ float4 NormalScale;
 float4 SunDust;
 float4 Clock;
 float3 InvSize;
+float2 SmokeShape;
 SamplerState LinearClamp;
 StructuredBuffer<float> Terrain;
+StructuredBuffer<float4> Spray;
 RWStructuredBuffer<uint> WriteTotals;
 StructuredBuffer<uint> Totals;
 #if GAS_PASS == 6
@@ -33,7 +36,6 @@ float3 PrevUV(float3 x) { return (x-PrevBox.xyz)*(InvSize/PrevBox.w); }
 float3 NextUV(float3 x) { return (x-NextBox.xyz)*(InvSize/NextBox.w); }
 float3 SafeDir(float3 v) { return v*rsqrt(max(1e-7,dot(v,v))); }
 float LenSq(float3 v) { return dot(v,v); }
-float Hash1(float a) { return frac(sin(a*73.73+WindSeed.w)*1574.71); }
 float Hash3(float3 a)
 {
     a=frac(a*float3(.11369,.13787,.11783));
@@ -55,105 +57,286 @@ float FloorHeight(float2 xy)
     if(any(ij<0) || any(ij>=TERRAIN_SAMPLES))return -.12;
     return Terrain[ij.x+ij.y*TERRAIN_SAMPLES];
 }
-// A short, spatially irregular impulse supplies energy and mass only at the
-// beginning. It is not used as a shape or a mask once the gas is in flight.
+// The trailing dust source stays active after the hot core has shut off.
+// Both transport corrections use the same cutoff as the density source.
+static const float EntrainmentEnd=1.62;
+
+#if GAS_PASS == 0 || GAS_PASS == 4
+float3 DustSlip(float3 pos,float age,float scale)
+{
+    float radius=length(pos.xy)/scale;
+    float height=max(0.,pos.z-FloorHeight(pos.xy))/scale;
+    float nearGround=1.-smoothstep(.60,2.40,height);
+    float skirt=smoothstep(1.13,2.85,radius)*(1.-smoothstep(6.2,9.4,radius));
+    float surge=smoothstep(.18,.55,age)*(1.-smoothstep(2.47,4.05,age));
+    float2 dir=pos.xy/max(.2,length(pos.xy));
+    float wrinkles=sin(dot(dir,float2(3.9,-6.4))+age*2.6)*(sin(radius*2.9-age*4.1));
+    // Mineral dust slips through rising air. Give the surface current its
+    // own outward motion so the narrow hot core cannot lift the whole skirt.
+    return float3(dir*((1.22+.52*wrinkles)*nearGround*skirt*surge*scale),
+        -.32-(2.20+.74*wrinkles)*skirt*(1.-smoothstep(2.7,6.7,height))*surge*scale);
+}
+#endif
+#if GAS_PASS == 0
+static const float SpraySheddingEnd=.48;
+float PlumeWidth(float age) { return lerp(1.,SmokeShape.x,smoothstep(.10,.52,age)); }
+float PlumeRise(float age) { return lerp(1.,SmokeShape.y,smoothstep(.18,.55,age)); }
+// Reject whole 8x8x4 tiles against the swept bounds. Traverse surviving
+// bits in launch order, so parallel scheduling cannot change the sum.
+groupshared uint SprayMask[2];
+uint2 CullSpray(uint3 tid,uint lane)
+{
+    if(lane<2)SprayMask[lane]=0;
+    GroupMemoryBarrierWithGroupSync();
+    uint index=uint(Clock.z)+3*lane;
+    if(lane<64 && index<uint(Clock.w))
+    {
+        float3 tile=NextBox.xyz+NextBox.w*(float3(tid & uint3(~7u,~7u,~3u))+float3(4.,4.,2.));
+        float4 a=Spray[index],axis=Spray[index+1];
+        float3 r=tile-a.xyz;
+        r-=axis.xyz*clamp(dot(r,axis.xyz)*axis.w,0.,1.02);
+        float scale=NormalScale.w;
+        float bound=5.2*NextBox.w+.52*scale+sqrt(3.6*a.w*a.w+.19*scale*scale);
+        if(LenSq(r)<bound*bound)InterlockedOr(SprayMask[lane/32],1u<<(lane%32));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return uint2(SprayMask[0],SprayMask[1]);
+}
+
+// The high-inertia fraction is reconstructed in world space every substep.
+// Its pressure-driven launch must not be filtered by the incompressible
+// projection, nor can a falling clod turn into buoyant smoke on the next
+// frame. The stationary grid only keeps the part shed into the surrounding air.
+float Eject(float3 pos,uint2 mask,inout float3 v,inout float3 gas)
+{
+    float age=Clock.x,dt=Clock.y,scale=NormalScale.w,dx=NextBox.w;
+    float3 x=pos/scale;
+    float shear=smoothstep(.14,.68,age);
+    float3 q=x/(.66+.34*saturate(age*6.))-WindSeed.xyz*age*.45+WindSeed.w;
+    float3 fold=sin(q.yzx*3.2+cos(q.zxy*2.16)+age*2.6)+.37*cos(q.zxy*8.55+age*5.2);
+    float3 p=pos+scale*(.018+.131*shear)*fold;
+    float grains=0.,shed=0.,traces=0.;
+    float3 momentum=0.;
+    int tail=int(Clock.z)+64*3;
+    [loop] while(any(mask) || tail<int(Clock.w))
+    {
+        int i=tail;
+        if(mask.x) { i=int(Clock.z)+3*firstbitlow(mask.x); mask.x&=mask.x-1; }
+        else if(mask.y) { i=int(Clock.z)+3*(32+firstbitlow(mask.y)); mask.y&=mask.y-1; }
+        else tail+=3;
+        float4 root=Spray[i],axis=Spray[i+1];
+        float3 a=p-root.xyz;
+        float f=dot(a,axis.xyz)*axis.w;
+        float3 d=a-axis.xyz*f;
+        float r2=LenSq(d);
+        if(r2>3.6*root.w*root.w+.19*scale*scale)continue;
+        float4 jet=Spray[i+2];
+        float phase=jet.y, t=jet.z;
+        if(jet.w<0.)
+        {
+            // A few small clods carry a short wake through the air. These
+            // traces follow their own arc and stop at the first collision.
+            float3 local=pos-root.xyz+fold*(.029*scale);
+            float u=saturate(dot(local,axis.xyz)*axis.w);
+            float rad=max(.69*dx,root.w*(jet.w< -1.5?1.+t*5.8:.58+.59*u));
+            float trail=exp2(-1.93*LenSq(local-axis.xyz*u)/(rad*rad));
+            traces+=jet.x*trail*(1.-smoothstep(.16,1.,u))*(.93+.27*sin(14.*u+phase));
+            continue;
+        }
+        if(f<0. || f>1.02)continue;
+        float ridge=sin(13.*f+phase+2.1*t)+.56*sin(29.*f-phase*1.4+5.6*t);
+        // Broad torn roots narrow to long, sharp tips. The pressure impulse
+        // stops first. The dense fingers then start to buckle and separate.
+        float taper=saturate(1.-f);
+        float width=root.w*(.021+.7*taper)*(.98+ridge*(.065+.34*shear));
+        width+=scale*(.009+.125*shear)*jet.w;
+        // Resolve a sub-cell spike as a thinner falloff in opacity along its
+        // last third instead of rounding the tip off at one whole cell.
+        float coreWidth=max(.63*dx,width);
+        float tipFade=1.-smoothstep(.69,1.02,f);
+        float profile=exp2(-2.34*r2/(coreWidth*coreWidth))*smoothstep(.0,.13,f)*
+            tipFade*lerp(.55,1.,saturate(width/(dx*.64)));
+        float filament=profile*jet.x*max(.05,1.+ridge*(.17+.29*shear));
+        float gap=smoothstep(.34,.82,age);
+        grains+=filament*(.97+f*f*.64)*lerp(1.,smoothstep(.5,1.2,ridge+.57*f),gap);
+        // Transfer soot along the shafts while they move. It curls off the
+        // sides and keeps travelling after the dense material falls back.
+        if(age<SpraySheddingEnd)
+        {
+            float shedHere=jet.x*exp2(-1.48*r2/(width*width+.064*scale*scale))*
+                smoothstep(.05,.43,f)*(1.-smoothstep(.58,.99,f))*max(.03,.86+ridge*.51);
+            float3 direction=axis.xyz*sqrt(axis.w);
+            momentum+=shedHere*(direction*(.7+f)+cross(direction,fold)*(.11+.35*shear));
+            shed+=shedHere;
+        }
+    }
+    if(grains+traces+shed<=.0001)return 0.;
+    float grainNoise=Noise(q*4.7+fold*.31);
+    float breakup=clamp(.91+(grainNoise-.49)*(.7+shear*2.03),.012,1.8);
+    if(age<SpraySheddingEnd)
+    {
+        float release=smoothstep(.052,.16,age)*(1.-smoothstep(.27,SpraySheddingEnd,age))*(.29+breakup);
+        // Only a small part of a low throw becomes suspended. Most of the
+        // smoke travels up the common hot column, even at the fork roots.
+        float capture=1.-.57*smoothstep(1.3,3.6,length(x.xy)/PlumeWidth(age));
+        float deposit=min(1.62,shed)*release*capture;
+        gas.x+=dt*deposit*7.06;
+        gas.y+=dt*deposit*.56*SunDust.w;
+        v+=dt*scale*release*capture*(momentum*float3(12.,12.,19.)/max(1.,shed)+fold*min(1.,shed)*12.);
+    }
+    return min(8.,(grains*breakup*3.9+traces*2.75)/scale);
+}
+
+// Flash, short-lived combustion, and a broken low spray of the local surface.
+// There is no isotropic pressure ring in the density or persistent flame source.
 void Source(float3 pos,float h,inout float3 v,inout float3 s)
 {
-    float age=Clock.x,dt=Clock.y;
-    float scale=NormalScale.w;
+    float age=Clock.x,dt=Clock.y,scale=NormalScale.w,seed=WindSeed.w;
     float3 x=pos/scale;
-    float3 N=NormalScale.xyz;
-    float seed=WindSeed.w;
-    float3 q=x+seed;
-    float disturbance=.65*Noise(q*2.5)+.35*Noise(q*6.3);
-    float n=disturbance-.5;
-    float3 skew=sin(4.1*x.yzx+cos(x.zxy*2.75)+seed+age*3.2)+.4*cos(x.zxy*9.12+age*7.);
-    float3 eddies=float3(Noise(pos*2.7+seed),Noise(pos*2.3+seed-2.18),Noise(pos*3.6+seed+7.81))-.5;
-    float3 p=x+(.05+.04*length(x))*skew;
-    // Energise a narrow, uneven central upflow behind the outward jets.
     float3 up=float3(0,0,1);
-    float3 lift=SafeDir(N+up*(.35+8.4*age));
+    float3 N=dot(NormalScale.xyz,NormalScale.xyz)<.01?up:NormalScale.xyz;
+    float3 lift=SafeDir(N+up*(.35+7.8*age));
     float3 lean=float3(sin(seed*1.7),cos(seed*1.7),0.);
-    float3 plumeAxis=SafeDir(lift+lean*.19);
-    float3 offset=p-plumeAxis*(.64+2.4*age);
-    float core=exp2(-2.45*LenSq(offset)/(.64+age*2.7));
-    float axialCore=dot(x,plumeAxis);
-    float spine=exp2(-2.5*LenSq(x-plumeAxis*axialCore)/(.43+.26*age))*
-        exp2(-.67*pow(abs(axialCore-.67-age*3.4),2.));
+    float3 axis=SafeDir(lift+lean*.095);
+    float3 q=x+seed;
+    float3 roll=sin(x.yzx*4.1+cos(x.zxy*2.75)+seed+age*3.2)+.4*cos(x.zxy*9.12+age*7.);
+    float3 p=x+(.065+.051*length(x))*roll;
+    float n=.65*Noise(q*2.5)+.35*Noise(q*6.3)-.5;
+    float along=dot(axis,p);
+    float core=exp2(-2.45*LenSq(p-axis*(.64+1.65*age))/(.64+age*2.7));
+    float throatWidth=PlumeWidth(age);
+    float spine=exp2(-2.5*LenSq(p-axis*along)/((.43+.26*age)*throatWidth*throatWidth)-.67*pow(abs(along-.67-age*2.45),2.));
     float thrust=saturate(1.-age/.38);
-    float jet=0.;
-    float3 jetV=0.;
-    float trails=0.;
-    float knots=0.;
-    float warmHeads=0.;
-    float3 roll=0.;
-    float3 rings=0.;
-    // Uneven jets directed by the contact normal. Leaning side impacts
-    // and oblique dust throw use the same source as flat road impacts.
-    [unroll] for(int k=0;k<9;k++)
-    {
-        float a=2.399963*k+seed+.75*Hash1(k+5.);
-        float strength=Hash1(k+8.5);
-        float slope=1.38+2.54*Hash1(k+11.);
-        float3 axis=SafeDir(float3(cos(a),sin(a),slope)+N*.30+lean*.20);
-        float reach=(1.12+Hash1(k+43.)*2.43)*(1.-exp(-age*12.1));
-        float axial=dot(p,axis);
-        float spread=.165+max(axial,0.)*(.061+.083*Hash1(k+29.));
-        float lateral=length(p-axis*axial);
-        float w=saturate(1.-lateral/spread+n*1.14)*
-            smoothstep(-.03,.27,axial)*(1.-smoothstep(reach*.72,reach+.14,axial));
-        jetV+=axis*w*(4.+Hash1(k+71.)*5.9);
-        jet+=w*(.22+strength);
-        // Short, offset vortices at the heads of the stronger jets entrain
-        // cooler air. Once the impulse ceases, the solver carries the folds.
-        float3 tangent=SafeDir(cross(up,axis));
-        float3 head=axis*reach*(.49+.52*strength)+lift*.19;
-        head.xy*=.91;
-        float3 arm=p-head;
-        float size=.241+.348*Hash1(2.*k+31.);
-        float pulse=smoothstep(.055,.185+.12*strength,age)*exp2(-1.71*LenSq(arm)/(size*size));
-        pulse*=.08+1.43*strength*strength;
-        knots+=pulse;
-        warmHeads+=pulse*strength;
-        roll+=pulse*cross(tangent,arm)/size;
-        // A puff rolls outwards at the head and entrains air along the
-        // flank. Curl of a Gaussian azimuthal impulse in the jet frame.
-        float3 r=arm/(size*1.09);
-        float3 ringAxis=SafeDir(axis+up*.24);
-        float z=dot(r,ringAxis);
-        float3 radial=r-ringAxis*z;
-        float onset=.048+.114*Hash1(3.*k+6.);
-        float window=smoothstep(onset,onset+.071,age)*(1.-smoothstep(onset+.095,onset+.176,age));
-        float strengthAtHead=window*exp(-LenSq(r))*(.26+.91*strength);
-        rings+=strengthAtHead*(ringAxis*(1.-LenSq(radial))+radial*z);
-        // Fine streaks peel away from the tips, then become part of the
-        // advected field. Their length, timing and cross-section differ.
-        float range=(2.55+3.6*Hash1(13.*k+73.))*(1.-exp(-13.7*age));
-        float3 tip=axis*range-float3(0,0,4.9*age*age);
-        float travel=saturate(dot(x,tip)/max(.01,dot(tip,tip)));
-        float gap=length(x-tip*travel);
-        float streak=saturate(1.-gap/(.09+.092*Hash1(5.*k+55.))+n*.47);
-        trails+=streak*smoothstep(.42,.81,travel)*saturate(1.15-age*3.7);
-        jetV+=axis*streak*travel*2.;
-    }
-    float airBlast=exp2(-.9*LenSq(x-N*.2))*thrust;
-    v+=scale*dt*(airBlast*float3(19.,19.,35.)*SafeDir(x+N*.18)+jetV*thrust*8.+13.*jet*skew+48.*eddies*max(airBlast,jet));
-    v+=dt*scale*(spine*(up*40.+plumeAxis*17.+15.*skew)+roll*132.+knots*up*31.+rings*136.);
-    float t=age;
+    float pressure=exp2(-.9*LenSq(x-N*.2))*thrust;
+    v+=scale*dt*(pressure*(SafeDir(x+N*.18)*float3(19.,19.,27.)+roll*14.)+
+        spine*(up*13.+axis*8.+10.*roll));
     float radius=length(p.xy);
-    float dustRadius=4.86*(1.-exp(-6.9*t));
-    float lateralMask=1.-smoothstep(.6*dustRadius,dustRadius+.3,radius+n);
-    float soil=exp2(-max(h/scale,0.)*(2.7-.8*t))*lateralMask;
-    float cloud=exp2(-2.2*abs(radius-dustRadius))*soil;
-    float groundWeight=saturate(N.z+.60);
-    v+=dt*scale*groundWeight*soil*(SafeDir(float3(p.xy,.01))*29.+float3(0,0,4.+n*24.)+eddies*39.);
-    float soot=smoothstep(.026,.13,age);
-    s.x+=dt*((16.*core+23.*spine)*soot+8.*jet+3.6*trails+75.*knots)*clamp(.83+n*5.7,.08,1.67);
-    s.y+=dt*((4.3*soil+10.5*cloud)*groundWeight+1.1*jet+11.*trails)*SunDust.w*saturate(.83+n*3.6);
-    s.z+=dt*(27.*core*thrust+5.*spine+3.9*jet+1.2*trails)*max(.12,1.+n*2.15);
-    // Keep the detached puffs buoyant briefly after their initial impulse.
-    s.z+=dt*5.2*warmHeads*smoothstep(.19,.29,age);
+    float front=3.85*(1.-exp(-age*10.6));
+    float height=max(0.,h/scale);
+    float3 dir=float3(p.xy/max(.1,radius),.06);
+    float patches=Noise(2.8*dir+seed)*.74+.26*Noise(p*1.55+seed);
+    float ground=saturate(N.z+.60)*(1.-smoothstep(1.12,2.1,height));
+    float scud=exp2(-height*3.13)*ground*(1.-smoothstep(.35*front,front+.2,radius+1.17*n));
+    scud*=.11+3.12*smoothstep(.36,.78,patches);
+    v+=dt*scale*scud*(dir*24.+up*(6.+n*13.)+roll*8.);
+    float throat=exp2(-1.4*radius*radius-.45*abs(x.z))*
+        (1.-smoothstep(24.*age,37.*age+.4,abs(x.z)));
+    // Inject a contiguous hot slug behind the faster ballistic tips. Its
+    // corrugated shear layer is carried by the flow after cutoff at .31 s.
+    float head=5.02*(1.-exp(-age*10.3));
+    float reach=smoothstep(-.22,.91,along)*(1.-smoothstep(head*.68,head+.26,along));
+    float width=(.75+.75*smoothstep(.01,.18,age))*(.79+.25*smoothstep(.35,2.16,along))*throatWidth;
+    float d2=LenSq(p-axis*along)/(width*width);
+    float column=exp2(-1.26*d2*d2)*reach*smoothstep(.018,.083,age);
+    float streaks=clamp(.92+n*4.31+.56*roll.z,.085,1.84);
+    s.x+=dt*((5.1*core+6.*spine)*smoothstep(.036,.14,age)+2.8*throat+column*6.9)*streaks;
+    s.y+=dt*scud*(2.35+7.5*exp2(-2.*abs(radius-front)))*SunDust.w*saturate(.88+n*3.7);
+    s.z+=dt*(25.*core*thrust+4.5*spine+2.4*throat*thrust+column*4.1)*max(.12,1.+n*2.15);
+    v+=dt*scale*column*(axis*(13.+8.*thrust)+roll*10.);
 }
+
+// Cooler material entrained by the initial kick arrives behind the hot gas.
+// Deposit it low and let advection carry the folds, including after cutoff.
+void EntrainedDust(float3 pos,float h,inout float3 v,inout float3 s)
+{
+    float age=Clock.x,dt=Clock.y,scale=NormalScale.w,seed=WindSeed.w;
+    float3 p=pos/scale;
+    float height=max(0.,h/scale);
+    float radius=length(p.xy);
+    float surface=smoothstep(.20,.84,NormalScale.z);
+    float2 dir=p.xy/max(.26,radius);
+    float q=Noise(float3(dir*(2.37+.13*radius),seed+1.8));
+    float lumps=Noise(p*float3(1.02,1.02,.89)+float3(3.1,seed,age*1.35));
+    // A broken ground surge broadens as the rising column entrains it.
+    float irregular=Noise(float3(dir*1.63,seed+8.7));
+    float front=1.18+(4.75+2.35*irregular)*(1.-exp(-1.57*age));
+    float support=smoothstep(.62,2.01,radius)*(1.-smoothstep(front*.54,front+1.01,radius+1.67*(q-.47)));
+    float skirt=support*exp2(-height*(1.23+1.02*q))*smoothstep(.01,.27,height+.18);
+    float breaks=.08+2.64*smoothstep(.27,.78,.45*q+.55*lumps);
+    float window=smoothstep(.16,.66,age)*(1.-smoothstep(.98,EntrainmentEnd,age));
+    float cloud=surface*window*skirt*breaks;
+    s.y+=dt*cloud*4.9*SunDust.w;
+    v+=dt*scale*cloud*float3(dir*(.64+q),.25+.83*lumps);
+    // A short trailing column of mixed soot and soil fills the gap between
+    // folds without starting a second flash. The lower source ends first.
+    float z=height-(.92+3.95*(1.-exp(-1.24*age)));
+    float2 drift=float2(sin(seed),cos(seed))*(.19+.43*sin(.91*height-age*5.4));
+    float2 xy=(p.xy-drift)/PlumeWidth(age);
+    float column=exp2(-1.26*dot(xy,xy)-.62*z*z)*smoothstep(.28,1.06,height)*(.29+1.49*lumps);
+    float tail=smoothstep(.25,.50,age)*(1.-smoothstep(.85,1.42,age));
+    s.x+=dt*column*tail*4.25;
+    s.y+=dt*column*tail*.66*SunDust.w;
+}
+
+// Velocity induced by a compact vortex ring. The axisymmetric field comes
+// from the meridional stream function r^2 exp(-r^4/a^4-z^2/b^2). It rises
+// through the middle, turns outward across the crown, and returns down its
+// flanks. Several offset rings carry the folds through successive heights.
+float3 Roll(float2 xy,float z,float radius,float depth,float phase)
+{
+    float u=dot(xy,xy)/(radius*radius);
+    float w=z/depth;
+    float pulse=sin(phase)*.08;
+    return float3(xy*(2.*w/depth),2.*(1.-2.*u*u))*exp(-u*u-w*w)*(1.+pulse);
+}
+
+// Restore the unresolved circulation before pressure projection. Two
+// successive fronts carry existing soot through the hot centre. There is
+// no density or heat source here, and the field releases into the wind.
+void Overturn(float3 pos,float h,inout float3 v)
+{
+    float age=Clock.x,dt=Clock.y,scale=NormalScale.w;
+    float width=PlumeWidth(age),rise=PlumeRise(age);
+    float2 drift=WindSeed.xy*(.41*age);
+    float3 p=(pos-float3(drift,0.))/scale;
+    p.xy/=width;
+    float r2=dot(p.xy,p.xy);
+    if(r2>24. || p.z<0. || p.z>18.2)return;
+    float seed=WindSeed.w;
+    float2 lean=float2(sin(seed*1.7),cos(seed*1.7));
+    p.xy-=lean*(.26+.16*sin(p.z*1.21-1.5*age));
+    p.xy-=NormalScale.xy*(1.3*saturate(1.-NormalScale.z));
+    // A leading roll climbs into the smoke. A lower roll keeps feeding it.
+    // Offset their axes and phases so the crown turns over in lobes.
+    float climb=age*lerp(1.,rise,.82);
+    float lead=2.84+5.17*smoothstep(.20,1.53,climb);
+    float trail=1.14+2.96*smoothstep(.51,2.5,climb);
+    float spread=smoothstep(.22,1.5,age);
+    float2 side=float2(-lean.y,lean.x);
+    float2 upAxis=lean*(.26+.72*spread)+side*(sin(age*3.92+seed)*.63*spread);
+    float2 lowAxis=-lean*(.50+.26*spread)+side*(cos(age*4.73+seed)*.29*spread);
+    float3 upper=Roll(p.xy-upAxis,p.z-lead,2.54+.22*spread,1.77+.54*spread,seed+age*3.75);
+    float3 lower=Roll(p.xy-lowAxis,p.z-trail,2.68+.30*spread,1.83+.48*spread,seed-3.49*age+4.);
+    float body=smoothstep(.28,1.58,h/scale)*(1.-smoothstep(lead+2.7,lead+6.3,p.z));
+    float upperPulse=smoothstep(.24,.53,age)*(1.-smoothstep(1.82,2.95,age));
+    float lowerPulse=smoothstep(.14,.37,age)*(1.-smoothstep(2.10,3.32,age));
+    float3 target=upper*(5.65*upperPulse)+lower*(6.85*lowerPulse);
+    target.xy*=lerp(1.16,.73,spread);
+    target.z*=.80;
+    float2 stream=p.xy-lerp(lowAxis,upAxis,smoothstep(trail,lead+.2,p.z));
+    float coreFlow=exp(-dot(stream,stream)*.69)*smoothstep(.24,1.26,p.z)*(1.-smoothstep(lead+2.,lead+5.4,p.z));
+    float follow=smoothstep(.30,.58,age)*(1.-smoothstep(1.65,3.47,age));
+    float surge=sin(p.z*1.55-age*9.65+seed)+.34*sin(p.z*3.5-age*15.8+seed*2.);
+    target.z+=coreFlow*(3.8+follow*(5.5+3.5*surge));
+    // The leading soot keeps climbing in narrow, ragged tongues while the
+    // heavier tip material turns back. Corrugate this front independently
+    // of the two rolls so they do not collect into a single smooth cap.
+    float3 q=p*float3(2.21,2.21,1.16)+seed-float3(0,0,age*3.9);
+    float3 curl=sin(q.yzx+cos(1.72*q.zxy))+cos(q.zxy*1.83+sin(q.yzx));
+    float top=smoothstep(3.37,6.7,p.z)*(1.-smoothstep(1.20,2.12,age));
+    float shear=exp(-.115*r2);
+    float fingers=saturate((Noise(p*float3(1.06,1.06,.38)+float3(0,0,-age*2.36)+seed*9.7)-.35)*4.4);
+    // A hot stream pierces the interior while the broader outer roll falls
+    // back. Its strength is tied to the first half second of deposited heat.
+    float hot=saturate((1.32-age)*1.28)*exp(-r2*.16);
+    target+=shear*(curl*float3(2.22,2.22,2.98)+float3(0.,0.,top*(2.6*curl.z+fingers*fingers*10.8)+hot*(1.88+1.15*curl.x)));
+    target.xy*=width;
+    target.z-=max(0.,target.z)*(1.-rise);
+    float3 local=(v-float3(WindSeed.xy*.41,0.))/scale;
+    float pulse=max(upperPulse,lowerPulse);
+    v+=scale*dt*body*(target*2.65-local*(2.15*shear*pulse));
+}
+#endif
 
 static const int3 DX=int3(1,0,0), DY=int3(0,1,0), DZ=int3(0,0,1);
 float3 Vel(int3 i) {return Air.Load(int4(i,0)).xyz;}
@@ -168,6 +351,9 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     float3 pos=NextBox.xyz+(float3(tid)+.5)*NextBox.w;
     float age=Clock.x,dt=Clock.y,dx=NextBox.w,scale=NormalScale.w;
 #if GAS_PASS == 0
+    uint2 mask=0;
+    // All lanes must finish culling before any lane returns for solid terrain.
+    [branch] if(Clock.z<Clock.w)mask=CullSpray(tid,lane);
     // Semi-Lagrangian midpoint backtrace including translation/expansion
     // of the sampling domain. Air is held in a fixed world basis.
     float h=pos.z-FloorHeight(pos.xy);
@@ -184,26 +370,43 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     bool outside=any(from<0.) || any(from>1.);
     float3 v=outside ? WindSeed.xyz : Air.SampleLevel(LinearClamp,from,0).xyz;
     float3 gas=outside ? 0. : Medium.SampleLevel(LinearClamp,from,0).rgb;
-    // Dust settles relative to the buoyant portion.
-    gas.y=outside ? 0. : Medium.SampleLevel(LinearClamp,from+float3(0,0,.32*dt*InvSize.z/PrevBox.w),0).g;
+    float3 dustFrom=from-DustSlip(pos,age,scale)*(dt*InvSize/PrevBox.w);
+    gas.y=any(dustFrom<0.) || any(dustFrom>1.) ? 0. : Medium.SampleLevel(LinearClamp,dustFrom,0).g;
     float3 eddy=pos*.83+age*float3(-.87,.22,-.51)+WindSeed.w;
     float3 turbulence=sin(eddy.yzx+1.7*cos(eddy.zxy*1.4))+cos(eddy.zxy*2.31+.5*sin(eddy.yzx));
     float3 wind=WindSeed.xyz*(.44+.48*saturate(h*.19)+.11*sin(pos.z*.61+age*.73));
     float drag=.37+.145*length(v-wind);
     v=lerp(v,wind,saturate(drag*dt));
-    v.z+=(6.7*min(gas.z,2.7)+.84*saturate(gas.x)-.28*saturate(gas.y))*dt;
-    // Rising gas entrains colder air on its flanks. Avoid carrying a
-    // half-detached jet horizontally away from the column after the blast.
-    float2 relative=(pos.xy-WindSeed.xy*age*.62)/scale;
-    float inhale=smoothstep(.21,.62,age)*(1.-smoothstep(.68,2.35,age));
-    float shear=exp2(-.26*dot(relative,relative))*saturate(h/scale);
-    v.xy-=dt*scale*relative*(.68*inhale*shear);
-    v.z+=dt*scale*inhale*1.65*saturate(gas.x)*saturate(h/scale);
+    // Let cooling soot remain buoyant after the short hot phase. Reduce the
+    // heat impulse so the column rises as one rolling mass instead of racing
+    // out of the local grid in detached lobes.
+    float rise=PlumeRise(age);
+    v.z+=((2.25*min(gas.z,2.7)+.82*saturate(gas.x))*rise-.25*saturate(gas.y))*dt;
     v+=turbulence*dt*(.14+.47*saturate(gas.x)+.82*min(gas.z,1.));
     if(age<=.31 && dot(pos,pos)<scale*scale*38.) Source(pos,h,v,gas);
+    if(age>.16 && age<EntrainmentEnd && dot(pos,pos)<scale*scale*68.) EntrainedDust(pos,h,v,gas);
+    float grains=0.;
+    [branch] if(any(mask) || Clock.w-Clock.z>192.)
+    {
+        float3 edge=min(uv,1.-uv)/InvSize;
+        grains=Eject(pos,mask,v,gas)*smoothstep(.5,2.5,min(edge.x,min(edge.y,edge.z)));
+    }
+    [branch] if(age>.12 && age<4.34)Overturn(pos,h,v);
+    if(age>.18 && (SmokeShape.x<1. || SmokeShape.y<1.))
+    {
+        // Ease the rising core and the outward drift at the edge. Leave the
+        // return flow on the flanks and the ballistic fraction on their clocks.
+        float plume=smoothstep(.35,1.75,h/scale)*smoothstep(.015,.25,gas.x);
+        float2 radial=pos.xy-WindSeed.xy*(.41*age);
+        float radius=length(radial);
+        radial/=max(.05,radius);
+        float outward=max(0.,dot(v.xy-wind.xy,radial));
+        v.xy-=radial*outward*(1.-PlumeWidth(age))*plume*smoothstep(2.15,4.1,radius/scale)*min(1.,3.1*dt);
+        v.z-=max(0.,v.z-wind.z)*(1.-rise)*plume*min(1.,2.15*dt);
+    }
     if(h<dx)v.z=max(0.,v.z);
     v*=min(1.,18./max(length(v),.001));
-    WriteAir[tid]=float4(v,0);
+    WriteAir[tid]=float4(v,-grains);
     WriteMedium[tid]=float4(gas,0);
 #elif GAS_PASS == 1
     float3 x=Vel(i+DX)-Vel(i-DX);
@@ -230,15 +433,16 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     if(Air.Load(int4(i+DX*n.x,0)).w>.5)v.x=0.;
     if(Air.Load(int4(i+DY*n.y,0)).w>.5)v.y=0.;
     if(Air.Load(int4(i+DZ*n.z,0)).w>.5)v.z=0.;
-    WriteAir[tid]=float4(v,0);
+    WriteAir[tid]=float4(v,old.w);
 #elif GAS_PASS == 4
     // Bounded MacCormack correction. Recover fine density rolled up along
     // a shear layer without creating negative concentrations or ringing.
     float4 a=Air[tid];
     float3 gas=Transported[tid].rgb;
+    float grains=max(0.,-a.w);
     if(a.w>.5 || max(gas.x,max(gas.y,gas.z))<.00009)
     {
-        WriteMedium[tid]=0.;
+        WriteMedium[tid]=float4(0.,0.,0.,grains);
         WriteFlowLight[tid]=0.;
         return;
     }
@@ -250,11 +454,11 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     float relax=lerp(6.5,2.15,smoothstep(.32,2.5,age));
     displacement=(displacement+(a.xyz-drift)*dt)*exp(-relax*dt);
     WriteFlowLight[tid]=float4(displacement,0.);
-    if(age>.32)
+    if(age>EntrainmentEnd)
     {
         float3 prev=PrevUV(pos);
         float3 reverse=Transported.SampleLevel(LinearClamp,NextUV(pos+a.xyz*dt),0).rgb;
-        reverse.y=Transported.SampleLevel(LinearClamp,NextUV(pos+(a.xyz-float3(0,0,.32))*dt),0).g;
+        reverse.y=Transported.SampleLevel(LinearClamp,NextUV(pos+(a.xyz+DustSlip(pos,age,scale))*dt),0).g;
         float3 err=.458*(Medium.SampleLevel(LinearClamp,prev,0).rgb-reverse);
         int3 l=int3(floor((pos-a.xyz*dt-PrevBox.xyz)/PrevBox.w-.5));
         float3 lo=gas,hi=gas;
@@ -270,11 +474,11 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     gas*=exp(-dt*float3(.012+deposit*2.55,.058,1.61));
     float3 edge=min(uv,1.-uv)/InvSize;
     gas*=smoothstep(0.,2.,min(edge.x,min(edge.y,edge.z)));
-    WriteMedium[tid]=float4(min(gas,float3(8.,6.,4.)),0);
+    WriteMedium[tid]=float4(min(gas,float3(8.,6.,4.)),grains);
 #elif GAS_PASS == 5
     float3 gas=Medium[tid].rgb;
     float2 correction=1.;
-    if(age>.32)
+    if(age>EntrainmentEnd)
     {
         float ratio=PrevBox.w/NextBox.w;
         float2 prev=float2(Totals[0],Totals[1])*ratio*ratio*ratio;
@@ -285,7 +489,7 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
     float od=0., sky=0.;
     // Direct and diffuse light arrive from different directions. Integrate
     // separate paths so the shaded side of a roll can still see the sky.
-    bool occupied=gas.x+gas.y>.00015;
+    bool occupied=gas.x+gas.y+Medium[tid].w>.00015;
     if(occupied || pos.z<1.5)
     {
         float distance=0.;
@@ -293,8 +497,8 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
         {
             float stepCells=.79+.38*j;
             float3 p=uv+SunDust.xyz*((distance+stepCells*.5)*InvSize);
-            float2 d=Medium.SampleLevel(LinearClamp,p,0).rg*correction;
-            od+=dot(d,float2(1.78,.52))*stepCells*dx;
+            float4 d=Medium.SampleLevel(LinearClamp,p,0);
+            od+=(dot(d.rg*correction,float2(1.78,.52))+d.w*1.54)*stepCells*dx;
             distance+=stepCells;
         }
     }
@@ -306,8 +510,8 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
             float stepCells=1.+.57*k;
             float3 dir=float3(.32*cos(k*2.4),.32*sin(k*2.4),1.);
             float3 p=uv+dir*((distance+stepCells*.5)*InvSize);
-            float2 d=Medium.SampleLevel(LinearClamp,p,0).rg*correction;
-            sky+=dot(d,float2(1.35,.47))*stepCells*dx;
+            float4 d=Medium.SampleLevel(LinearClamp,p,0);
+            sky+=(dot(d.rg*correction,float2(1.35,.47))+d.w*1.19)*stepCells*dx;
             distance+=stepCells;
         }
     }
@@ -354,5 +558,23 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
         best=min(best,LenSq(neighbor+feature-coord));
     }
     WriteFlowLight[tid]=float4(vortex*.144,(.52-sqrt(best))*2.37);
+#elif GAS_PASS == 8
+    // Rebuild a higher-resolution view of an active plume after the camera
+    // moves closer. Sample in world space so wind drift and its light-depth
+    // fields stay aligned with the visible smoke instead of restarting it.
+    float3 position=NextBox.xyz+(float3(tid)+.5)*NextBox.w;
+    uv=PrevUV(position);
+    if(any(uv<0.) || any(uv>1.))
+    {
+        WriteAir[tid]=0.;
+        WriteMedium[tid]=0.;
+        WriteFlowLight[tid]=0.;
+    }
+    else
+    {
+        WriteAir[tid]=Air.SampleLevel(LinearClamp,uv,0);
+        WriteMedium[tid]=Medium.SampleLevel(LinearClamp,uv,0);
+        WriteFlowLight[tid]=FlowLight.SampleLevel(LinearClamp,uv,0);
+    }
 #endif
 }

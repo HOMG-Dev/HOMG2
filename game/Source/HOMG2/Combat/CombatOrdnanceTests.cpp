@@ -1,5 +1,6 @@
 #include "Combat/CombatBattle.h"
 #include "Combat/CombatGround.h"
+#include "Combat/CombatDestruction.h"
 
 #if WITH_EDITOR
 #include "Components/BoxComponent.h"
@@ -512,7 +513,15 @@ bool ACombatBattleSimulation::RunSupportTest()
     Units[0].Foot=RangeOrigin+FVector(5000.,1100.,0);
     Verify(FVector::Dist2D(Units[0].Foot,NearWall.End)>1155. && !AlliesSafe(NearWall),
         TEXT("friendly safety checks the actual forecast impact before a near-target wall"));
+    Units[0].Foot=Initial[0].Foot;
+    TArray<FVector> Sectors;
+    SampleRocketReach(3,32,Sectors);
+    const FVector BehindWall=RangeOrigin+FVector(9000.,0.,0.);
+    Verify(Sectors.Num()==32 && FVector::Dist2D(RangeOrigin,Sectors[0])<=5000. &&
+        IssueRocketStrike(0,{3},BehindWall).Check==ERocketCheck::Blocked && !Units[3].Strike.Active(),
+        TEXT("preview perimeter and click reject a wall before the designated point"));
     NearTargetPanel->DestroyComponent();
+    Verify(CheckRocketStrike(0,{3},BehindWall).Valid(),TEXT("destroyed obstruction opens a strike direction"));
 
     OpenFirePosition();
     auto Crossing=NearWall;
@@ -545,6 +554,249 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(Units[10].Suppression>0.f,
         TEXT("RPG suppression reaches beyond the damaging radius"));
 
+    // The designation is a single inventory transaction, independent of the
+    // ordinary order, support contacts and whether a launch pose is interrupted.
+    const FVector Mark=RangeOrigin+FVector(14000.,0.,0.);
+    const auto QuietRange=[&]()
+    {
+        OpenFirePosition();
+        Q={};
+        auto& F=Units[3];
+        F.Order={ECombatOrder::Move,RangeOrigin+FVector(0.,1000.,0.),RangeOrigin+FVector(0.,1000.,0.)};
+    };
+    QuietRange();
+    Verify(!IssueRocketStrike(0,{0,7,10,INDEX_NONE},Mark).Valid() &&
+        !IssueRocketStrike(1,{3},Mark).Valid(),TEXT("rocket command requires a friendly active heavy"));
+    Verify(CheckRocketStrike(0,{3},RangeOrigin+FVector(2449.,0,0)).Check==ERocketCheck::TooClose &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(2450.,0,0)).Valid() &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(32000.,0,0)).Valid() &&
+        CheckRocketStrike(0,{3},RangeOrigin+FVector(32001.,0,0)).Check==ERocketCheck::TooFar,
+        TEXT("strike and launcher use the same inclusive 24.5 to 320 metre band"));
+    Verify(!CheckRocketStrike(0,{3},Mark+FVector(0.,0.,320.)).Valid() &&
+        !Units[3].Strike.Active() && Unspent(),TEXT("preview cannot snap a roof onto the ground or consume a round"));
+    Units[3].Kit.Rounds=0;
+    Verify(IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Empty && !Units[3].Strike.Active(),
+        TEXT("empty launcher cannot accept a task"));
+    QuietRange();
+    Units[0].Foot=Mark+FVector(0.,900.,0.);
+    Verify(IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Friendly &&
+        !Units[3].Strike.Active(),TEXT("friendly in intended footprint prevents designation"));
+    QuietRange();
+    SecondHeavy();
+    Units[OtherHeavy].Suppression=80.f;
+    const TArray<int32> Selected{OtherHeavy,3,3,1,10};
+    const auto Preview=CheckRocketStrike(0,Selected,Mark);
+    const auto Chosen=IssueRocketStrike(0,Selected,Mark);
+    Verify(Preview.Valid() && Preview.Shooter==Chosen.Shooter && Chosen.Shooter==3 &&
+        !Units[OtherHeavy].Strike.Active() && Units[3].Strike.Target==Mark && Unspent(),
+        TEXT("mixed selection and preview agree on exactly one available gunner"));
+    Verify(IssueRocketStrike(0,Selected,Mark).Check==ERocketCheck::Assigned && !Units[OtherHeavy].Strike.Active(),
+        TEXT("a repeated mixed selection cannot fan out onto the second heavy"));
+    Verify(IssueRocketStrike(0,{3},Mark+FVector(0.,2300.,0.)).Check==ERocketCheck::Assigned &&
+        Units[3].Strike.Target==Mark,TEXT("second click cannot replace or queue another strike"));
+    const auto SavedOrder=Units[3].Order;
+    PlanSupport(0);
+    Verify(Units[3].Pending.IsPlayerStrike() && Units[3].Pending.Beneficiary==INDEX_NONE &&
+        Units[3].Pending.RocketAim==Mark && Units[3].Kit.Rounds==8,
+        TEXT("no sighting or live enemy required, windup reserves without spending"));
+    Release();
+    Verify(!Units[3].Strike.Active() && Units[3].Strike.LastLaunch==Time &&
+        Projectiles.Num()==1 && Projectiles[0].IsPlayerStrike() && Projectiles[0].RocketAim==Mark &&
+        Units[3].Kit.Rounds==7 && Units[OtherHeavy].Kit.Rounds==8,
+        TEXT("one actual launch consumes one task and one rocket"));
+    Time+=.55f;
+    TickOrdnance();
+    Projectiles.Reset();
+    for(int32 I=0;I<40;++I){Time+=.2f; PlanSupport(0); TickOrdnance();}
+    Verify(Units[3].Order.Kind==SavedOrder.Kind && Units[3].Order.Slot==SavedOrder.Slot &&
+        Units[3].Order.Anchor==SavedOrder.Anchor && Units[3].Kit.Rounds==7 && Projectiles.IsEmpty(),
+        TEXT("ordinary move intent retained, no automatic second shot at an empty designation"));
+    Verify(IssueRocketStrike(0,{3},Mark).Valid(),TEXT("a new click can order another strike after launch"));
+    PlanSupport(0);
+    Release();
+    Verify(Units[3].Kit.Rounds==6 && Projectiles.Num()==1,TEXT("second explicit task spends exactly one more"));
+
+    // Do not promise the last round if a normal autonomous launch is already
+    // winding up. A new task must not consume or cancel that older throw.
+    OpenFirePosition();
+    PlanSupport(0);
+    Units[3].Kit.Rounds=1;
+    Verify(Units[3].Pending.IsRocket() && !Units[3].Pending.IsPlayerStrike() &&
+        IssueRocketStrike(0,{3},Mark).Check==ERocketCheck::Empty && !Units[3].Strike.Active(),
+        TEXT("an autonomous launch has priority over double booking its last round"));
+    Units[3].Kit.Rounds=8;
+    Verify(IssueRocketStrike(0,{3},Mark).Valid() && !Units[3].Pending.IsPlayerStrike(),
+        TEXT("another round can be designated while autonomous launch is pending"));
+    Release();
+    Verify(Units[3].Kit.Rounds==7 && Units[3].Strike.Target==Mark && Units[3].Strike.LastLaunch<0.f,
+        TEXT("an earlier autonomous release cannot complete a new player designation"));
+    QuietRange();
+    SecondHeavy();
+    Units[3].Kit.Rounds=0;
+    Verify(IssueRocketStrike(0,Selected,Mark).Shooter==OtherHeavy && Units[OtherHeavy].Strike.Active(),
+        TEXT("selection skips an empty launcher and assigns a loaded one"));
+    Units[3].Kit.Rounds=8;
+    Verify(IssueRocketStrike(0,{3},Mark).Valid() && Units[OtherHeavy].Strike.Active(),
+        TEXT("separate commands to individual heavies are independent"));
+    CancelRocketStrike(0,OtherHeavy);
+    Verify(Units[3].Strike.Active() && !Units[OtherHeavy].Strike.Active() && Unspent(),
+        TEXT("cancelling one selected owner leaves the other assignment intact"));
+
+    QuietRange();
+    Units[3].Kit.Rounds=1;
+    Units[3].Pressure.CloseUntil=Time+3.f;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1 &&
+        Units[3].Foot==RangeOrigin && !Units[3].HasRoute(),TEXT("close pressure never forces a rush or a launch"));
+    Time+=3.1f;
+    Q.Helper=3;
+    PlanSupport(0);
+    Verify(!Units[3].Throwing() && Units[3].Strike.Active(),TEXT("strike waits for rescue duty"));
+    Q.Helper=INDEX_NONE;
+    PlanSupport(0);
+    Verify(Units[3].Pending.IsPlayerStrike(),TEXT("last round is available to a deliberate player command"));
+    Units[3].Suppression=85.f;
+    Time+=.1f;
+    TickOrdnance();
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1,
+        TEXT("danger aborts a windup before release, retaining the command"));
+    Units[3].Suppression=0.f;
+    Time+=2.f;
+    PlanSupport(0);
+    Units[0].Foot=Mark;
+    Release();
+    Verify(Units[3].Strike.Active() && !Units[3].Throwing() && Units[3].Kit.Rounds==1 && Projectiles.IsEmpty(),
+        TEXT("friend arriving at release postpones the same task"));
+    Units[0].Foot=Initial[0].Foot;
+    Time+=2.f;
+    PlanSupport(0);
+    Release();
+    Verify(Projectiles.Num()==1 && Units[3].Kit.Rounds==0 && !Units[3].Strike.Active(),
+        TEXT("safe retry releases once even after multiple interruptions"));
+
+    QuietRange();
+    Units[3].Order.Kind=ECombatOrder::Attack;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    CancelRocketStrike(0,3);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active() && Units[3].Order.Attacking(),
+        TEXT("cancel just the queued strike while preserving the attack order"));
+    QuietRange();
+    Units[3].Order={};
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    IssueOrder(0,{3},ECombatOrder::Auto,FVector::ZeroVector);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active(),TEXT("return to AI cancels an unreleased strike even without movement orders"));
+    QuietRange();
+    Units[3].Position={};
+    Units[3].Path={SavedOrder.Slot};
+    Units[3].Move=FVector(0.,310.,0.);
+    Units[3].Action=EA::Move;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Release();
+    Verify(Units[3].Kit.Rounds==7 && Units[3].Foot==RangeOrigin && Units[3].HasRoute() &&
+        Units[3].Path[0]==SavedOrder.Slot,TEXT("unopposed movement can pause briefly without redirecting the path"));
+    QuietRange();
+    Units[3].Position={};
+    Units[3].Action=EA::Move;
+    Units[3].Pressure.bLocalDanger=true;
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Verify(Unspent() && Units[3].Strike.Active(),TEXT("exposed gunner under threat does not stop moving to shoot"));
+    QuietRange();
+    IssueRocketStrike(0,{3},Mark);
+    PlanSupport(0);
+    Units[3].Health=0;
+    DownFighter(Units[3],Mark);
+    Release();
+    Verify(Unspent() && !Units[3].Strike.Active(),TEXT("incapacitation clears a pending strike with no ammo loss"));
+    QuietRange();
+    IssueRocketStrike(0,{3},Mark);
+    ClearOrdnance();
+    Verify(!Units[3].Strike.Active(),TEXT("no player strike survives a round boundary"));
+
+    // Exercise both surfaces using the real fixed-step flight, not just the
+    // scatter sampler. Vary the encounter seed, keep the lane unobstructed.
+    const FVector FacePoint=Mark+FVector(0.,0.,520.);
+    const FVector FaceNormal(-1.,0.,0.);
+    auto CheckPlayerAccuracy=[&](bool Wall)
+    {
+        constexpr int Trials=16384;
+        const auto Target=Wall?FacePoint:Mark;
+        const auto Normal=Wall?FaceNormal:FVector::ZeroVector;
+        int Arrived=0,Near=0,Far=0,WrongFloor=0;
+        const TGuardValue<bool> QuietTrace(bTrace,false);
+        const TGuardValue<int32> OriginalSeed(Seed,Seed);
+        for(int I=0;I<Trials;++I)
+        {
+            QuietRange();
+            Seed=31007+I+(Wall?Trials:0);
+            if(!IssueRocketStrike(0,{3},Target,Normal).Valid())continue;
+            PlanSupport(0);
+            Release();
+            if(Projectiles.Num()!=1 || Units[3].Kit.Rounds!=7 || Units[3].Strike.Active())continue;
+            auto P=Projectiles[0];
+            if(P.RocketAim!=Target || !P.IsPlayerStrike() || P.bWallStrike!=Wall)continue;
+            const int Steps=FMath::CeilToInt(P.Fuse*ClockHz);
+            for(int J=0;J<Steps;++J)
+            {
+                if(!IntegrateProjectile(P,FixedStep,false))continue;
+                const double Error=FVector::Dist2D(P.Position,Target);
+                Near+=Error<=1000.;
+                Far+=Error<=2000.;
+                WrongFloor+=Wall && (FMath::Abs(P.Position.Z-Target.Z)>66. || P.ImpactNormal.Dot(Normal)<.95);
+                ++Arrived;
+                break;
+            }
+        }
+        UE_LOG(LogCombat,Display,TEXT("designation_accuracy %s samples=%d impacts=%d within10=%d within20=%d wrong_height=%d"),
+            Wall?TEXT("wall"):TEXT("ground"),Trials,Arrived,Near,Far,WrongFloor);
+        Verify(Arrived==Trials && WrongFloor==0,Wall?TEXT("upper-wall strikes make physical contact at height"):
+            TEXT("designated ground strikes reach physical terrain"));
+        Verify(FMath::Abs(double(Near)/Trials-.5)<.02 && FMath::Abs(double(Far)/Trials-.9)<.02,
+            Wall?TEXT("wall designation actual 10 m and 20 m quantiles"):TEXT("ground designation actual 10 m and 20 m quantiles"));
+    };
+    Verify(FMath::Abs(FCombatThrow::DesignatedRadius(.5)-1000.)<.01 &&
+        FMath::Abs(FCombatThrow::DesignatedRadius(.9)-2000.)<.01,TEXT("manual dispersion is calibrated independently"));
+    CheckPlayerAccuracy(false);
+
+    auto* Facade=NewObject<UBoxComponent>(this);
+    Facade->SetBoxExtent(FVector(14.,8500.,550.));
+    Facade->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+    Facade->SetCollisionResponseToAllChannels(ECR_Ignore);
+    Facade->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+    Facade->SetCanEverAffectNavigation(false);
+    Facade->SetWorldLocation(FacePoint-FaceNormal*14.);
+    Facade->RegisterComponent();
+    QuietRange();
+    Verify(!IssueRocketStrike(0,{3},FacePoint,FaceNormal).Valid(),TEXT("a vertical prop is not a building"));
+    Facade->ComponentTags.Add(UCombatDestructionComponent::WallTag());
+    Verify(!CheckRocketStrike(0,{3},FacePoint,FVector::UpVector).Valid() &&
+        !CheckRocketStrike(0,{3},FacePoint+FVector(28.,0.,0.),-FaceNormal).Valid(),
+        TEXT("no striking the roof or the back side through the building"));
+    Verify(CheckRocketStrike(0,{3},FacePoint,FaceNormal).Valid() &&
+        !CheckRocketStrike(0,{3},Mark+FVector(1200.,0.,0.)).Valid(),TEXT("the target face is allowed, the ground behind it is blocked"));
+    CheckPlayerAccuracy(true);
+    QuietRange();
+    IssueRocketStrike(0,{3},FacePoint,FaceNormal);
+    PlanSupport(0);
+    const auto AimBefore=Units[3].Pending.End;
+    Units[3].Suppression=82;
+    Time+=.1f;
+    TickOrdnance();
+    Units[3].Suppression=0;
+    Time+=2.f;
+    PlanSupport(0);
+    Verify(Units[3].Strike.OnWall() && Units[3].Pending.IsPlayerStrike() &&
+        Units[3].Pending.End.Equals(AimBefore,.01),TEXT("retry preserves the picked floor and shot dispersion"));
+    Facade->DestroyComponent();
+    Release();
+    Verify(!Units[3].Strike.Active() && Unspent() && Units[3].Strike.LastWallLost==Time,
+        TEXT("destroyed target cancels at release instead of shooting the floor"));
     RangeFloor->DestroyComponent();
 
     FirePosition(true);
@@ -745,21 +997,33 @@ bool ACombatBattleSimulation::RunSupportTest()
     return Failures==0;
 }
 
+FVector ACombatBattleSimulation::ProjectilePreviewTarget() const
+{
+    const bool Soil=ProjectileView==21 || ProjectileView==23;
+    FVector Target=Soil?FVector(4200.,850.,0.):FVector(3400.,0.,0.);
+    if(ProjectileView>=20 && ProjectileView<=23 && FParse::Param(FCommandLine::Get(),TEXT("BurstView")))
+    {
+        FParse::Value(FCommandLine::Get(),TEXT("BurstX="),Target.X);
+        FParse::Value(FCommandLine::Get(),TEXT("BurstY="),Target.Y);
+    }
+    return RoutesRef().Ground(Target);
+}
+
 // Render-only fixture. The normal throw preparation, contact recheck,
 // release socket, collision and effects run unchanged in the playable world.
 void ACombatBattleSimulation::ProjectilePreviewTick()
 {
+    if(ProjectileView==25 || ProjectileView==26)return;
     if(ProjectileView>=20 && ProjectileView<=24)
     {
         if(SimFrame==4)
         {
             for(auto& U:Units)U.Action=ECombatAction::Look;
         }
-        const bool Soil=ProjectileView==21 || ProjectileView==23;
         const bool Frag=ProjectileView==22 || ProjectileView==23;
-        const FVector P=RoutesRef().Ground(Soil?FVector(4200.,850.,0.):FVector(3400.,0.,0.));
         if(SimFrame==ClockHz)
         {
+            const FVector P=ProjectilePreviewTarget();
             FCombatThrow Round;
             Round.Owner=3;
             Round.Kind=Frag?ECombatPayload::Frag:ECombatPayload::RPG;
@@ -779,7 +1043,7 @@ void ACombatBattleSimulation::ProjectilePreviewTick()
             FCombatThrow R;
             R.Kind=ECombatPayload::Frag;
             R.Owner=3;
-            R.Position=RoutesRef().Ground(P+FVector(426.,52.,0.))+FVector(0.,0.,5.);
+            R.Position=RoutesRef().Ground(ProjectilePreviewTarget()+FVector(426.,52.,0.))+FVector(0.,0.,5.);
             Detonate(R);
         }
         if(FParse::Param(FCommandLine::Get(),TEXT("GroundReveal")) && SimFrame==int32(ClockHz*2.6f))

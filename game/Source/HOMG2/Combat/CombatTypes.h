@@ -139,6 +139,7 @@ struct FCombatPressure
 struct FCombatFighter
 {
     FCombatOrder Order;
+    FCombatRocketTask Strike;
     FCombatPressure Pressure;
     int32 Id=0, Team=0, Group=0, Lane=0, Number=0, Target=-1;
     FVector Foot=FVector::ZeroVector, Move=FVector::ZeroVector, AimPoint=FVector::ZeroVector;
@@ -156,6 +157,11 @@ struct FCombatFighter
     FCombatLoadout Kit;
     FCombatThrow Pending;
     float NextThrow=0;
+    int32 AvailableRockets() const
+    {
+        // An autonomous launch already winding up may spend its round first.
+        return Kit.Remaining(ECombatPayload::RPG)-(Pending.Owner==Id && Pending.IsRocket()?1:0);
+    }
     bool Throwing() const {return Action==ECombatAction::ThrowFrag || Action==ECombatAction::ThrowSmoke || Action==ECombatAction::Launch;}
     ECombatAction Action=ECombatAction::Deploy;
     float Health=100,Stamina=100,Suppression=0,Organisation=100;

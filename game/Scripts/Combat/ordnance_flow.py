@@ -111,16 +111,21 @@ float heat=saturate(1.-Age*3.6);
         // share eddies, even as their wind advection and birth times differ.
         float s=p.x+Seed;
         float t=max(0.,Age-p.x/max(Speed,1.));
-        float bend=smoothstep(.01,2.45,t);
+        // A contact shreds only the terminal portion of the old wake. The
+        // pressure front travels back along the entire trail, not per mesh.
+        float remaining=max(0.,TrailLength-s);
+        float wake=smoothstep(.0,.115,ImpactAge-remaining*.000068)*(1.-smoothstep(298.,971.,remaining));
+        float bend=saturate(smoothstep(.01,2.45,t)+.42*wake);
         float2 ripple=float2(sin(s*.008+t*1.72)+.44*cos(s*.019+t*.7),
                             cos(s*.011-t*1.19)+.46*sin(s*.022+t*2.03));
         float2 delta=p.yz-ripple*(2.+bend*64.)-(drift.yz*.43+float2(0,28.))*(t-Age);
-        float radius=14.+8.*smoothstep(.01,.16,t)+19.*t+10.*sqrt(t);
+        delta-=wake*float2(17.*sin(s*.025-ImpactAge*6.),15.+14.*cos(s*.019+ImpactAge*4.));
+        float radius=11.+7.*smoothstep(.01,.16,t)+19.*t+10.*sqrt(t)+wake*12.;
         float3 q=float3(s*.012,delta/radius*1.6)+float3(t*.51,-t*.69,-t*.95);
         float n=noise.F(Field,FieldSampler,q);
         float fibre=noise.N(Field,FieldSampler,q*4.+n);
         float crossSection=length(delta)/radius;
-        float body=1.-crossSection+(n-.5)*(1.55+1.45*bend)+(fibre-.5)*.36;
+        float body=1.-crossSection+(n-.5)*(1.77+1.54*bend)+(fibre-.5)*.55;
         float cap=1.-smoothstep(HalfLength-9.,HalfLength+9.,abs(p.x));
         density=smoothstep(-.15,.6,body)*cap*lerp(.75,1.15,n);
         density*=lerp(1.,smoothstep(.29,.66,n),bend)*1.12/radius;
@@ -132,6 +137,8 @@ float heat=saturate(1.-Age*3.6);
         density*=smoothstep(-.06,1.,envelope+(n-.51)*.69+(fibre-.5)*.21);
         // Smoke blooms behind the motor, leaving the warhead visible.
         density*=smoothstep(.001,.010,t)*lerp(.5,1.,smoothstep(.01,.11,t));
+        float disturbed=saturate(wake+(n-.5)*.32*wake);
+        density*=pow(1.-disturbed,2.)*lerp(1.,smoothstep(.24,.57,n+.31*(fibre-.5)),breakup);
         tint=lerp(float3(.46,.41,.35),float3(1.65,1.56,1.4),saturate(n+u.z*.21));
     }
     else if(Mode<2.5)
@@ -181,7 +188,7 @@ inputs = {
 for i,(key,value) in enumerate([('Extent',(200,120,160)),('Axis',(1,0,0)),('Wind',(117,-57,0))]):
     inputs[key]=node(ue.MaterialExpressionVectorParameter,-1270,190+i*200,
         parameter_name=key,default_value=ue.LinearColor(*value,1.))
-for i,(key,value) in enumerate([('Age',1.),('Power',1.),('Mode',0.),('Seed',0.),('HalfLength',50.),('Speed',22500.),('TrailLength',10000.)]):
+for i,(key,value) in enumerate([('Age',1.),('Power',1.),('Mode',0.),('Seed',0.),('HalfLength',50.),('Speed',22500.),('TrailLength',10000.),('ImpactAge',0.)]):
     inputs[key]=node(ue.MaterialExpressionScalarParameter,-1270,800+i*180,parameter_name=key,default_value=value)
 pins=[]
 for key in inputs:

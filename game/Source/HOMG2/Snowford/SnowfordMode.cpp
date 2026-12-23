@@ -91,6 +91,9 @@ ASnowfordController::ASnowfordController()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> GroundRing(
         TEXT("/Game/Combat/UI/M_OrderGround.M_OrderGround"));
     OrderGroundMaterial=GroundRing.Object;
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> WallRing(
+        TEXT("/Game/Combat/UI/M_OrderWall.M_OrderWall"));
+    OrderWallMaterial=WallRing.Object;
     bAutoManageActiveCameraTarget=false;
     bShowMouseCursor=true;
 }
@@ -129,6 +132,13 @@ void ASnowfordController::BeginPlay()
     bDirectorEnabled=!FParse::Param(FCommandLine::Get(),TEXT("NoSnowfordDirector"));
     bDirectorDebug=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug"));
     ApplyFrameLimit();
+#if WITH_EDITOR
+    // Order decals are spawned only on demand, so the editor's initial
+    // primitive scan misses them. Warm just these two during deployment.
+    if(FApp::CanEverRender())
+        for(auto* Marker:{OrderGroundMaterial.Get(),OrderWallMaterial.Get()})
+            if(Marker && !Marker->IsComplete())Marker->CacheShaders(EMaterialShaderPrecompileMode::Background);
+#endif
     for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
         if(It->ActorHasTag(TEXT("SnowfordView"))&&It->Tags.Num()>=4)
             Locations.Add(FCString::Atoi(*It->Tags[1].ToString()), *It);
@@ -582,6 +592,15 @@ void ASnowfordController::AuditTick(float Dt)
     {
         RefreshHall(false);
         ClearSightline(true);
+        if(FParse::Param(FCommandLine::Get(),TEXT("FractureClose")))
+        {
+            // Test lens for measuring the first three strikes at the same
+            // point on a facade. Does not change the spectator controls.
+            const FVector Centre(OriginAim.X,OriginAim.Y,EyeHeight);
+            const auto Direction=FRotator(-13.,OriginYaw,0.);
+            Rig->GetCameraComponent()->SetFieldOfView(62.f);
+            Rig->SetActorLocationAndRotation(Centre-Direction.Vector()*468.,Direction);
+        }
     }
     if(bListen)
     {

@@ -3,7 +3,8 @@ import unreal as ue
 
 
 path = '/Game/Combat/UI'
-name = 'M_OrderGround'
+wall = '-orderwall' in ue.SystemLibrary.get_command_line().lower().split()
+name = 'M_OrderWall' if wall else 'M_OrderGround'
 assets = ue.EditorAssetLibrary
 edit = ue.MaterialEditingLibrary
 if assets.does_asset_exist(path + '/' + name):
@@ -58,8 +59,12 @@ float light = 1.0 + 4.0 * smoothstep(2.5, 8.0, aa);
 float3 n = cross(ddx(Position), ddy(Position));
 float facing = abs(n.z) * rsqrt(max(dot(n,n), 1.e-12));
 float white = ink / max(opacity, 0.0001);
-return float2(white * light, opacity * smoothstep(0.60, 0.85, facing));
+return float2(white * light, opacity * SURFACE_MASK);
 """
+# Facades use the same counter-rotating rings. Suppress horizontal
+# fragments at the foot of the wall and on nearby window sills.
+surface_mask = '(1.0 - smoothstep(0.25, 0.55, facing))' if wall else 'smoothstep(0.60, 0.85, facing)'
+shader = shader.replace('SURFACE_MASK', surface_mask)
 inputs = {
     'UV': node(ue.MaterialExpressionTextureCoordinate, -1100, -220),
     'Seconds': node(ue.MaterialExpressionTime, -1100, -60),
@@ -85,4 +90,4 @@ assert edit.connect_material_property(emissive, '', ue.MaterialProperty.MP_EMISS
 assert edit.connect_material_property(opacity, '', ue.MaterialProperty.MP_OPACITY)
 edit.recompile_material(material)
 assert assets.save_loaded_asset(material, only_if_is_dirty=False)
-ue.log('Order ground material saved')
+ue.log(f'Order decal {name} saved')

@@ -154,17 +154,21 @@ void ASnowfordController::TickDeployment(float Dt)
         Target==EDeploymentControl::None || Target==EDeploymentControl::Panel?EMouseCursor::Default:EMouseCursor::Hand;
 }
 
-ECombatPlacement ASnowfordController::TraceCommandGround(FVector2D Pixel,FVector& Ground) const
+bool ASnowfordController::TraceCommandSurface(FVector2D Pixel,FHitResult& Hit,bool AllowUpward) const
 {
     FVector Origin,Dir;
-    if(!DeprojectScreenPositionToWorld(Pixel.X,Pixel.Y,Origin,Dir) || Dir.Z>=-.001)
-        return ECombatPlacement::NoGround;
+    if(!DeprojectScreenPositionToWorld(Pixel.X,Pixel.Y,Origin,Dir) || (!AllowUpward && Dir.Z>=-.001))return false;
     FCollisionQueryParams Trace(SCENE_QUERY_STAT(CommandCursor),true);
     // The cutaway changes visibility only. Ignore hidden floors for mouse picking.
     for(const auto& Weak:Shells)
         if(const auto* Shell=Weak.Get(); Shell && Shell->IsHidden())Trace.AddIgnoredActor(Shell);
+    return GetWorld()->LineTraceSingleByChannel(Hit,Origin,Origin+Dir*550000.,ECC_Visibility,Trace);
+}
+
+ECombatPlacement ASnowfordController::TraceCommandGround(FVector2D Pixel,FVector& Ground) const
+{
     FHitResult Hit;
-    if(!GetWorld()->LineTraceSingleByChannel(Hit,Origin,Origin+Dir*550000.,ECC_Visibility,Trace))
+    if(!TraceCommandSurface(Pixel,Hit))
         return ECombatPlacement::NoGround;
     Ground=Hit.ImpactPoint;
     return Hit.ImpactNormal.Z<.72?ECombatPlacement::Blocked:ECombatPlacement::Clear;

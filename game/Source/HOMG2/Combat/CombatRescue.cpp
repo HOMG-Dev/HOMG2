@@ -14,6 +14,8 @@ FVector UpAt(FVector P,double Height){P.Z+=Height;return P;}
 void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
 {
     F.Order={};
+    if(bTrace && F.Strike.Active())UE_LOG(LogCombat,Display,TEXT("strike_cancel %.3f %d"),Time,F.Id);
+    F.Strike={};
     auto& Q=Squads[F.Team];
     if(Q.Helper==F.Id) CancelRescue(F.Team,TEXT("helper_down"));
     CancelThrow(F,TEXT("down"));
