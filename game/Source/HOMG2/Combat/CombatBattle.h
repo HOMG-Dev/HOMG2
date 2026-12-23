@@ -55,7 +55,6 @@ public:
     static constexpr int32 RoundTicks=ClockHz*60/RifleRPM;
     static_assert(RoundTicks*RifleRPM==ClockHz*60);
     static constexpr float FixedStep=1.f/ClockHz;
-    int32 FireRateRPM() const {return ActiveFireRPM;}
 
     int32 CountActive(int Team) const;
     bool IsInside(int Zone, FVector P) const;
@@ -119,8 +118,6 @@ private:
     TMap<int32,double> OriginalCoverHeights;
     FRandomStream Random;
     int Seed=323;
-    int32 ActiveFireRPM=RifleRPM;
-    bool bForceHeavyRoster=false;
     float Remainder=0, NextSnapshot=0;
     bool bTrace=false;
     bool bDeploying=false;

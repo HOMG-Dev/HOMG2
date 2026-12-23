@@ -90,19 +90,6 @@ void ACombatBattleSimulation::BeginPlay()
     Super::BeginPlay();
     bTrace=FParse::Param(FCommandLine::Get(),TEXT("CombatTrace"));
     FParse::Value(FCommandLine::Get(),TEXT("CombatSeed="),Seed);
-    bForceHeavyRoster=FParse::Param(FCommandLine::Get(),TEXT("CombatAllHeavy"));
-    int32 RequestedFireRPM=RifleRPM;
-    if(FParse::Value(FCommandLine::Get(),TEXT("CombatFireRPM="),RequestedFireRPM))
-    {
-        if(RequestedFireRPM>=RifleRPM && RequestedFireRPM<=2400)
-        {
-            const int32 IntervalTicks=FMath::Max(1,ClockHz*60/RequestedFireRPM);
-            ActiveFireRPM=ClockHz*60/IntervalTicks;
-            UE_LOG(LogCombat,Display,TEXT("Combat fire rate=%d RPM source=command"),ActiveFireRPM);
-        }
-        else UE_LOG(LogCombat,Warning,TEXT("CombatFireRPM must be between %d and 2400"),RifleRPM);
-    }
-    if(bForceHeavyRoster)UE_LOG(LogCombat,Display,TEXT("Combat roster=all heavy source=command"));
     SetupMap();
     RouteProvider=CreateRouteProvider();
     if(!RouteProvider)
@@ -252,8 +239,7 @@ void ACombatBattleSimulation::ResetEncounter()
         }
         FCombatFighter F;
         F.Team=Side;F.Number=I;F.Id=Id;
-        F.Kit=FCombatLoadout::For(bForceHeavyRoster || I==3 || I==7?
-            ECombatRole::Heavy:ECombatRole::Infantry);
+        F.Kit=FCombatLoadout::For((I==3 || I==7)?ECombatRole::Heavy:ECombatRole::Infantry);
         F.Ammo=F.Kit.Capacity();
         F.PreviousFoot=F.Foot=RoutesRef().Nodes[Best].Foot;
         F.Lane=I<4?0:1;
@@ -1360,7 +1346,7 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
     --F.Burst;--F.Ammo;++F.Shots;
     F.Stamina=FMath::Max(0.f,F.Stamina-.31f);
     F.LastShot=Time;
-    F.NextShot=float(SimFrame+ClockHz*60/ActiveFireRPM)*FixedStep;
+    F.NextShot=float(SimFrame+RoundTicks)*FixedStep;
     Squads[F.Team].LastSupport[F.Group]=Time;
     const double Distance=Range(F.Foot,Aim)*.01;
     const float Accuracy=FMath::Lerp(1.f,.14f,Haze);
@@ -1394,8 +1380,7 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
     if (!IsRunningDedicatedServer() && !IsRunningCommandlet() && !bFastForward)
     {
         auto* Fighter=Figures[F.Id].Get();
-        Fighter->Discharge(To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0,
-            float(ActiveFireRPM)/RifleRPM);
+        Fighter->Discharge(To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
         Effects->Gunshot(Shots.Last(),Fighter->Muzzle(),F.Kit.IsHeavy(),Hit,Block,RoutesRef(),*ImpactGround);
     }
     if(E.Active() && (Hit || FVector::Dist2D(To,E.Foot)<(F.Kit.IsHeavy()?440.:330.)))

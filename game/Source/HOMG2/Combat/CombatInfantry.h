@@ -30,7 +30,7 @@ public:
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UPointLightComponent> Flash;
     void InitVisuals(int32 Team,bool bHeavy);
-    void Discharge(FVector ImpactPoint,int32 Variant,int32 BurstLength,float ReportPitch=1.f);
+    void Discharge(FVector ImpactPoint,int32 Variant,int32 BurstLength);
     void StopReport();
     FVector Muzzle() const;
     FVector ReleasePoint(ECombatPayload Kind) const;
