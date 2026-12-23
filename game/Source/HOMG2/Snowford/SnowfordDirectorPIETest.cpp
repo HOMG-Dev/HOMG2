@@ -199,6 +199,23 @@ bool FSnowfordDirectorMotionTest::RunTest(const FString&)
         Director.EntryVelocity.Travel.IsZero() && Director.EntryAcceleration.Travel.IsZero() &&
         Director.ExitVelocity.Travel.IsZero() && Director.SubjectVelocity.IsZero());
 
+    for(int32 FPS:{15,30,60,165})
+    {
+        FSnowfordDirector Clock;
+        float Covered=0.f;
+        for(int32 I=0;I<2*FPS;++I)
+        {
+            if(I==FPS)Clock.StopMotion(); // a cut should not erase the measured cadence
+            Covered+=Clock.MotionStep(1.f/FPS);
+        }
+        TestTrue(TEXT("Normal play keeps the authored two-second move"),FMath::Abs(Covered-2.f)<.04f);
+        const float Hitch=Clock.MotionStep(.28f);
+        TestTrue(TEXT("A single hitch is bounded even at a low frame rate"),Hitch<=1.f/12.f);
+        if(FPS>=30)TestTrue(TEXT("Fast playback rejects a one-frame hitch"),Hitch<=.05001f);
+        Clock.MarkPlayerActivity(15.);
+        TestTrue(TEXT("A new spectator session forgets the old cadence"),Clock.MotionStep(.28f)<=.05001f);
+    }
+
     auto TrackAtRate=[&](int32 Rate)
     {
         FSnowfordDirector Tracker;
@@ -332,6 +349,150 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestFalse(TEXT("A committed projectile may cross the local continuity limit"),
         D.ShouldBlockLocalHop(FarExchange,10.));
     D.bHasLocalAnchor=false;
+
+    FSnowfordDirector::FCandidate Pair;
+    Pair.Kind=ESnowfordDirectorShot::Tactical;
+    Pair.bReveal=Pair.bSupport=true;
+    Pair.Pose=D.PoseFromCameraAndFocus(FVector(-600,0,350),FVector::ZeroVector,58.f);
+    Pair.SecondaryFocus=FVector(3000,0,0);
+    Pair.Focus=Pair.SecondaryFocus*.5;
+    FCombatFighter Runner;
+    Runner.Move=FVector(0,320,0);
+    Runner.Foot=FVector(0,125,0);
+    Runner.Action=ECombatAction::Peek;
+    TestFalse(TEXT("Leaning out does not pull the camera"),D.FollowDeparture(Pair,Runner));
+    Runner.Action=ECombatAction::Bound;
+    Runner.Foot.Y=8.;
+    TestFalse(TEXT("A single step is not a departure"),D.FollowDeparture(Pair,Runner));
+    Runner.Foot.Y=125.;
+    auto NearPair=Pair;
+    NearPair.SecondaryFocus=FVector(400,245,0);
+    NearPair.Focus=NearPair.SecondaryFocus*.5;
+    TestFalse(TEXT("Similar depths keep a shared anchor"),D.FollowDeparture(NearPair,Runner));
+    NearPair.SecondaryFocus=FVector(0,1100,0);
+    NearPair.Focus=NearPair.SecondaryFocus*.5;
+    TestFalse(TEXT("Sideways separation is not depth"),D.FollowDeparture(NearPair,Runner));
+    TestTrue(TEXT("Follow the near runner after a sustained bound"),D.FollowDeparture(Pair,Runner));
+    Pair.bTrackRunner=true;
+    Runner.Action=ECombatAction::Hide;
+    Runner.Move=FVector::ZeroVector;
+    TestTrue(TEXT("Arriving at cover cannot rewind the camera"),D.FollowDeparture(Pair,Runner));
+    Pair.bSupport=false;
+    TestFalse(TEXT("Do not switch anchors during a duel"),D.FollowDeparture(Pair,Runner));
+
+    Runner.Foot=FVector(0,-220,0);
+    Runner.Move=FVector(0,-390,0);
+    const double Pan=D.RunoutPan(Pair.Pose,Runner,Pair.SecondaryFocus);
+    TestTrue(TEXT("Leave space on the running side"),Pan<0. && Pan>=-14.);
+    TestEqual(TEXT("Never pan a partner off the opposite edge"),
+        D.RunoutPan(Pair.Pose,Runner,FVector(0,400,0)),0.);
+    Runner.Move.Y=250.;
+    TestEqual(TEXT("Movement back to centre needs no pan"),D.RunoutPan(Pair.Pose,Runner,Pair.SecondaryFocus),0.);
+    Runner.Move=FVector::ZeroVector;
+    TestEqual(TEXT("No pan on a stopped fighter"),D.RunoutPan(Pair.Pose,Runner,Pair.SecondaryFocus),0.);
+
+    FSnowfordDirector ExitShot;
+    ExitShot.Current.Kind=ESnowfordDirectorShot::Micro;
+    ExitShot.Current.bSingleSubject=true;
+    ExitShot.LostCompositionSeconds=.10f;
+    ExitShot.BrakeReach=135.;
+    Runner.Foot=FVector::ZeroVector;
+    TestFalse(TEXT("An occluded runner in frame can reappear"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+    Runner.Foot.Y=850.;
+    TestFalse(TEXT("Do not cut away before the move has played"),ExitShot.RanOffScreen(Pair.Pose,Runner,.8));
+    TestTrue(TEXT("A runner leaving a stopped shot motivates a cut"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+    ExitShot.LostCompositionSeconds=.02f;
+    TestFalse(TEXT("A single missed frame is not an exit"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+    ExitShot.LostCompositionSeconds=.10f;
+    ExitShot.Current.Kind=ESnowfordDirectorShot::Ordnance;
+    TestFalse(TEXT("An exit cannot interrupt a throw"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+    ExitShot.Current.Kind=ESnowfordDirectorShot::Micro;
+    ExitShot.StopMotion();
+    TestFalse(TEXT("The next camera move has no stale braking distance"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+
+    ExitShot.Current.bReveal=true;
+    ExitShot.TransitionDuration=1.3f;
+    Runner.Move=FVector(0,310,0);
+    TestTrue(TEXT("A rescue run can leave during a reveal"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
+    Runner.Move.Y=-310.;
+    TestFalse(TEXT("Wait for a runner returning into frame"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
+    const auto Front=D.PoseFromCameraAndFocus(FVector(-340,0,230),FVector(0,0,174),56.f);
+    const FVector Towards(-350,0,0);
+    Runner.Foot=FVector(-135,0,0);
+    Runner.Action=ECombatAction::GetCover;
+    const double Tilt=D.ApproachTilt(Front,D.CameraLocation(Front),Runner,Towards,16./9.);
+    TestTrue(TEXT("Make room for a runner approaching the lens"),Tilt<0. && Tilt>=-8.);
+    TestEqual(TEXT("No tilt on a departing runner"),
+        D.ApproachTilt(Front,D.CameraLocation(Front),Runner,-Towards,16./9.),0.);
+    Runner.Action=ECombatAction::Peek;
+    TestEqual(TEXT("A peek cannot introduce a tilt"),
+        D.ApproachTilt(Front,D.CameraLocation(Front),Runner,Towards,16./9.),0.);
+
+    Runner.Action=ECombatAction::Rescue;
+    Runner.Move=FVector(0,390,0);
+    Runner.Foot=FVector(0,300,0);
+    const double Lead=D.LeadPan(Front,Runner,Runner.Move);
+    TestTrue(TEXT("A lateral runner gets room to move"),Lead>0. && Lead<=11.);
+    TestEqual(TEXT("No pan when the runner changes direction"),D.LeadPan(Front,Runner,-Runner.Move),0.);
+    Runner.Foot.Y=-300.;
+    Runner.Move.Y=-390.;
+    TestTrue(TEXT("The opposite direction is symmetric"),FMath::IsNearlyEqual(D.LeadPan(Front,Runner,Runner.Move),-Lead));
+    Runner.Action=ECombatAction::Retract;
+    TestEqual(TEXT("Do not frame a tactical roll as a sprint"),D.LeadPan(Front,Runner,Runner.Move),0.);
+    Runner.Action=ECombatAction::Rescue;
+    Runner.Foot.Y=60.;
+    TestEqual(TEXT("No pan while the runner has room"),D.LeadPan(Front,Runner,Runner.Move),0.);
+
+    const auto EntryFOV=[&](double Side)
+    {
+        return D.PairFOV(Pair.Pose,16./9.,FVector::ZeroVector,FVector(0,Side,0));
+    };
+    TestEqual(TEXT("No zoom when both subjects have room"),EntryFOV(110.),58.f);
+    TestTrue(TEXT("A soldier near the edge gets room for a step"),EntryFOV(345.)>58.f);
+    TestEqual(TEXT("A pair cannot force a wide establishing lens"),EntryFOV(750.),67.f);
+    Pair.Primary=4;
+    Pair.Secondary=6;
+    FCombatFighter Fallen;
+    Fallen.Health=0.f;
+    Fallen.Id=6;
+    Fallen.DownAt=9.6f;
+    TestTrue(TEXT("Finish an on-screen partner falling"),D.RecentFall(Pair,Fallen,10.f));
+    TestFalse(TEXT("Never rediscover an old casualty"),D.RecentFall(Pair,Fallen,11.f));
+    Pair.bSingleSubject=true;
+    TestFalse(TEXT("The subject of a single cannot change"),D.RecentFall(Pair,Fallen,10.f));
+    Fallen.Id=4;
+    TestTrue(TEXT("Finish the subject's own fall"),D.RecentFall(Pair,Fallen,10.f));
+    Fallen.Health=50.f;
+    TestFalse(TEXT("A revived soldier is no longer down"),D.RecentFall(Pair,Fallen,10.f));
+    Fallen.Health=0.f;
+    Fallen.bDead=true;
+    TestFalse(TEXT("Do not wait on a removed body"),D.RecentFall(Pair,Fallen,10.f));
+
+    FCombatThrow SmokeRocket;
+    SmokeRocket.Kind=ECombatPayload::RPG;
+    SmokeRocket.Flight=.89f;
+    SmokeRocket.Release=1.f;
+    TestTrue(TEXT("Let a rocket clear a smoke screen"),D.WaitingForClearance(SmokeRocket,1.13f,.8f));
+    TestFalse(TEXT("No delay in clear air"),D.WaitingForClearance(SmokeRocket,1.13f,.1f));
+    TestFalse(TEXT("Do not lose the flight waiting for smoke"),D.WaitingForClearance(SmokeRocket,1.30f,.8f));
+    SmokeRocket.Flight=.24f;
+    TestFalse(TEXT("Keep the last approach"),D.WaitingForClearance(SmokeRocket,1.13f,.8f));
+    SmokeRocket.Kind=ECombatPayload::Frag;
+    TestFalse(TEXT("A grenade needs its landing view"),D.WaitingForClearance(SmokeRocket,1.13f,.8f));
+
+    FSnowfordDirector Salvo;
+    Salvo.Current.Kind=ESnowfordDirectorShot::Ordnance;
+    Salvo.bHasShot=Salvo.Current.bRocket=Salvo.Current.bImpactSubject=true;
+    Salvo.LastRelease=12.;
+    Salvo.ShotStarted=13.;
+    Salvo.Current.Stage=3;
+    TestFalse(TEXT("Protect the first impact"),Salvo.CanFilmPreparation(14.1));
+    TestTrue(TEXT("A confirmed hit can lead back to the shooter"),Salvo.CanFilmPreparation(14.8));
+    Salvo.InterruptedRescue=44;
+    TestFalse(TEXT("Return to an interrupted rescue first"),Salvo.CanFilmPreparation(14.8));
+    Salvo.InterruptedRescue=0;
+    Salvo.Current.bSalvo=true;
+    TestFalse(TEXT("Never chain three launches"),Salvo.CanFilmPreparation(14.8));
 
     FCombatFighter Launcher,Target;
     Launcher.Id=2;Launcher.Foot=FVector(0,0,0);

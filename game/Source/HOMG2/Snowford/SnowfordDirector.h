@@ -96,6 +96,15 @@ private:
         bool bPassView=false;
         bool bReveal=false;
         bool bSupport=false;
+        bool bTrackRunner=false;
+        double RunnerPan=0.;
+        double ApproachTilt=0.;
+        float EdgeSeconds=0.f;
+        double ReactionUntil=0.;
+        bool bSmokeWait=false;
+        bool bSalvo=false;
+        int32 FallenId=INDEX_NONE;
+        double FallUntil=0.;
         bool bFireLane=false;
         FVector LaneMove=FVector::ZeroVector;
         bool bReturn=false;
@@ -177,7 +186,11 @@ private:
     FSnowfordDirectorPose DampMotion(const FSnowfordDirectorPose& Applied,
         const FSnowfordDirectorPose& Goal,float Step);
     void StopMotion();
+    float MotionStep(float DeltaSeconds);
+    float FrameInterval=1.f/30.f;
     float LostCompositionSeconds=0.f;
+    double BrakeReach=0.;
+    bool RanOffScreen(const FSnowfordDirectorPose& Pose,const FCombatFighter& Primary,double Age) const;
     bool bCameraTraceInitialized=false;
     bool bCameraTraceCut=false;
     int32 TraceShotIndex=0;
@@ -192,7 +205,7 @@ private:
 
     void GatherCandidates(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
         double Now,TArray<FCandidate>& Out) const;
-    FCandidate FindPreparation(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
+    FCandidate FindPreparation(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         double Now) const;
     bool CanFilmPreparation(double Now,bool bInPlace=false) const;
     static uint64 MakeKey(ESnowfordDirectorShot Kind,int32 A=INDEX_NONE,int32 B=INDEX_NONE,int32 Extra=0);
@@ -201,6 +214,17 @@ private:
         const ACombatBattleSimulation& Battle) const;
     FCandidate FindReveal(const ASnowfordController& Controller,
         const ACombatBattleSimulation& Battle,double Now) const;
+    static bool RecentFall(const FCandidate& Shot,const FCombatFighter& Fighter,float Time);
+    static bool WaitingForClearance(const FCombatThrow& Rocket,float Time,float Fog);
+    static float PairFOV(const FSnowfordDirectorPose& View,double Aspect,
+        const FVector& Primary,const FVector& Secondary);
+    static double LeadPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
+        const FVector& FilteredVelocity);
+    static double ApproachTilt(const FSnowfordDirectorPose& View,const FVector& Eye,
+        const FCombatFighter& Runner,const FVector& Velocity,double Aspect);
+    static double RunoutPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
+        const FVector& Partner);
+    static bool FollowDeparture(const FCandidate& Shot,const FCombatFighter& Primary);
     static bool BackblastBlocks(const ACombatBattleSimulation& Battle,
         const FVector& Eye,const FVector& Subject);
     bool FrameFireLane(const ASnowfordController& Controller,

@@ -99,7 +99,7 @@ if (-not $SkipReplay) {
 if ($ReplayLogs.Count -gt 0) {
     $Analyzer = Join-Path $PSScriptRoot 'analyze_director.py'
     $Check = Join-Path $PSScriptRoot 'check_director.py'
-    $AnalysisArguments = @($Analyzer)
+    $AnalysisArguments = @($Analyzer, '--check-motion', '--save')
     if (-not $NoCapture) {
         $AnalysisArguments += '--contact-sheet'
     }

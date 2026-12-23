@@ -87,6 +87,7 @@ void FSnowfordDirector::Reset(double Now)
     bActive=false;
     bHasShot=false;
     bTransitioning=false;
+    FrameInterval=1.f/30.f;
     StopMotion();
     LastPlayerActivity=Now;
     InterruptedRescue=0;
@@ -127,6 +128,7 @@ void FSnowfordDirector::Reset(double Now)
 void FSnowfordDirector::MarkPlayerActivity(double Now)
 {
     StopMotion();
+    FrameInterval=1.f/30.f;
     LastPlayerActivity=Now;
     InterruptedRescue=0;
     bActive=false;
@@ -151,7 +153,8 @@ FSnowfordDirectorDebug FSnowfordDirector::DescribeShot() const
             D.Scene=TEXT("战场全景");D.Move=TEXT("高位侧移，交代双方分布");break;
         case EShot::Tactical:
             D.Scene=Current.bSupport?TEXT("同队接应"):TEXT("战术中景");
-            D.Move=Current.bReveal?TEXT("拉开视野，交代火线"):TEXT("跟拍战术机动");
+            D.Move=Current.bTrackRunner?TEXT("跟随跃进，保留队友方位"):
+                Current.bReveal?TEXT("拉开视野，交代火线"):TEXT("跟拍战术机动");
             if(Current.bSupport)D.SecondaryRole=TEXT("队友");
             break;
         case EShot::Micro:
@@ -181,6 +184,17 @@ FSnowfordDirectorDebug FSnowfordDirector::DescribeShot() const
             else D.Move=Current.bImpactSubject?TEXT("跟进爆炸与受击者"):TEXT("展示爆炸与落点");
             break;
     }
+    if(Current.RunnerPan!=0.)D.Move=TEXT("沿跑动方向摇摄，给人物留出前路");
+    if(Current.ApproachTilt<0.)D.Move=TEXT("迎面跟拍，给近处人物留空间");
+    if(Current.bSalvo && Current.Stage==1)D.Move=TEXT("同一目标，再次举筒");
+    if(Current.bSmokeWait && Current.Stage==1)D.Move=TEXT("保留射手，等火箭穿出烟幕");
+    if(Current.FallenId!=INDEX_NONE)
+    {
+        D.Move=TEXT("保持机位，看清倒地结果");
+        if(Current.FallenId==Current.Primary)D.PrimaryRole=TEXT("倒地");
+        else D.SecondaryRole=TEXT("倒地");
+    }
+    if(BrakeReach>0. && Current.FallenId==INDEX_NONE)D.Move=Current.RunnerPan!=0.?TEXT("停下跟移，摇向跃进方向"):TEXT("障碍前收稳，等候出画");
     if(bTransitioning)
     {
         using EMove=ESnowfordDirectorTransition;
@@ -636,6 +650,14 @@ FSnowfordDirector::FCandidate FSnowfordDirector::MakeCandidate(
                         A.Foot+FVector(0,0,A.HeadHeight()*.65)))):int32(bAVisible)+int32(bBVisible);
             });
             C.bValid=VisibleCount>=(Kind==ESnowfordDirectorShot::OverShoulder?1:2);
+            if(C.bValid && Kind==EShot::Tactical)
+            {
+                int32 Width=0,Height=0;
+                Controller.GetViewportSize(Width,Height);
+                const double Aspect=Width>0 && Height>0?double(Width)/Height:16./9.;
+                C.Pose.FOV=PairFOV(C.Pose,Aspect,A.Foot+FVector(0,0,A.HeadHeight()),
+                    B.Foot+FVector(0,0,B.HeadHeight()));
+            }
         }
     }
     else if(Kind==EShot::Rescue)
@@ -1147,7 +1169,7 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
     const bool bOrdnanceLos=bFlight && Battle.SpectatorCanSee(Actual,OrdnancePoint);
     const bool bOrdnanceVisible=bFlight && bOrdnanceInFrame && bOrdnanceLos;
     UE_LOG(LogTemp,Display,
-        TEXT("SnowfordDirector camera t=%.4f phase=%s shot=%d stage=%d key=%llu trans=%d p=%.2f actual=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f target=(%.0f,%.0f,%.0f) error=%.0f speed=%.2f yawrate=%.2f pitchrate=%.2f eye=%.0f radius=%.0f fov=%.1f motion=%.2f lost=%.2f comp=%d focusfr=%d focuslos=%d focusvis=%d haze=%.2f pvis=%d pfr=%d plos=%d px=%.2f py=%.2f svis=%d sfr=%d slos=%d sx=%.2f sy=%.2f path=%d ground=%d ordrocket=%d ordvis=%d ordfr=%d ordlos=%d ordx=%.2f ordy=%.2f orddist=%.0f seq=%d dt=%.6f cut=%d step=%.2f turn=%.2f vel=(%.2f,%.2f,%.2f) yawvel=%.2f pitchvel=%.2f primary=%d secondary=%d palive=%d salive=%d single=%d quick=%d action=%d crouch=%.2f intensity=%.2f budget=%.2f"),
+        TEXT("SnowfordDirector camera t=%.4f phase=%s shot=%d stage=%d key=%llu trans=%d p=%.2f actual=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f target=(%.0f,%.0f,%.0f) error=%.0f speed=%.2f yawrate=%.2f pitchrate=%.2f eye=%.0f radius=%.0f fov=%.1f motion=%.2f lost=%.2f comp=%d focusfr=%d focuslos=%d focusvis=%d haze=%.2f pvis=%d pfr=%d plos=%d px=%.2f py=%.2f svis=%d sfr=%d slos=%d sx=%.2f sy=%.2f path=%d ground=%d ordrocket=%d ordvis=%d ordfr=%d ordlos=%d ordx=%.2f ordy=%.2f orddist=%.0f seq=%d dt=%.6f cut=%d step=%.2f turn=%.2f vel=(%.2f,%.2f,%.2f) yawvel=%.2f pitchvel=%.2f primary=%d secondary=%d palive=%d salive=%d single=%d quick=%d action=%d crouch=%.2f intensity=%.2f budget=%.2f runner=%d brake=%.1f smoke_wait=%d fallen=%d approach=%.2f lead_pan=%.2f"),
         Battle.Time,Phase,int32(Current.Kind),int32(Current.Stage),Current.Key,int32(Transition),
         Progress,Actual.X,Actual.Y,Actual.Z,Pose.Look.Yaw,Pose.Look.Pitch,
         Target.X,Target.Y,Target.Z,FVector::Dist(Actual,Target),MeasuredVelocity.Size(),
@@ -1166,7 +1188,8 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
         int32(bSecondary && Battle.Units[Current.Secondary].Active()),
         int32(Current.bSingleSubject),bQuickShot?QuickShotCount:0,
         bPrimary?int32(Battle.Units[Current.Primary].Action):-1,
-        bPrimary?Battle.Units[Current.Primary].Crouch:0.f,RhythmIntensity,RhythmBudget);
+        bPrimary?Battle.Units[Current.Primary].Crouch:0.f,RhythmIntensity,RhythmBudget,int32(Current.bTrackRunner),BrakeReach,
+        int32(Current.bSmokeWait && Current.Stage==1),Current.FallenId,Current.ApproachTilt,Current.RunnerPan);
     bCameraTraceInitialized=true;
     bCameraTraceCut=false;
     CameraTracePrevious=Actual;
@@ -1226,6 +1249,7 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
     const float CameraTravel=FVector::Dist(CameraLocation(From),CameraLocation(Candidate.Pose));
     const float YawDelta=AngleDistance(From.Look.Yaw,Candidate.Pose.Look.Yaw);
     const bool bPreviousShot=bHasShot && !bInitial;
+    const bool bExitCut=bForceCut && BrakeReach>0. && !bQuick && Candidate.Stage==0;
     const bool bSamePrimary=bPreviousShot && Current.Primary!=INDEX_NONE &&
         Current.Primary==Candidate.Primary;
     const float HeightDelta=FMath::Abs(float(From.EyeHeight-Candidate.Pose.EyeHeight));
@@ -1251,6 +1275,7 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
         Current.Kind==EShot::Rescue && !Current.bReturn?Current.Key:0;
     Current=Candidate;
     RescueEndAge=0.f;
+    BrakeReach=0.;
     if(Candidate.Kind==EShot::Ordnance && Candidate.Stage==1)
         Current.LaunchOrigin=Candidate.Focus;
     if(Candidate.Kind==EShot::Tactical)
@@ -1364,11 +1389,13 @@ void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,
         Candidate.Kind==ESnowfordDirectorShot::Result?TEXT("result-slide"):TEXT("launch-coverage");
     const TCHAR* Reason=bInitial?TEXT("opening"):
         Candidate.bIncoming?TEXT("incoming_same_sector"):
+        Candidate.bSalvo?TEXT("rpg_second_shot"):
         Candidate.bOnSubject?TEXT("windup_in_place"):
         Candidate.bTreating?TEXT("treatment"):
         Candidate.bReturn?TEXT("resume_rescue"):
         Candidate.Kind==EShot::Ordnance && Candidate.Stage==1?TEXT("throw_preparation"):
         bQuick?TEXT("quick_sequence"):
+        bExitCut?TEXT("exit_on_action"):
         bContinuityFallback?TEXT("local_continuity_reset"):
         Candidate.bReveal && !bHard?(Candidate.bSingleSubject?TEXT("cover_reaction"):TEXT("reveal_partner")):
         bStale?TEXT("subject_lost_cut"):
@@ -1416,14 +1443,14 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         Shift.Z=FMath::Clamp(Shift.Z,-110.,110.);
         return Shift;
     };
-    const auto TrackFighter=[&](const FCombatFighter& F)
+    const auto TrackFighter=[&](const FCombatFighter& F,const FVector& Origin)
     {
         Follow=Current.Pose;
         SubjectVelocity=FMath::Lerp(SubjectVelocity,F.Move.GetClampedToMaxSize(425.),
             1.-FMath::Exp(-double(DeltaSeconds)*9.));
         // Hysteresis follows sustained displacement. A stationary subject
         // leaning out and back must not also drag the lens in both directions.
-        const FVector Delta=F.Foot-Current.Focus+SubjectVelocity*.16-TrackOffset;
+        const FVector Delta=F.Foot-Origin+SubjectVelocity*.16-TrackOffset;
         const double Slack=SubjectVelocity.SizeSquared2D()>FMath::Square(180.)?30.:46.;
         FVector Shift=DeadZoneShift(Delta,Slack);
         if(FMath::Abs(Shift.Z)<5.)Shift.Z=0.;
@@ -1455,7 +1482,7 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         {
             // The opponent may move or go down without moving the anchor of
             // this close-up. Preserve the selected angle and follow the primary.
-            TrackFighter(F);
+            TrackFighter(F,Current.Focus);
         }
     }
     else if(Current.Kind==EShot::Ordnance && Current.Stage==2)
@@ -1484,7 +1511,15 @@ void FSnowfordDirector::UpdateShotTracking(ASnowfordController& Controller,
         {
             // A shoulder composition is selected once. Follow the pair
             // through a dead zone instead of rotating with weapon animation.
-            TrackFighter(Primary);
+            TrackFighter(Primary,Current.Focus);
+        }
+        else if(FollowDeparture(Current,Primary))
+        {
+            // The partner may be thirty metres behind the near runner. A
+            // midpoint filter leaves the faster foreground body off screen.
+            // Retain the same axis and the same two-person visibility test.
+            Current.bTrackRunner=true;
+            TrackFighter(Primary,Current.Focus*2.-Current.SecondaryFocus);
         }
         else
         {
@@ -1562,6 +1597,12 @@ bool FSnowfordDirector::ShotCompositionVisible(const ASnowfordController& Contro
             SubjectVisible(Controller,Battle,Pose,
                 Fighter.Foot+FVector(0,0,Fighter.Active()?Fighter.HeadHeight():55.));
     };
+    if(Shot.FallenId!=INDEX_NONE)
+    {
+        if(!IsVisible(Shot.FallenId,true))return false;
+        if(Shot.bSingleSubject)return true;
+        return IsVisible(Shot.FallenId==Shot.Primary?Shot.Secondary:Shot.Primary);
+    }
     if(Shot.bSingleSubject)
     {
         if(!Battle.Units.IsValidIndex(Shot.Primary))return false;
@@ -1611,8 +1652,7 @@ bool FSnowfordDirector::ShotCompositionVisible(const ASnowfordController& Contro
 void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
     const ACombatBattleSimulation& Battle,float DeltaSeconds)
 {
-    // A render hitch must not advance the camera by an entire missed interval.
-    const float Step=FMath::Clamp(DeltaSeconds,0.f,.05f);
+    const float Step=MotionStep(DeltaSeconds);
     if(bTransitioning)
     {
         TransitionElapsed+=Step;
@@ -1630,7 +1670,8 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
     }
 
     OrbitSeconds+=Step*MotionAmount;
-    const bool bFollowing=Current.bSingleSubject || Current.Kind==EShot::OverShoulder ||
+    const bool bFollowing=Current.bSingleSubject || Current.bTrackRunner ||
+        Current.Kind==EShot::OverShoulder ||
         Current.Kind==EShot::Rescue || Current.Stage==2 ||
         (Current.Stage==3 && Current.bImpactSubject);
     UpdateShotTracking(Controller,Battle,bFollowing?Step:Step*Ease(OrbitSeconds/.65f));
@@ -1642,7 +1683,7 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
         // Fade the rate of the move when a fighter begins running. Never
         // rewind distance already travelled when the subject leaves frame.
         const bool bMoving=SubjectVelocity.SizeSquared2D()>FMath::Square(95.);
-        MotionAmount=FMath::FInterpTo(MotionAmount,bMoving?.25f:1.f,Step,2.f);
+        MotionAmount=FMath::FInterpTo(MotionAmount,Current.FallenId!=INDEX_NONE?0.f:bMoving?.25f:1.f,Step,2.f);
     }
     auto Goal=ShotMotionPose(Progress,1.f);
     const bool bWide=Current.Kind==ESnowfordDirectorShot::Establishing || Current.Kind==ESnowfordDirectorShot::Result;
@@ -1654,10 +1695,55 @@ void FSnowfordDirector::UpdatePose(ASnowfordController& Controller,
         const FVector Delta=CameraLocation(Goal)-Actual;
         if(Delta.SizeSquared()>FMath::Square(8.))
         {
-            const FVector Ahead=Actual+Delta.GetSafeNormal()*(30.+Velocity.Travel.Size()*.32);
+            // Latch the stopping distance, otherwise slowing down shortens
+            // the probe and repeatedly re-opens the route into the wall.
+            const double Reach=FMath::Max(BrakeReach,30.+Velocity.Travel.Size()*.32);
+            const FVector Ahead=Actual+Delta.GetSafeNormal()*Reach;
             if(!Battle.SpectatorCanSee(Actual,Ahead) || !CameraHasGroundClearance(Controller,Ahead))
+            {
+                if(Current.bTrackRunner && Current.RunnerPan==0. && BrakeReach==0. &&
+                    Battle.Units.IsValidIndex(Current.Primary) && Battle.Units.IsValidIndex(Current.Secondary))
+                    Current.RunnerPan=RunoutPan(Applied,Battle.Units[Current.Primary],
+                        Battle.Units[Current.Secondary].Foot);
+                BrakeReach=Reach;
                 Goal=Applied;
+            }
+            else BrakeReach=0.;
         }
+        else BrakeReach=0.;
+    }
+    if(Current.RunnerPan==0. && Current.Kind==EShot::Micro && Current.bSingleSubject &&
+       !Current.bFireLane && !bQuickShot && Current.FallenId==INDEX_NONE &&
+       Battle.Units.IsValidIndex(Current.Primary))
+    {
+        const double Pan=LeadPan(Applied,Battle.Units[Current.Primary],SubjectVelocity);
+        Current.EdgeSeconds=Pan!=0.?Current.EdgeSeconds+Step:0.f;
+        if(Current.EdgeSeconds>=.18f)
+            Current.RunnerPan=FRotator::NormalizeAxis(Applied.Look.Yaw-Current.Pose.Look.Yaw+Pan);
+    }
+    if(Current.RunnerPan!=0.)
+    {
+        // Leave space in front of a crossing subject or a blocked dolly.
+        // The pan is picked once and cannot unwind if the runner stops.
+        auto Angles=LensAngles(Current.Pose);
+        Angles.Y+=Current.RunnerPan;
+        Goal=PlaceLens(Goal,CameraLocation(Goal),Angles);
+    }
+    if(Current.Kind==EShot::Micro && Current.bSingleSubject && !Current.bFireLane &&
+       Current.FallenId==INDEX_NONE && Battle.Units.IsValidIndex(Current.Primary) &&
+       FVector::DotProduct(SubjectVelocity,Current.Pose.Look.Vector())<-160.)
+    {
+        int32 Width=0,Height=0;
+        Controller.GetViewportSize(Width,Height);
+        const double Aspect=Width>0 && Height>0?double(Width)/Height:16./9.;
+        Current.ApproachTilt=FMath::Min(Current.ApproachTilt,
+            ApproachTilt(Current.Pose,Actual,Battle.Units[Current.Primary],SubjectVelocity,Aspect));
+    }
+    if(Current.ApproachTilt<0.)
+    {
+        auto Angles=LensAngles(Goal);
+        Angles.X=Current.Pose.Look.Pitch+Current.ApproachTilt;
+        Goal=PlaceLens(Goal,CameraLocation(Goal),Angles);
     }
     const auto Pose=bImpact?Goal:DampMotion(Applied,Goal,Step);
     const FVector Camera=CameraLocation(Pose);
@@ -1770,8 +1856,15 @@ void FSnowfordDirector::UpdateRhythm(const ACombatBattleSimulation& Battle,float
 
 bool FSnowfordDirector::CanFilmPreparation(double Now,bool bInPlace) const
 {
-    if(!bHasShot || bTransitioning || Current.Kind==EShot::Ordnance || Current.Kind==EShot::Result)
-        return false;
+    if(!bHasShot || bTransitioning || Current.Kind==EShot::Result)return false;
+    if(Current.Kind==EShot::Ordnance)
+    {
+        // Allow one reply from the same tube at the same confirmed victim.
+        // Leave time for the first impact and never interrupt a rescue return.
+        return !bInPlace && Current.Stage==3 && Current.bRocket && !Current.bSalvo &&
+            Current.bImpactSubject && !InterruptedRescue && Now-ShotStarted>=1.45 &&
+            Now-LastRelease>=2.65;
+    }
     // A withdrawn attack should not consume the cooldown for a real launch.
     if(Now-LastPreparation<2.35 || Now-LastRelease<3.25)return false;
     const double Age=Now-ShotStarted;
@@ -1788,8 +1881,8 @@ bool FSnowfordDirector::CanFilmPreparation(double Now,bool bInPlace) const
     return Age>=FMath::Max(1.25,double(TransitionDuration)+.25);
 }
 
-FSnowfordDirector::FCandidate FSnowfordDirector::FindPreparation(ASnowfordController& Controller,
-    ACombatBattleSimulation& Battle,double Now) const
+FSnowfordDirector::FCandidate FSnowfordDirector::FindPreparation(const ASnowfordController& Controller,
+    const ACombatBattleSimulation& Battle,double Now) const
 {
     FCandidate Best;
     Best.bValid=false;
@@ -1797,6 +1890,8 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindPreparation(ASnowfordContro
     {
         const auto& P=F.Pending;
         if(!F.Active() || !F.Throwing() || P.Owner!=F.Id || P.Kind==ECombatPayload::Smoke)continue;
+        const bool bSalvo=Current.Kind==EShot::Ordnance;
+        if(bSalvo && (!P.IsRocket() || F.Id!=Current.Primary || P.Beneficiary!=Current.Secondary))continue;
         if(F.bDressing || F.Suppression>70 || F.Health<(P.IsRocket()?22:32))continue;
         const float Until=P.Release-Battle.Time;
         if(Until<MinimumPreparationLead || Until>FCombatThrow::WindupFor(P.Kind)+.04f)continue;
@@ -1827,6 +1922,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindPreparation(ASnowfordContro
         // influence the launch composition or imply a confirmed hit.
         Source.Secondary=P.Beneficiary;
         Source.bRocket=P.IsRocket();
+        Source.bSalvo=bSalvo;
         const FVector Aim=P.IsRocket()?Battle.PreviewLanding(P):P.ReservedArea();
         Source.SecondaryFocus=Aim;
         Source.bValid=false;
@@ -2000,6 +2096,17 @@ bool FSnowfordDirector::AdvanceOrdnance(ASnowfordController& Controller,
                 return true;
             }
         }
+        if(CanFilmPreparation(Now) && Now-LastPreparationCheck>=PreparationCheckInterval)
+        {
+            LastPreparationCheck=Now;
+            const auto Next=FindPreparation(Controller,Battle,Now);
+            if(Next.bValid)
+            {
+                BeginCandidate(Controller,Battle,Next,Now,false,true);
+                LastPreparation=LastDecision=Now;
+                return true;
+            }
+        }
         return Age<ShotMotionDuration &&
             (Age<MandatoryImpactHold || LostCompositionSeconds<CompositionGraceSeconds);
     }
@@ -2147,6 +2254,33 @@ bool FSnowfordDirector::Tick(ASnowfordController& Controller,ACombatBattleSimula
         const bool bRescuing=Helper.Active() && Squad.Helper==Helper.Id && Squad.Casualty==Current.Secondary;
         RescueEndAge=bRescuing?0.f:RescueEndAge+DeltaSeconds;
     }
+    // The fall of a subject already in the frame is the result of the
+    // action. Preserve that angle briefly if the fallen body is visible.
+    // An unseen casualty elsewhere is never a reason to interrupt the shot.
+    if(bHasShot && !bTransitioning && !bQuickShot && !Battle->bFinished &&
+        (Current.Kind==EShot::Tactical || Current.Kind==EShot::Micro))
+    {
+        if(Current.FallenId==INDEX_NONE)
+        {
+            for(int32 Id:{Current.Primary,Current.Secondary})
+            {
+                if(!Battle->Units.IsValidIndex(Id))continue;
+                const auto& Fighter=Battle->Units[Id];
+                if(!RecentFall(Current,Fighter,Battle->Time))continue;
+                FCandidate Outcome=Current;
+                Outcome.FallenId=Id;
+                if(!ShotCompositionVisible(Controller,*Battle,Outcome,CurrentPose(Controller)))continue;
+                Current.FallenId=Id;
+                Current.FallUntil=FMath::Max(Now+1.05,ShotStarted+TransitionDuration+.12);
+                break;
+            }
+        }
+        if(Current.FallenId!=INDEX_NONE && Now<Current.FallUntil && LostCompositionSeconds<.2f)
+        {
+            UpdatePose(Controller,*Battle,DeltaSeconds);
+            return true;
+        }
+    }
     // Once committed, poll only the actual launch, not the full candidate
     // list. A rocket may have already landed by the next ordinary decision.
     if(!bTransitioning && bOrdnance && !Battle->bFinished && AdvanceOrdnance(Controller,*Battle,Now))
@@ -2171,20 +2305,37 @@ bool FSnowfordDirector::Tick(ASnowfordController& Controller,ACombatBattleSimula
         }
     }
 
+    const bool bExit=bHasShot && !bQuickShot && !bTransitioning && LostCompositionSeconds>0.f &&
+        Battle->Units.IsValidIndex(Current.Primary) &&
+        RanOffScreen(CurrentPose(Controller),Battle->Units[Current.Primary],Age);
     const double Interval=RhythmIntensity>.45f?.16:.34;
-    if(!bTransitioning && (!bHasShot || bOrdnance || bQuickReady ||
+    if(!bTransitioning && (!bHasShot || bOrdnance || bQuickReady || bExit ||
         (Battle->bFinished && Current.Kind!=EShot::Result) || (!bQuickShot && Current.Kind!=EShot::Result && Now-LastDecision>=Interval)))
     {
         TArray<FCandidate> Candidates;
         GatherCandidates(Controller,*Battle,Now,Candidates);
         const FCandidate& Wide=Candidates[0];
-        const bool bLost=LostCompositionSeconds>=CompositionGraceSeconds;
+        const bool bLost=bExit || LostCompositionSeconds>=CompositionGraceSeconds;
         const bool bDucking=Current.Kind==EShot::OverShoulder && LostCompositionSeconds>.22f &&
             Age>=1.35 && Battle->Units.IsValidIndex(Current.Primary) &&
             Battle->Units[Current.Primary].Active();
-        const bool bFinished=ActionFinished(*Battle,Age);
-        const bool bExpired=Age>=ShotMotionDuration;
-        const bool bEvacuating=Current.Kind==EShot::Rescue && RescueEndAge<.9f;
+        // When a reaction shot has almost shown the full reload, let
+        // the magazine seat and the rifle come back up before a routine
+        // return to the map. A real launch or casualty still has priority.
+        if(Current.Kind==EShot::Micro && Current.bReveal && Current.bSingleSubject &&
+            Age<ShotMotionDuration+.2 && LostCompositionSeconds==0.f &&
+            Battle->Units.IsValidIndex(Current.Primary))
+        {
+            const auto& Soldier=Battle->Units[Current.Primary];
+            const double Left=Soldier.ActionEnd-Battle->Time;
+            if(Soldier.Action==EAction::Reload && Left>0. && Left<=.75)
+                Current.ReactionUntil=Now+Left+.4;
+        }
+        const bool bAfterFall=Current.FallenId!=INDEX_NONE && Now>=Current.FallUntil;
+        const bool bFinished=bAfterFall || (Now>=Current.ReactionUntil && ActionFinished(*Battle,Age));
+        const bool bExpired=bAfterFall || (Now>=Current.ReactionUntil && Age>=ShotMotionDuration);
+        const bool bEvacuating=Current.Kind==EShot::Rescue && (RescueEndAge<.9f ||
+            (Current.bTreating && Age<TransitionDuration+.12));
         const FCandidate* Rescue=nullptr;
         for(const auto& C:Candidates)
             if(C.bValid && C.Kind==EShot::Rescue && C.bUrgent && (!Rescue || C.bReturn))
@@ -2218,7 +2369,7 @@ bool FSnowfordDirector::Tick(ASnowfordController& Controller,ACombatBattleSimula
             for(auto& C:Candidates)
             {
                 if(ShouldBlockLocalHop(C,Now))C.bValid=false;
-                if((bLost || bOrdnance) && SameSubject(C,Current))C.bValid=false;
+                if((bLost || bOrdnance || bAfterFall) && SameSubject(C,Current))C.bValid=false;
             }
             const bool bCanQuick=bQuickShot?CanContinueQuickSequence(Now):CanBeginQuickSequence(Now);
             const FCandidate Quick=bCanQuick?FindQuickCut(Candidates,Now):FCandidate();
@@ -2234,7 +2385,7 @@ bool FSnowfordDirector::Tick(ASnowfordController& Controller,ACombatBattleSimula
                 const FCandidate Best=SelectBest(Controller,*Battle,Now,Candidates);
                 FCandidate Reveal;
                 Reveal.bValid=false;
-                if((bLost || bDucking || bFinished || bExpired || (bOrdnance && !bSawRelease)) &&
+                if(!bAfterFall && (bLost || bDucking || bFinished || bExpired || (bOrdnance && !bSawRelease)) &&
                    !IsMajorInterrupt(Best) && !bQuickReady)
                     Reveal=FindReveal(Controller,*Battle,Now);
                 const bool bWide=Best.Kind==EShot::Establishing;
@@ -2246,9 +2397,9 @@ bool FSnowfordDirector::Tick(ASnowfordController& Controller,ACombatBattleSimula
                 {
                     BeginCandidate(Controller,*Battle,Reveal,Now);
                 }
-                else if(bOrdnance || bLost)
+                else if(bOrdnance || bLost || bAfterFall)
                 {
-                    BeginCandidate(Controller,*Battle,Best,Now,false,false,false,bWide);
+                    BeginCandidate(Controller,*Battle,Best,Now,false,bExit,false,bWide);
                 }
                 else if(bStreetOver && Current.Kind!=EShot::Establishing)
                 {

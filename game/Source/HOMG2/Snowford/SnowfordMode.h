@@ -145,6 +145,12 @@ private:
     float DirectorAuditSeconds=0.f;
     float DirectorAuditElapsed=0.f;
     bool bDirectorAudio=false;
+    bool bDirectorTake=false;
+    FDelegateHandle TakeHandle;
+    int32 TakeFrames=0;
+    double TakeStart=0.,TakeStamp=-1.;
+    float TakeBattleTime=0.f;
+    void WriteTakeFrame(int32 Width,int32 Height,const TArray<FColor>& Pixels);
     bool bRecord=false;
     bool bListen=false;
     float AudioStart=-1.f;

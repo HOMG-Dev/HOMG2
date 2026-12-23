@@ -22,6 +22,8 @@
 #include "AssetCompilingManager.h"
 #include "UnrealClient.h"
 #include "AudioDevice.h"
+#include "Engine/GameViewportClient.h"
+#include "ImageUtils.h"
 #include "Audio.h"
 #include "Misc/FileHelper.h"
 #endif
@@ -205,7 +207,20 @@ void ASnowfordController::BeginPlay()
        RequestedSeconds>0.f && FMath::IsFinite(RequestedSeconds))
     {
         DirectorAuditSeconds=FMath::Clamp(RequestedSeconds,5.f,600.f);
-        bDirectorAudio=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorAudio"));
+        // A take follows the actual device clock, including rendering stalls.
+        // Never label a benchmark or separately recorded run as synchronous.
+        if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorTake")))
+        {
+            FString Windows;
+            bDirectorTake=GetWorld()->GetAudioDeviceRaw() && !FApp::IsBenchmarking() &&
+                !FApp::UseFixedTimeStep() && !FParse::Param(FCommandLine::Get(),TEXT("DeterministicAudio")) &&
+                !FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorCapture")) &&
+                !FParse::Value(FCommandLine::Get(),TEXT("SnowfordMotionWindows="),Windows) &&
+                !UGameViewportClient::OnScreenshotCaptured().IsBound();
+            if(!bDirectorTake)
+                UE_LOG(LogTemp,Error,TEXT("Snowford director take requires real-time audio and exclusive viewport capture"));
+        }
+        bDirectorAudio=bDirectorTake || FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorAudio"));
         if(bDirectorAudio)
         {
             RecordDir=FPaths::ProjectSavedDir()/TEXT("Snowford/DirectorAudio")/
@@ -221,6 +236,9 @@ void ASnowfordController::BeginPlay()
 
 void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
 {
+#if WITH_EDITOR
+    if(TakeHandle.IsValid())UGameViewportClient::OnScreenshotCaptured().Remove(TakeHandle);
+#endif
     if(GEngine && PriorMaxFPS.IsSet())GEngine->SetMaxFPS(PriorMaxFPS.GetValue());
     for(UDecalComponent* Decal:OrderDecals)
         if(IsValid(Decal))Decal->DestroyComponent();
@@ -495,6 +513,7 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
         if(bDirectorAudio && bDirectorTicked && AudioStart<0.f)
         {
             AudioStart=DirectorAuditElapsed;
+            TakeStart=FPlatformTime::Seconds();
             RecordOutput(true);
             UE_LOG(LogTemp,Display,TEXT("Snowford director audio start=%.4f directory=%s"),
                 AudioStart,*FPaths::ConvertRelativePathToFull(RecordDir));
@@ -502,11 +521,25 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
         DirectorAuditElapsed+=DeltaSeconds;
         if(DirectorAuditElapsed>=DirectorAuditSeconds)
         {
+            if(bDirectorTake && AudioStart>=0.f)
+            {
+                UE_LOG(LogTemp,Display,TEXT("SnowfordDirector live_end wall=%.6f frames=%d"),
+                    FPlatformTime::Seconds()-TakeStart,TakeFrames);
+            }
             if(bDirectorAudio && AudioStart>=0.f)RecordOutput(false);
             UE_LOG(LogTemp,Display,TEXT("Snowford director audit seconds=%.3f active=%d"),
                 DirectorAuditElapsed,int32(bDirectorTicked));
             DirectorAuditSeconds=0.f;
             FPlatformMisc::RequestExit(false);
+        }
+        else if(bDirectorTake && AudioStart>=0.f && !FScreenshotRequest::IsScreenshotRequested() &&
+            !TakeHandle.IsValid())
+        {
+            TakeStamp=FPlatformTime::Seconds()-TakeStart;
+            TakeBattleTime=GetBattle()?GetBattle()->Time:0.f;
+            TakeHandle=UGameViewportClient::OnScreenshotCaptured().AddUObject(
+                this,&ASnowfordController::WriteTakeFrame);
+            FScreenshotRequest::RequestScreenshot(false,true);
         }
     }
 #endif
@@ -518,9 +551,28 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
 }
 
 #if WITH_EDITOR
-// Only used by opt-in editor captures. WAVs always come from the UE master
-// submix. A real-time audio-only pass can replay the same fixed-clock encounter
-// without any PNG compression stalls on the game thread.
+// Each timestamp belongs to the actual submitted view, not the time a
+// JPEG finished writing. A slow frame stays on screen for its real duration.
+void ASnowfordController::WriteTakeFrame(int32 Width,int32 Height,const TArray<FColor>& Pixels)
+{
+    UGameViewportClient::OnScreenshotCaptured().Remove(TakeHandle);
+    TakeHandle.Reset();
+    TArray64<uint8> Data;
+    const FString File=RecordDir/FString::Printf(TEXT("take_%06d.jpg"),TakeFrames);
+    if(Width<=0 || Height<=0 || Pixels.Num()!=int64(Width)*Height ||
+       !FImageUtils::CompressImage(Data,TEXT("jpg"),FImageView(Pixels.GetData(),Width,Height),93) ||
+       !FFileHelper::SaveArrayToFile(Data,*File))
+    {
+        UE_LOG(LogTemp,Error,TEXT("Snowford director take could not save %s"),*File);
+        bDirectorTake=false;
+        return;
+    }
+    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector live_frame t=%.4f wall=%.6f frame=%d"),
+        TakeBattleTime,TakeStamp,TakeFrames);
+    ++TakeFrames;
+}
+
+// Only used by opt-in editor captures. WAVs come from the UE master submix.
 void ASnowfordController::RecordOutput(bool Start)
 {
     FAudioDevice* Device=GetWorld()->GetAudioDeviceRaw();

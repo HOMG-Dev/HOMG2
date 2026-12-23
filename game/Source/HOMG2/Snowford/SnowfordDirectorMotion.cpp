@@ -31,6 +31,18 @@ void TrackLens(FVector& Position,FVector& Velocity,FVector& Acceleration,const F
 }
 }
 
+float FSnowfordDirector::MotionStep(float DeltaSeconds)
+{
+    if(DeltaSeconds<=0.f || !FMath::IsFinite(DeltaSeconds))return 0.f;
+    // A single hitch should not jump the lens down the track. A sustained
+    // 15 Hz section, however, must still cover one second of motion per
+    // second of play. Estimate cadence independently of cuts and subjects.
+    constexpr float LongestFrame=1.f/12.f;
+    const float Limit=FMath::Clamp(FrameInterval*1.5f,.05f,LongestFrame);
+    FrameInterval=FMath::Lerp(FrameInterval,FMath::Min(DeltaSeconds,LongestFrame),.18f);
+    return FMath::Min(DeltaSeconds,Limit);
+}
+
 void FSnowfordDirector::StopMotion()
 {
     Velocity={};
@@ -39,6 +51,7 @@ void FSnowfordDirector::StopMotion()
     EntryAcceleration={};
     ExitVelocity={};
     SubjectVelocity=TrackOffset=FVector::ZeroVector;
+    BrakeReach=0.;
 }
 
 FVector FSnowfordDirector::LensAngles(const FSnowfordDirectorPose& Pose)

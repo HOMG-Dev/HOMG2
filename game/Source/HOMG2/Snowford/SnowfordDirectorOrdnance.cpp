@@ -3,6 +3,14 @@
 #include "Combat/CombatBattle.h"
 #include "Combat/CombatOrdnance.h"
 
+bool FSnowfordDirector::WaitingForClearance(const FCombatThrow& Rocket,float Time,float Fog)
+{
+    // At 225 m/s a rocket traverses a typical smoke screen in a few
+    // frames. Avoid committing a receiving angle inside that screen.
+    return Rocket.IsRocket() && Fog>.32f && Time-Rocket.Release<.28f &&
+        Rocket.Arrival()-Time>.13f;
+}
+
 // A fixed side of the line, with room for the projectile to cross the shot.
 // Distance is chosen once at release. A bounce never moves this camera.
 FSnowfordDirectorPose FSnowfordDirector::MakePassPose(const FVector& Projectile,
@@ -22,20 +30,17 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
     const FCombatThrow& P,double Now)
 {
     const auto Lens=CurrentPose(Controller);
-    Current.Stage=2;
-    Current.bSingleSubject=false;
-    Current.bTrackedProjectile=true;
-    Current.Focus=P.DisplayPoint(Battle.ProjectileAlpha());
+    const FVector Projectile=P.DisplayPoint(Battle.ProjectileAlpha());
+    bool bPassView=false;
     TArray<FVector> Path;
     const FVector End=Battle.PreviewLanding(P,&Path);
-    Current.SecondaryFocus=End;
     const bool bRocket=P.IsRocket();
     const FVector Axis=(End-P.Start).GetSafeNormal2D();
     const FVector Side(-Axis.Y,Axis.X,0.);
     const double Preferred=FVector::DotProduct(CameraLocation(Lens)-P.Start,Side)>=0.?1.:-1.;
     const FVector Landing=End+FVector(0.,0.,75.)-Axis*(bRocket?52.:0.);
     const float Remaining=FMath::Max(0.f,P.Arrival()-Battle.Time);
-    FVector Mid=FMath::Lerp(Current.Focus,End,.5);
+    FVector Mid=FMath::Lerp(Projectile,End,.5);
     if(!bRocket && P.Bounces==0)
     {
         const double Ahead=FMath::Max(0.,double(P.Release+P.Flight-Battle.Time)*.5);
@@ -57,7 +62,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         // The intended target may have left the blast area completely.
         if(FVector::Dist2D(RiskPoint,Landing)>950.)AtRisk=nullptr;
     }
-    const FVector NearEnd=End-Axis*FMath::Min(430.,FVector::Dist2D(End,Current.Focus)*.25);
+    const FVector NearEnd=End-Axis*FMath::Min(430.,FVector::Dist2D(End,Projectile)*.25);
     int32 Width=0,Height=0;
     Controller.GetViewportSize(Width,Height);
     const double Aspect=Width>0 && Height>0?double(Width)/Height:16./9.;
@@ -65,7 +70,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
     {
         const FVector Eye=CameraLocation(View);
         if(!CameraHasGroundClearance(Controller,Eye))return -1;
-        const bool bStart=CanSee(View,Current.Focus);
+        const bool bStart=CanSee(View,Projectile);
         const bool bMid=CanSee(View,Mid);
         const bool bLand=CanSee(View,Landing);
         if(bRocket && !bStart)return -1;
@@ -135,7 +140,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         if(Value<=Best)return;
         Best=Value;
         View=Option;
-        Current.bPassView=true;
+        bPassView=true;
     };
     if(!bRocket || Best<27)
     {
@@ -145,11 +150,11 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
             {
                 // Start just past the exhaust and low enough to keep the
                 // street, rather than a nearby roof, in the foreground.
-                const FVector Aim=FMath::Lerp(Current.Focus,End,.30)+FVector(0,0,45.);
+                const FVector Aim=FMath::Lerp(Projectile,End,.30)+FVector(0,0,45.);
                 for(double Lift:{280.,470.,690.})
                 {
-                    const FVector Eye=Current.Focus-Axis*1040.+Side*(Sign*590.)+FVector(0,0,Lift);
-                    if(!BackblastBlocks(Battle,Eye,Current.Focus))
+                    const FVector Eye=Projectile-Axis*1040.+Side*(Sign*590.)+FVector(0,0,Lift);
+                    if(!BackblastBlocks(Battle,Eye,Projectile))
                         Consider(PoseFromCameraAndFocus(Eye,Aim,57.f));
                 }
             }
@@ -173,11 +178,70 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
                 }
             }
             for(double Lift:{350.,575.,850.,1150.,1650.,2300.})
-                Consider(MakePassPose(Current.Focus,End,Sign,Lift,bRocket));
+                Consider(MakePassPose(Projectile,End,Sign,Lift,bRocket));
             if(bRocket && Best>=31)break;
         }
     }
 
+    if(bRocket && Best<0)
+    {
+        // The nose can already be in clear air while every viable camera
+        // is still on the wrong side of the screen. Retry from the actual
+        // flight path before committing any change of stage, pose or focus.
+        const float Fog=Battle.Obscuration(CameraLocation(Lens),Projectile);
+        if(WaitingForClearance(P,Battle.Time,Fog))
+        {
+            if(!Current.bSmokeWait)
+                UE_LOG(LogTemp,Display,TEXT("SnowfordDirector smoke_wait t=%.3f key=%llu fog=%.2f"),
+                    Battle.Time,Current.Key,Fog);
+            Current.bSmokeWait=true;
+            return;
+        }
+    }
+
+    if(!bRocket && AtRisk && bPassView && CanSee(View,RiskPoint))
+    {
+        // Check the bottom margin at the end of the planned push, including
+        // where a casualty will be set down. Tilt once before the cut. Do
+        // not chase individual steps or recenter on the blast afterwards.
+        const FVector Eye=CameraLocation(View);
+        const FVector Finish=Eye+View.Look.Vector()*FMath::Min(75.,View.Radius*.055);
+        const FVector Low=RiskPoint-FVector(0,0,62.);
+        const double Frame=FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5))/Aspect;
+        const FVector Local=View.Look.UnrotateVector(Low-Finish);
+        if(Local.X>0. && Local.Z<-Local.X*Frame*.57)
+        {
+            const double Tilt=FMath::RadiansToDegrees(FMath::Atan2(Local.Z,Local.X)+FMath::Atan(Frame*.57));
+            auto Angles=LensAngles(View);
+            // Split the correction between headroom and the bottom edge.
+            // Only a new angle can change focal length. Preserve the high
+            // arc when it would leave the frame during this correction.
+            Angles.X+=FMath::Max(-2.6,Tilt);
+            const FRotator Aim(Angles.X,Angles.Y,0.);
+            double Required=0.;
+            for(const auto& Point:Path)
+            {
+                const FVector Pinhole=Aim.UnrotateVector(Point-Eye);
+                if(Pinhole.X<=0. || FMath::Abs(Pinhole.Y)>Pinhole.X*Frame*Aspect*1.12)continue;
+                Required=FMath::Max(Required,Pinhole.Z*Aspect/(Pinhole.X*.93));
+            }
+            Angles.Z=FMath::Clamp(FMath::RadiansToDegrees(2.*FMath::Atan(Required)),
+                Angles.Z,Angles.Z+7.);
+            const auto Lower=PlaceLens(View,Eye,Angles);
+            const int32 Value=Score(Lower);
+            if(Value>=0 && Value>=Best-6 && CanSee(Lower,End) && CanSee(Lower,Low))
+            {
+                View=Lower;
+                Best=Value;
+            }
+        }
+    }
+    Current.Stage=2;
+    Current.bSingleSubject=false;
+    Current.bTrackedProjectile=true;
+    Current.Focus=Projectile;
+    Current.SecondaryFocus=End;
+    Current.bPassView=bPassView;
     ShotStarted=Now;
     OrbitSeconds=0.f;
     ShotMotionDuration=FMath::Max(.2f,Remaining);

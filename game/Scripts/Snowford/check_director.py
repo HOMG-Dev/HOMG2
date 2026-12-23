@@ -11,9 +11,12 @@ def report(path):
     preparations = {}
     story_violations = []
     releases = Counter()
+    sampled_duration = Counter()
     visible = Counter()
     filmed = set()
     flights = set()
+    flight_entries = set()
+    incoming = set()
     rocket_flight = set()
     impacts = set()
     flight_cuts = Counter()
@@ -39,6 +42,8 @@ def report(path):
         key = row.get("key")
         if record.startswith("shot="):
             shots.append(row)
+            if row.get("reason") == "incoming_same_sector" and key:
+                incoming.add(key)
             if row.get("shot") == "3" and row.get("stage") == "1" and key:
                 at = float(row["t"])
                 if key in preparations:
@@ -47,6 +52,7 @@ def report(path):
                 preparations[key] = at
         elif record.startswith("flight "):
             if row.get("visible", "1") == "1" and key:
+                flight_entries.add(key)
                 flights.add(key)
             if key:
                 projectile_framing[key] = int(row.get("rocketfr") == "1")
@@ -58,17 +64,22 @@ def report(path):
             if key:
                 filmed.add(key)
         elif record.startswith("impact "):
-            if (row.get("arrivalvis") == "1" or row.get("lensvis") == "1" or
+            if ((row.get("cut") == "1" and row.get("arrivalvis") == "1") or
+                    (row.get("cut") != "1" and row.get("lensvis") == "1") or
                     row.get("visible") == "1"):
                 impacts.add(key)
             impact_cuts += int(row.get("cut") == "1")
         elif record.startswith("camera "):
             phase = row.get("phase", "")
-            if phase in ("projectile_handoff", "projectile_reframe"):
+            if "dt" in row:
+                sampled_duration["travel" if phase == "transition" else row["shot"]] += float(row["dt"])
+            if phase in ("projectile_handoff", "projectile_reframe", "flight_sector", "flight_shoulder"):
                 speed = float(row.get("speed", "0"))
                 yawrate = float(row.get("yawrate", "0"))
                 pitchrate = float(row.get("pitchrate", "0"))
-                if speed > 6000.0 or yawrate > 105.0 or pitchrate > 85.0:
+                fixed_lane = phase in ("flight_sector", "flight_shoulder")
+                if ((fixed_lane and (speed > 600.0 or yawrate > 18.0 or pitchrate > 15.0)) or
+                        speed > 6000.0 or yawrate > 105.0 or pitchrate > 85.0):
                     projectile_phase_violations.append({
                         "phase": phase, "key": key,
                         "t": float(row.get("t", "0")),
@@ -95,6 +106,9 @@ def report(path):
                 grenade_samples[key] += 1
                 if row.get("ordvis") == "1":
                     visible_grenade_samples[key] += 1
+                    # A projectile can enter the receiving angle later. This
+                    # does not credit a release recorded in another shot.
+                    flights.add(key)
             if row.get("shot") == "3" and row.get("stage") == "3":
                 speed = float(row.get("speed", "0"))
                 yawrate = float(row.get("yawrate", "0"))
@@ -122,6 +136,8 @@ def report(path):
         travel = min(float(current["seconds"]), interval)
         duration["travel"] += travel
         duration[current["shot"]] += interval - travel
+    if sum(sampled_duration.values()) > 0:
+        duration = sampled_duration
     total = sum(duration.values())
     if total <= 0:
         raise ValueError(f"{path}: no elapsed battle time")
@@ -143,6 +159,13 @@ def report(path):
         combat_releases=releases or None,
         visible_releases=visible,
         preparation_shots=len(preparations),
+        flight_visible_on_entry=len(flight_entries),
+        flight_visible_later=len(flights - flight_entries),
+        incoming_without_release=len(incoming - filmed),
+        grenade_flights={key: dict(samples=count, visible=visible_grenade_samples[key],
+                                   release_visible=key in filmed, entered_visible=key in flight_entries,
+                                   impact_visible=key in impacts)
+                         for key, count in grenade_samples.items()},
         visible_release_flight_impact=len(filmed & flights & impacts) if any(
             "key" in s for s in shots) else None,
         visible_impact_cuts=impact_cuts,

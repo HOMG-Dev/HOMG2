@@ -55,6 +55,9 @@ def inspect(trace):
     result, images = [], []
     previous = last_camera = None
     last_index = -2
+    releases = {r["key"]: r for r in trace.get("release_in_frame", []) if "key" in r}
+    decisions = {r["seq"]: r.get("reason", "") for r in trace.get("shot", []) if "seq" in r}
+    shown = set()
     for index, row, path in pair_frames(trace):
         image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         if image is None:
@@ -67,8 +70,18 @@ def inspect(trace):
         gap = (index != last_index+1 or t-float(last_camera['t']) > max(.08, 2*dt)
                or gray.shape != previous.shape)
         sample = {k:float(row[k]) for k in ('t','dt','speed','yawvel','pitchvel','px','py','motion','fov')}
-        sample.update({k:int(row[k]) for k in ('seq','cut','shot','stage','pvis','primary','comp')})
-        sample.update(phase=row['phase'], gap=gap, flow=None, upper=None, tracks=0,
+        sample.update({k:int(row[k]) for k in ('seq','cut','shot','stage','pvis','primary','secondary','comp')})
+        release = releases.get(row.get('key'))
+        at_release = bool(release and release["key"] not in shown and
+                          -.0051 <= t-float(release["t"]) <= dt+.012)
+        if at_release:
+            shown.add(release["key"])
+        sample.update(reason=decisions.get(row['seq'], ''), release=at_release,
+                      payload=release.get('payload') if release else None,
+                      ordvis=int(row.get('ordvis', 0)), runner=int(row.get('runner', 0)),
+                      brake=float(row.get('brake', 0)), smoke_wait=int(row.get('smoke_wait', 0)),
+                      fallen=int(row.get('fallen', -1)), approach=float(row.get('approach', 0)),
+                      phase=row['phase'], gap=gap, flow=None, upper=None, tracks=0,
                       change=None, drift=None, turn=None, luma=None)
         if not gap and not sample['cut']:
             sample['flow'], sample['upper'], sample['tracks'] = measure_flow(previous, gray, dt)
@@ -90,7 +103,27 @@ def inspect(trace):
         images.append(base64.b64encode(jpg).decode('ascii'))
     if len(result) < 2:
         raise ValueError('Need consecutive frames. Enable -SnowfordDirectorTrace -SnowfordMotionWindows=5-16')
+    mark_faults(result)
     return result, images
+
+
+def mark_faults(rows):
+    """Mark uninterrupted intervals only. Gaps and cuts cannot establish flow."""
+    sweep = []
+    elapsed = 0.
+    for r in rows:
+        r['spike'] = (r['phase'] == 'hold' and not r['stage'] and
+                      (r['turn'] or 0.) > 6.)
+        r['sweep'] = False
+        if not (r['phase'] in ('hold', 'transition') and not r['stage'] and
+                (r['flow'] or 0.) > .8 and not (r['gap'] or r['cut'])):
+            sweep.clear()
+            elapsed = 0.
+            continue
+        sweep.append(r)
+        elapsed += r['dt']
+        if elapsed >= .15 - 1e-5:
+            sweep[0]['sweep'] = True
 
 
 def main():
@@ -113,6 +146,8 @@ def main():
                     encoding='utf-8')
     print(page, len(rows), 'frames,', sum(r['gap'] for r in rows), 'segments,',
           sum(r['flow'] is not None for r in rows), 'frame pairs with reliable tracks')
+    for key in ('spike', 'sweep'):
+        print(key, [round(r['t'], 3) for r in rows if r[key]])
     for key in ('turn','change','flow','drift','luma'):
         peaks = []
         for r in sorted(rows, key=lambda x:x[key] or 0, reverse=True):

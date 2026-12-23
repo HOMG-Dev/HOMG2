@@ -35,7 +35,7 @@ const el=id=>document.getElementById(id);
 const groups=[];
 rows.forEach((r,i)=>{if(r.gap)groups.push([i,i]); groups.at(-1)[1]=i});
 groups.forEach(([a,b],n)=>el('segment').add(new Option('片段 '+(n+1)+'　'+rows[a].t.toFixed(2)+' – '+rows[b].t.toFixed(2)+' 秒',n)));
-const phases={transition:'转场',hold:'留镜',blocked:'路径受阻',rocket_follow:'跟随火箭',grenade_follow:'跟随手雷',projectile_handoff:'转向弹体',projectile_reframe:'弹体换位'};
+const phases={transition:'转场',hold:'留镜',blocked:'路径受阻',flight_sector:'沿线看向落区',flight_shoulder:'肩后观察弹道',rocket_follow:'跟随火箭',grenade_follow:'跟随手雷',projectile_handoff:'转向弹体',projectile_reframe:'弹体换位'};
 const shots=['全景','战术中景','交火特写','投掷物','救援','结局','越肩'];
 let a,b,i=0,playing=false,stamp=0,clock=0,request=0,plot,scales;
 const graph=el('graph'),ctx=graph.getContext('2d');
@@ -68,9 +68,13 @@ function show(j){
  el('frame').src='data:image/jpeg;base64,'+frames[i];
  el('tag').textContent=r.cut?'直切':r.gap?'片段起点':'';
  el('tag').hidden=!(r.cut||r.gap);
- el('info').textContent='#'+r.seq+'　'+shots[r.shot]+' · '+(phases[r.phase]||r.phase);
- el('numbers').innerHTML=[['相机移速',r.speed/100,'m/s'],['水平转速',r.yawvel,'°/s'],['俯仰转速',r.pitchvel,'°/s'],['速度差',r.change,'m/s'],['转速差',r.turn,'°/s'],['画面光流',r.flow,'宽/s'],['主体位移',r.drift,'宽/s'],['动态幅度',r.motion,'']].map(([k,v,u])=>'<div>'+k+'<b>'+(v===null?'—':v.toFixed(3)+' '+u)+'</b></div>').join('');
- el('status').textContent='视场角 '+r.fov+'°　跟踪点 '+r.tracks+'　'+(r.comp?'构图有效':'构图丢失')+'　'+(i-a+1)+' / '+(b-a+1)+' 帧';
+ const source=r.reason==='incoming_same_sector'?'第二次来袭':r.payload==='rpg'?'RPG':r.payload==='frag'?'手雷':shots[r.shot];
+ const phase=r.approach<0?'迎面跟拍':r.smoke_wait?'等待火箭穿出烟幕':r.fallen>=0?'关注 '+r.fallen+' 号倒地':r.brake?'障碍前制动':r.runner?'跟随跃进':r.release?'出手':r.stage===1?'准备与出手':r.stage===3?'爆炸与后果':r.reason==='treatment'?'治疗':(phases[r.phase]||r.phase);
+ el('info').textContent='#'+r.seq+'　'+source+' · '+phase;
+ el('numbers').innerHTML=[['相机移速',r.speed/100,'m/s'],['水平转速',r.yawvel,'°/s'],['俯仰转速',r.pitchvel,'°/s'],['速度差',r.change,'m/s'],['转速差',r.turn,'°/s'],['画面光流',r.flow,'宽/s'],['主体位移',r.drift,'宽/s'],['镜内动作速率',r.motion,'']].map(([k,v,u])=>'<div>'+k+'<b>'+(v===null?'—':v.toFixed(3)+' '+u)+'</b></div>').join('');
+ const names=[r.primary>=0?('主拍 '+r.primary):'',r.secondary>=0?((r.stage===3?'受击 ':r.shot===4?'伤员 ':'关联 ')+r.secondary):''].filter(Boolean).join('　');
+ const ord=r.stage===2?(r.ordvis?'弹体入画　':'弹体未入画　'):'';
+ el('status').textContent=(names?names+'　':'')+ord+'视场角 '+r.fov+'°　跟踪点 '+r.tracks+'　'+(r.comp?'构图有效':'构图丢失')+'　'+(i-a+1)+' / '+(b-a+1)+' 帧';
  ctx.putImageData(scales,0,0);ctx.fillStyle='white';ctx.fillRect(plot(i),0,1.4,220)
 }
 function pause(){playing=false;cancelAnimationFrame(request);el('play').textContent='播放'}
@@ -86,7 +90,24 @@ function toggle(){if(playing){pause();return}playing=true;el('play').textContent
 function reset(){
  [a,b]=groups[+el('segment').value];el('seek').max=b;el('seek').min=a;drawBase();move(a);
  const jumps=[];
- for(let j=a;j<=b;j++)if(rows[j].cut)jumps.push([j,'直切']);
+ for(let j=a;j<=b;j++){
+  const r=rows[j];
+  if(r.cut)jumps.push([j,'直切']);
+  if(r.release)jumps.push([j,r.payload==='rpg'?'发射':'松手']);
+  if(j>a && r.stage===2 && (r.stage!==rows[j-1].stage||rows[j-1].seq!==r.seq))
+   jumps.push([j,r.reason==='incoming_same_sector'?'第二次来袭':'进入弹道镜头']);
+  if(j>a && r.reason==='treatment' && rows[j-1].seq!==r.seq)jumps.push([j,'治疗']);
+  if(r.reason==='rpg_second_shot'&&(j===a||rows[j-1].seq!==r.seq))jumps.push([j,'再次举筒']);
+  if(r.approach<0&&(j===a||!rows[j-1].approach))jumps.push([j,'迎面跟拍']);
+  if(r.smoke_wait&&(j===a||!rows[j-1].smoke_wait))jumps.push([j,'等待穿烟']);
+  if(r.fallen>=0&&(j===a||rows[j-1].fallen!==r.fallen))jumps.push([j,r.fallen+' 号倒地']);
+  if(r.runner&&(j===a||!rows[j-1].runner))jumps.push([j,'跟随跃进']);
+  if(r.brake&&(j===a||!rows[j-1].brake))jumps.push([j,'障碍前制动']);
+  if(r.reason==='exit_on_action' && r.cut)jumps.push([j,'出画切镜']);
+  if(r.sweep)jumps.push([j,'持续扫屏']);
+  if(r.spike)jumps.push([j,'转速突变']);
+  if(j>a && r.stage!==rows[j-1].stage && r.stage===3)jumps.push([j,'爆炸']);
+ }
  for(const [key,name] of [['turn','转速变化最大'],['flow','光流最快'],['drift','主体移动最快'],['luma','画面变化最大']]){
   let peak=null;
   for(let j=a;j<=b;j++)if(rows[j][key]!==null && (peak===null||rows[j][key]>rows[peak][key]))peak=j;

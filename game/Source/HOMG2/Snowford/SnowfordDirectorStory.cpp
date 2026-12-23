@@ -3,6 +3,128 @@
 #include "Snowford/SnowfordCamera.h"
 #include "Combat/CombatBattle.h"
 
+bool FSnowfordDirector::RecentFall(const FCandidate& Shot,const FCombatFighter& Fighter,float Time)
+{
+    const bool bSubject=Fighter.Id==Shot.Primary || (!Shot.bSingleSubject && Fighter.Id==Shot.Secondary);
+    return bSubject && !Fighter.Active() && !Fighter.bDead &&
+        Time>=Fighter.DownAt && Time-Fighter.DownAt<=.7f;
+}
+
+float FSnowfordDirector::PairFOV(const FSnowfordDirectorPose& View,double Aspect,
+    const FVector& Primary,const FVector& Secondary)
+{
+    // Reserve room on entry for both soldiers to take a step. This is a
+    // single focal length for the entire composition, never a live zoom.
+    double Extent=0.;
+    const FVector Eye=CameraLocation(View);
+    for(const FVector& Subject:{Primary,Secondary})
+    {
+        const FVector P=View.Look.UnrotateVector(Subject-Eye);
+        if(P.X<=0.)return View.FOV;
+        Extent=FMath::Max(Extent,FMath::Max(FMath::Abs(P.Y),FMath::Abs(P.Z)*Aspect)/P.X);
+    }
+    const double Required=FMath::RadiansToDegrees(2.*FMath::Atan(Extent/.82));
+    return FMath::Clamp(float(Required),View.FOV,View.FOV+9.f);
+}
+
+bool FSnowfordDirector::FollowDeparture(const FCandidate& Shot,const FCombatFighter& Primary)
+{
+    if(Shot.Kind!=ESnowfordDirectorShot::Tactical || !Shot.bReveal || !Shot.bSupport)return false;
+    if(Shot.bTrackRunner)return true; // do not snap back to the midpoint on arrival
+    using EAction=ECombatAction;
+    const bool bTravelling=Primary.Action==EAction::Bound || Primary.Action==EAction::Flank ||
+        Primary.Action==EAction::Move || Primary.Action==EAction::Retreat || Primary.Action==EAction::GetCover;
+    const FVector Origin=Shot.Focus*2.-Shot.SecondaryFocus;
+    if(!bTravelling || Primary.Move.SizeSquared2D()<=FMath::Square(155.) ||
+        FVector::DistSquared2D(Primary.Foot,Origin)<=FMath::Square(38.))return false;
+
+    // Use depth along the original lens axis, not distance between soldiers.
+    // A lateral step at half the depth covers twice as much of the frame.
+    // With similar depths the midpoint protects both subjects better.
+    const FVector Eye=CameraLocation(Shot.Pose);
+    const FVector Forward=Shot.Pose.Look.Vector();
+    const double NearDepth=FVector::DotProduct(Origin-Eye,Forward);
+    const double FarDepth=FVector::DotProduct(Shot.SecondaryFocus-Eye,Forward);
+    return NearDepth>0. && FarDepth>=NearDepth*2.;
+}
+
+double FSnowfordDirector::LeadPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
+    const FVector& FilteredVelocity)
+{
+    // At full tracking speed a runner can be technically on screen while
+    // half of the body and all of the space ahead are outside the picture.
+    // Ask for one modest pan only after sustained lateral movement.
+    using EAction=ECombatAction;
+    if(!Runner.Active() || (Runner.Action!=EAction::GetCover && Runner.Action!=EAction::Retreat &&
+       Runner.Action!=EAction::Bound && Runner.Action!=EAction::Flank &&
+       Runner.Action!=EAction::Move && Runner.Action!=EAction::Rescue))return 0.;
+    const FVector Torso=Runner.Foot+FVector(0,0,110.);
+    const FVector P=View.Look.UnrotateVector(Torso-CameraLocation(View));
+    const double Half=FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5));
+    const double Sign=P.Y>=0.?1.:-1.;
+    if(P.X<=0. || FMath::Abs(P.Y)<P.X*Half*.64 ||
+       View.Look.UnrotateVector(FilteredVelocity).Y*Sign<210. ||
+       View.Look.UnrotateVector(Runner.Move).Y*Sign<150.)return 0.;
+    const double Need=FMath::Atan2(FMath::Abs(P.Y),P.X)-FMath::Atan(.29*Half);
+    return Sign*FMath::Clamp(FMath::RadiansToDegrees(Need),0.,11.);
+}
+
+double FSnowfordDirector::ApproachTilt(const FSnowfordDirectorPose& View,const FVector& Eye,
+    const FCombatFighter& Runner,const FVector& Velocity,double Aspect)
+{
+    // A close runner can overtake a reversing camera. Make a single small
+    // tilt from the fixed running torso height. No head, lean or arm motion
+    // feeds the lens, and arriving at cover cannot rewind the tilt.
+    using EAction=ECombatAction;
+    if(!Runner.Active() || (Runner.Action!=EAction::GetCover && Runner.Action!=EAction::Retreat &&
+       Runner.Action!=EAction::Bound && Runner.Action!=EAction::Flank &&
+       Runner.Action!=EAction::Move && Runner.Action!=EAction::Rescue))return 0.;
+    const FVector P=View.Look.UnrotateVector(Runner.Foot+FVector(0,0,124.)-Eye);
+    if(P.X<70. || P.X>650. || FVector::DotProduct(Velocity,View.Look.Vector())>=-160.)return 0.;
+    const double Half=FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5))/Aspect;
+    const double Tilt=FMath::Atan2(P.Z,P.X)+FMath::Atan(.44*Half);
+    return FMath::Clamp(FMath::RadiansToDegrees(Tilt),-8.,0.);
+}
+
+double FSnowfordDirector::RunoutPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
+    const FVector& Partner)
+{
+    // When the foreground leaves faster than the rig can travel, reserve
+    // space once along its line. The far partner constrains the other edge.
+    if(!Runner.Active() || Runner.Move.SizeSquared2D()<FMath::Square(180.))return 0.;
+    const FVector Eye=CameraLocation(View);
+    const FVector Torso=Runner.Foot+FVector(0,0,100.);
+    const FVector Future=Torso+Runner.Move.GetClampedToMaxSize(425.)*.90;
+    const FVector Near=View.Look.UnrotateVector(Future-Eye);
+    const FVector Far=View.Look.UnrotateVector(Partner+FVector(0,0,105.)-Eye);
+    if(Near.X<=0. || Far.X<=0. || Near.Y*View.Look.UnrotateVector(Runner.Move).Y<=0.)return 0.;
+    const double Sign=Near.Y>=0.?1.:-1.;
+    const double Half=FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5));
+    const double Demand=FMath::Atan2(FMath::Abs(Near.Y),Near.X)-FMath::Atan(Half*.53);
+    const double Spare=FMath::Atan(Half*.80)+FMath::Atan2(Far.Y*Sign,Far.X);
+    return Sign*FMath::Clamp(FMath::RadiansToDegrees(FMath::Min(Demand,Spare)),0.,14.);
+}
+
+// A runner crossing the edge of a stopped tracking shot is an edit
+// point. Passing behind a post, ducking or reloading in frame is not.
+bool FSnowfordDirector::RanOffScreen(const FSnowfordDirectorPose& Pose,
+    const FCombatFighter& Primary,double Age) const
+{
+    const bool bPortrait=(Current.Kind==ESnowfordDirectorShot::Micro && Current.bSingleSubject) ||
+        Current.Kind==ESnowfordDirectorShot::OverShoulder;
+    if((!bPortrait && !Current.bTrackRunner) || LostCompositionSeconds<.065f || !Primary.Active())return false;
+    const FVector Torso=Primary.Foot+FVector(0,0,Primary.HeadHeight()*.72);
+    const FVector Local=Pose.Look.UnrotateVector(Torso-CameraLocation(Pose));
+    if(Local.X>0. && FMath::Abs(Local.Y)<Local.X*FMath::Tan(FMath::DegreesToRadians(double(Pose.FOV)*.5)))
+        return false;
+    if(BrakeReach>60. && Age>=FMath::Max(1.4,double(TransitionDuration)))return true;
+    // A rescue run can start during a reveal. Do not spend the full
+    // occlusion grace on a subject already sprinting off the side.
+    const double Across=Pose.Look.UnrotateVector(Primary.Move).Y;
+    return (Current.bTrackRunner || Current.bReveal) && Age+TransitionDuration>=1.15 &&
+        FMath::Abs(Across)>160. && Local.Y*Across>0.;
+}
+
 // The combat visibility query handles tactical smoke. Rocket exhaust is
 // visual only. Keep the next shot outside the dense part of the drifting
 // plume without changing the combat line of sight or cutting mid-launch.
@@ -127,7 +249,7 @@ bool FSnowfordDirector::FrameRescue(const ASnowfordController& Controller,
             // A legal line at the gameplay threshold can still produce a
             // grey image. Wait for a readable angle or a break in the cloud.
             const float Fog=FMath::Max(Battle.Obscuration(Actual,A),Battle.Obscuration(Actual,B));
-            if(Fog>.33f)continue;
+            if(Fog>.17f)continue;
             const bool bTrack=CameraHasGroundClearance(Controller,Actual+Offset) &&
                 Battle.SpectatorCanSee(Actual,Actual+Offset) &&
                 Battle.SpectatorCanSee(Actual+Offset,A+Offset) &&

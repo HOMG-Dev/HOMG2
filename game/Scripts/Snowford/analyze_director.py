@@ -33,7 +33,7 @@ def failure_cause(row: dict[str, str]) -> str:
         return "primary_out_of_frame"
     if row.get("plos") == "0":
         return "primary_occluded"
-    if row.get("salive") == "0":
+    if row.get("salive") == "0" and row.get("shot") != "4":
         return "secondary_inactive"
     if row.get("sfr") == "0":
         return "secondary_out_of_frame"
@@ -57,6 +57,41 @@ def percentile(values: list[float], q: float) -> float | None:
     lo = int(at)
     hi = min(lo + 1, len(ordered) - 1)
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (at - lo)
+
+
+def camera_timing(rows, clock):
+    """Controller frame times. Do not infer real GPU throughput from benchmark logs."""
+    if not rows:
+        return None
+    samples = [(1000. * number(r, "dt"), number(r, "t")) for r in rows if number(r, "dt") > 0]
+    if not samples:
+        return None
+    durations = [dt for dt, _ in samples]
+    slowest, at = max(samples, key=lambda x: x[0])
+    return dict(mode=clock[-1]["mode"] if clock else "unknown", frames=len(samples),
+                rate_hz=round(len(samples)*1000. / sum(durations), 2),
+                p50_ms=round(percentile(durations, .50), 2),
+                p95_ms=round(percentile(durations, .95), 2),
+                p99_ms=round(percentile(durations, .99), 2),
+                over_33ms=sum(dt > 1000/30+.001 for dt in durations),
+                over_50ms=sum(dt > 50.001 for dt in durations),
+                max_ms=round(slowest, 2), max_at=at)
+
+
+def director_cost(trace):
+    """Time spent synchronously in Director.Tick. Only opt-in game audits emit this."""
+    samples = trace.get("timings", [])
+    if not samples:
+        return None
+    costs = [number(row, "tickms") for row in samples]
+    return dict(frames=camera_timing(samples, trace.get("clock", [])),
+                enabled=samples[0].get("enabled") == "1",
+                active_frames=sum(r.get("active") == "1" for r in samples),
+                mean_ms=round(sum(costs)/len(costs), 4),
+                p95_ms=round(percentile(costs, .95), 4),
+                p99_ms=round(percentile(costs, .99), 4),
+                max_ms=max(costs), max_at=number(samples[costs.index(max(costs))], "t"),
+                over_2ms=sum(cost > 2. for cost in costs))
 
 
 def summarize_motion(rows: list[dict[str, str]]) -> dict:
@@ -221,6 +256,9 @@ def read_trace(path):
     records = defaultdict(list)
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
+            if "LogInit: Command Line: " in line:
+                fixed = bool(re.search(r"(?:^|\s)-(?:benchmark|UseFixedTimeStep)(?:\s|$)", line, re.I))
+                records["clock"].append({"mode": "fixed" if fixed else "realtime"})
             if "LogCombat: Display: release " in line:
                 fields = line.split("Display: release ", 1)[1].split()
                 if len(fields) >= 3 and fields[2] in ("rpg", "frag"):
@@ -238,6 +276,36 @@ def read_trace(path):
 
 def vector(row, name):
     return tuple(float(v) for v in row.get(name, "(0,0,0)").strip("()").split(","))
+
+
+def hold_motion(camera):
+    """Check a lens settling into a hold, including deceleration and both rotation axes."""
+    speeds, turns, spikes = [], [], []
+    for previous, row in zip(camera, camera[1:]):
+        if (row.get("phase") != "hold" or row.get("stage") != "0" or
+                any(r.get("cut") == "1" or number(r, "dt") <= 0 for r in (previous, row))):
+            continue
+        # One simulation update can cover zero or several 120 Hz combat ticks.
+        if not 0 <= number(row, "t") - number(previous, "t") <= number(row, "dt") + .017:
+            continue
+        dt = .5 * (number(previous, "dt") + number(row, "dt"))
+        speed = math.dist(vector(previous, "vel"), vector(row, "vel")) / 100.
+        turn = math.hypot(*(number(row, k) - number(previous, k) for k in ("yawvel", "pitchvel")))
+        speeds.append(speed)
+        turns.append(turn)
+        # Equivalent to 6 deg/s per 30 Hz frame. Unlike the older speed
+        # envelope this also catches sudden changes while slowing down.
+        if turn > 180. * dt + .01:
+            spikes.append(dict(t=number(row, "t"), seq=row.get("seq"), turn_deg_s=round(turn, 3),
+                               acceleration_deg_s2=round(turn/dt, 1)))
+    return dict(pairs=len(turns), peak_change_m_s=round(max(speeds), 3) if speeds else None,
+                peak_turn_deg_s=round(max(turns), 3) if turns else None, spikes=spikes,
+                runner_seconds=round(sum(number(r, "dt") for r in camera if r.get("runner") == "1"), 3),
+                brake_seconds=round(sum(number(r, "dt") for r in camera if number(r, "brake") > 0), 3),
+                smoke_wait_seconds=round(sum(number(r, "dt") for r in camera if r.get("smoke_wait") == "1"), 3),
+                falls=len({(r.get("seq"), r["fallen"]) for r in camera if number(r, "fallen", -1) >= 0}),
+                fall_visible_seconds=round(sum(number(r, "dt") for r in camera
+                                               if number(r, "fallen", -1) >= 0 and r.get("comp") == "1"), 3))
 
 
 def continuity(camera):
@@ -271,6 +339,8 @@ def continuity(camera):
                 reversals.append({"t": number(row, "t"), "seq": row.get("seq"), "shot": shot})
         if phase in {"projectile_handoff", "projectile_reframe"}:
             speed_limit, yaw_limit, pitch_limit = 6000, 105, 85
+        elif phase in {"flight_sector", "flight_shoulder"}:
+            speed_limit, yaw_limit, pitch_limit = 600, 18, 15
         elif phase == "grenade_follow":
             speed_limit, yaw_limit, pitch_limit = 3500, 45, 45
         else:
@@ -359,6 +429,25 @@ def analyze(path: Path, trace=None) -> dict:
     durations = Counter()
     for r in timed:
         durations[r["seq"]] += number(r, "dt")
+    # Compare each completed transfer with the visible time it actually
+    # earned. The last shot may be truncated by the end of the recording.
+    # A new story key can bind to the same lens without a cut (e.g. the
+    # shooter already in frame raises an RPG). Stop credit at the next
+    # physical edit, even if it happens within the same story.
+    useful = Counter()
+    active_transfer = None
+    for r in timed:
+        if r.get("phase") == "transition":
+            active_transfer = r["seq"]
+        elif r.get("cut") == "1":
+            active_transfer = None
+        elif active_transfer is not None and r.get("comp") == "1" and r.get("phase") != "blocked":
+            useful[active_transfer] += number(r, "dt")
+    for transfer in transfers:
+        seq = transfer["seq"]
+        transfer["visible_hold_seconds"] = round(useful[seq], 3)
+        transfer["short_hold"] = (seq != active_transfer and
+                                  useful[seq] + .001 < transfer["seconds"])
     ordinary = [r for r in shots[:-1] if r["shot"] in LOCAL_SHOTS and r.get("quick") == "0"
                 and r.get("seq") in durations]
     short = [dict(t=number(r, "t"), seq=r["seq"], shot=r["shot"], seconds=round(durations[r["seq"]], 3))
@@ -384,10 +473,13 @@ def analyze(path: Path, trace=None) -> dict:
         "local_focus_hops_over_68m": long_hops,
         "local_continuity_resets": reasons["local_continuity_reset"],
         "camera_samples": len(camera),
+        "frame_timing": camera_timing(timed, records.get("clock", [])),
+        "director_tick": director_cost(records),
         "blocked_camera_samples": sum(row.get("phase") == "blocked" for row in camera),
         "path_blocked_camera_samples": sum(row.get("path") == "0" for row in camera),
         "ground_blocked_camera_samples": sum(row.get("ground") == "0" for row in camera),
         "camera_motion": summarize_motion(camera),
+        "hold_motion": hold_motion(camera),
         "visibility": visibility_summary(camera),
         "rocket_flight": rocket_flight_summary(camera),
         "motion_spikes": shaky,
@@ -402,11 +494,30 @@ def print_report(report: dict) -> None:
     print(f"\n{report['file']}")
     print(f"  镜头 {report['shot_count']} 次，覆盖 {report['measured_seconds']:.1f}s，"
           f"实际直切 {report['hard_cut_count']} 次，每分钟 {report['hard_cuts_per_minute']:.1f} 次")
+    timing = report.get("frame_timing")
+    if timing:
+        mode = {"fixed": "固定步长采样", "realtime": "实时相机更新", "unknown": "未知时钟采样"}[timing["mode"]]
+        print(f"  {mode} {timing['rate_hz']} Hz，帧时 p50/p95/p99 "
+              f"{timing['p50_ms']}/{timing['p95_ms']}/{timing['p99_ms']} ms，"
+              f"最慢 {timing['max_ms']} ms @ {timing['max_at']}s，"
+              f"超过 33.33/50 ms 各 {timing['over_33ms']}/{timing['over_50ms']} 帧")
+    hold = report["hold_motion"]
+    if hold["pairs"]:
+        print(f"  普通留镜相邻帧速度差峰值 {hold['peak_change_m_s']} m/s，"
+              f"转速差峰值 {hold['peak_turn_deg_s']}°/s，转速变化异常 {len(hold['spikes'])} 帧")
+        print(f"  跟随前景跃进 {hold['runner_seconds']}s，障碍前制动 {hold['brake_seconds']}s")
+        print(f"  等待火箭穿烟 {hold['smoke_wait_seconds']}s，关注倒地 {hold['falls']} 次，"
+              f"其中构图有效 {hold['fall_visible_seconds']}s")
+    if cost := report.get("director_tick"):
+        print(f"  导演 Tick 平均 {cost['mean_ms']} ms，p95/p99 "
+              f"{cost['p95_ms']}/{cost['p99_ms']} ms，最慢 {cost['max_ms']} ms "
+              f"@ {cost['max_at']}s，超过 2 ms 共 {cost['over_2ms']} 帧")
     print(f"  细节镜头占比 {report['detail_percent']:.1f}%，转场占用 "
           f"{report['transition_seconds']:.1f}s，截图 {report['capture_count']} 张")
     print(f"  普通局部不足 1.2s {len(report['short_local_shots'])} 次，连续帧明显反向 {len(report['reversals'])} 次")
     print(f"  转场原因 {report['transition_reasons']}")
     print(f"  转场方式 {report['transition_types']}")
+    print("  转场长于有效留镜", [r["seq"] for r in report["transfers"] if r["short_hold"]])
     for phase, motion in report["camera_motion"].items():
         print(f"  {phase}: 速度 p50/p95/max "
               f"{motion['speed_cm_s_p50']:.0f}/{motion['speed_cm_s_p95']:.0f}/"
@@ -511,7 +622,17 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="print machine-readable JSON")
     parser.add_argument("--contact-sheet", action="store_true",
                         help="save a visual review sheet beside each log")
+    parser.add_argument("--check-motion", action="store_true",
+                        help="fail on missing traces, excessive motion or non-cut reversals")
+    parser.add_argument("--timing", action="store_true",
+                        help="report director tick costs only, including audits with the director disabled")
     args = parser.parse_args()
+    if args.timing:
+        costs = {str(path): director_cost(read_trace(path)) for path in args.logs}
+        if not all(costs.values()):
+            parser.error("Use -SnowfordDirectorAudit=45 to collect timing samples")
+        print(json.dumps(costs, indent=2))
+        return
     reports = [analyze(path) for path in args.logs]
     if args.contact_sheet:
         for report in reports:
@@ -526,6 +647,12 @@ def main() -> None:
     else:
         for report in reports:
             print_report(report)
+    if args.check_motion:
+        failed = [report["file"] for report in reports
+                  if not report["frame_timing"] or report["motion_spikes"] or report["reversals"]
+                  or report["hold_motion"]["spikes"]]
+        if failed:
+            raise SystemExit("Missing camera data or discontinuous movement in " + ", ".join(failed))
 
 
 if __name__ == "__main__":
