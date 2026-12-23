@@ -118,19 +118,7 @@ void ASnowfordHUD::DrawHUD()
             Regions.Add({Taken.Last(),{EDeploymentControl::Objective,I}});
         }
     }
-    for(const auto& Shot:B->Shots)
-    {
-        if(PC->GetEyeHeight()<1350.)break;
-        FVector2D A,Z;
-        if(!Projected(Shot.From,A)||!Projected(Shot.To,Z))continue;
-        const float T=FMath::Clamp((B->Time-Shot.At)/.165f,0.f,1.f);
-        const FVector2D L=FMath::Lerp(A,Z,FMath::Max(0.f,T-.135f));
-        const FVector2D H=FMath::Lerp(A,Z,FMath::Min(1.f,T+.028f));
-        Hair(L,H,Gold.CopyWithNewOpacity(.49f),3.3f*S);
-        Hair(L,H,Ink(255,244,196),1.26f*S);
-    }
-    // Keep close shots unobstructed. The effects component draws the live
-    // projectile, exhaust and wake in world space at every camera height.
+    // Both rifle tracers and support projectiles are depth tested in the world.
     if(PC->GetEyeHeight()>3000.)for(const auto& P:B->Projectiles)
     {
         FVector2D XY;

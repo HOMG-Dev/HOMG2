@@ -180,6 +180,12 @@ struct FCombatDestructionState
         Model.GenerateKeyArray(P.PatchSlots);
         P.Patch=Publish(P.Source->GetOwner(),Model,[&](int Slot){return Surface(P,Slot);},
             P.Collision!=ECollisionEnabled::NoCollision,TEXT("Combat.Breach"));
+        if(P.Patch.IsValid() && P.Source->ComponentHasTag(UCombatDestructionComponent::WallTag()))
+            P.Patch->ComponentTags.AddUnique(UCombatDestructionComponent::WallTag());
+        if(P.Patch.IsValid() && P.Source->ComponentHasTag(TEXT("Combat.Timber")))
+            P.Patch->ComponentTags.AddUnique(TEXT("Combat.Timber"));
+        if(P.Patch.IsValid() && P.Source->ComponentHasTag(TEXT("Combat.Metal")))
+            P.Patch->ComponentTags.AddUnique(TEXT("Combat.Metal"));
     }
 
     UMaterialInterface* Surface(const FPart& Part,int Slot) const
@@ -232,6 +238,12 @@ void UCombatDestructionComponent::Bind(UCombatGroundData* InAtlas,
             if(!Mesh->GetStaticMesh() || !Mesh->IsVisible())continue;
             const auto Profile=Classify(*Mesh->GetStaticMesh());
             if(Profile.Type==EKind::Ignore)continue;
+            if(Profile.Type==EKind::Building || Profile.Type==EKind::Masonry)
+                Mesh->ComponentTags.AddUnique(WallTag());
+            if(Profile.Type==EKind::Timber || Profile.Type==EKind::Tree)
+                Mesh->ComponentTags.AddUnique(TEXT("Combat.Timber"));
+            if(Profile.Type==EKind::Metal || Profile.Type==EKind::Vehicle || Profile.Type==EKind::Fixture)
+                Mesh->ComponentTags.AddUnique(TEXT("Combat.Metal"));
             auto* Layer=Cast<UInstancedStaticMeshComponent>(Mesh);
             if(Layer && (Profile.Type==EKind::Masonry || Profile.Type==EKind::Timber) &&
                 Mesh->GetStaticMesh()->GetBodySetup() && Mesh->GetCollisionEnabled()==ECollisionEnabled::NoCollision)

@@ -29,17 +29,12 @@ public:
     TObjectPtr<USkeletalMeshComponent> Gun;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UPointLightComponent> Flash;
-    UPROPERTY(VisibleAnywhere)
-    TObjectPtr<UStaticMeshComponent> Streak;
-    UPROPERTY(VisibleAnywhere)
-    TObjectPtr<UStaticMeshComponent> Spark;
     void InitVisuals(int32 Team,bool bHeavy);
     void Discharge(FVector ImpactPoint,int32 Variant,int32 BurstLength);
     void StopReport();
     FVector Muzzle() const;
     FVector ReleasePoint(ECombatPayload Kind) const;
-    void ConfigurePresentation(const TArray<USoundBase*>& InReports,
-        UMaterialInterface* FlashMaterial,UMaterialInterface* TracerMaterial);
+    void ConfigureReports(const TArray<USoundBase*>& InReports);
     void Present(const FCombatFighter& Unit,float Time,float Delta,float MotionAlpha);
     bool IsRagdoll() const { return bRagdoll; }
     FVector DragAnchor() const;
@@ -82,6 +77,7 @@ private:
     TObjectPtr<USoundAttenuation> RifleSpatial;
     TWeakObjectPtr<UAudioComponent> ReportVoice;
     float LightTime=0;
+    bool bNewFlash=false;
     float Facing=0;
     int32 Gait=INDEX_NONE;
     float PreviousPace=0, InitialPhase=0;

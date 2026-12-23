@@ -150,36 +150,18 @@ ACombatInfantry::ACombatInfantry()
     RifleSpatial=CreateDefaultSubobject<USoundAttenuation>(TEXT("ObserverSpatialization"));
     CombatAcoustics::Configure(*RifleSpatial,CombatAcoustics::EReport::Gun);
     Flash=CreateDefaultSubobject<UPointLightComponent>(TEXT("Muzzle light"));
-    Flash->SetupAttachment(Gun,TEXT("Muzzle"));
-    Flash->SetLightColor(FLinearColor(1,.49f,.16f));
+    Flash->SetupAttachment(RootComponent);
+    Flash->SetLightColor(FLinearColor(1,.40f,.107f));
     Flash->SetCastShadows(false);
     Flash->SetIntensity(0.f);
     Flash->SetAttenuationRadius(225.f);
     Flash->SetVisibility(false);
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere"));
-    static ConstructorHelpers::FObjectFinder<UStaticMesh> Cylinder(TEXT("/Engine/BasicShapes/Cylinder"));
-    Streak=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Tracer"));
-    Spark=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Flash"));
-    Streak->SetStaticMesh(Cylinder.Object);
-    Spark->SetStaticMesh(Sphere.Object);
-    for (auto* Mesh : { Streak.Get(),Spark.Get() })
-    {
-        Mesh->SetupAttachment(RootComponent);
-        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        Mesh->SetCanEverAffectNavigation(false);
-        Mesh->SetCastShadow(false);
-        Mesh->SetVisibility(false);
-        Mesh->SetVisibleInRayTracing(false);
-    }
 }
 
-void ACombatInfantry::ConfigurePresentation(const TArray<USoundBase*>& InReports,
-    UMaterialInterface* FlashMaterial,UMaterialInterface* TracerMaterial)
+void ACombatInfantry::ConfigureReports(const TArray<USoundBase*>& InReports)
 {
     Reports.Reset(InReports.Num());
     for(USoundBase* Report:InReports)Reports.Add(Report);
-    Spark->SetMaterial(0,FlashMaterial);
-    Streak->SetMaterial(0,TracerMaterial);
 }
 
 void ACombatInfantry::SetEquipment(bool bHelping,bool bToss,bool bLaunch,bool bReleased,bool bSmoke)
@@ -252,8 +234,7 @@ void ACombatInfantry::InitVisuals(int32 Team,bool bHeavy)
     bHeavyWeapon=bHeavy;
     UpdateDressing(0,false);
     SetEquipment(false,false,false,false,false);
-    Streak->SetVisibility(false);
-    Spark->SetVisibility(false);
+    bNewFlash=false;
     Flash->SetVisibility(false);
     LightTime=0;
     StopReport();
@@ -276,8 +257,7 @@ void ACombatInfantry::StartRagdoll(const FCombatFighter& Unit)
     // Hand over the last evaluated pose (including crouch and recoil) to PA_Mannequin.
     StopReport();
     Flash->SetVisibility(false);
-    Spark->SetVisibility(false);
-    Streak->SetVisibility(false);
+    bNewFlash=false;
     LightTime=0.f;
     Body->SetCollisionProfileName(TEXT("Ragdoll"));
     Body->SetCollisionResponseToChannel(ECC_Visibility,ECR_Ignore);
@@ -348,17 +328,11 @@ void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength)
 {
     const FVector Start=Muzzle().IsNearlyZero()?GetActorLocation()+FVector(0,0,145):Muzzle();
     const FVector Axis=(End-Start).GetSafeNormal();
-    const double Len=FMath::Min(745.,FVector::Distance(Start,End));
-    Spark->SetWorldLocationAndRotation(Start+Axis*9.,Axis.Rotation());
-    Spark->SetWorldScale3D(FVector(.295,.142,.142));
-    Streak->SetWorldLocationAndRotation(Start+Axis*(Len*.5),FQuat::FindBetweenNormals(FVector::UpVector,Axis));
-    Streak->SetWorldScale3D(FVector(.019,.019,Len*.01));
-    Spark->SetVisibility(true);
-    Streak->SetVisibility(true);
     Flash->SetVisibility(true);
-    Flash->SetWorldLocation(Start);
-    Flash->SetIntensity(bHeavyWeapon?16600:12500);
-    LightTime=.048f;
+    Flash->SetWorldLocation(Start+Axis*6.);
+    Flash->SetIntensity(bHeavyWeapon?13500.f:9300.f);
+    LightTime=.039f;
+    bNewFlash=true;
     // Each finite sound contains one transient per round, exactly 3600 samples
     // apart. One audio voice per shooter avoids per-buffer timing jitter.
     if (BurstLength==0 || !GetWorld()->GetFirstPlayerController())return;
@@ -452,15 +426,17 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
         }
     }
 #endif
-    if (LightTime>0)
+    // A render frame can span several weapon ticks. Never retire the
+    // muzzle light on the very frame that delivered the shot.
+    if(bNewFlash)bNewFlash=false;
+    else if (LightTime>0)
     {
         LightTime-=Dt;
         if (LightTime<=0)
         {
             Flash->SetVisibility(false);
-            Streak->SetVisibility(false);
-            Spark->SetVisibility(false);
         }
+        else Flash->SetIntensity((bHeavyWeapon?13500.f:9300.f)*FMath::Square(LightTime/.039f));
     }
     if(!F.Active())
     {

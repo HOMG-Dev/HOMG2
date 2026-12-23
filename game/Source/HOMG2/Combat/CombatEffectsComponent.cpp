@@ -30,6 +30,7 @@ UCombatEffectsComponent::UCombatEffectsComponent()
     FlowMaterial=Flow.Object;
     Shell=Sphere.Object;
     CloudMaterial=Material.Object;
+    LoadGunEffects();
     for(const TCHAR* Key:{TEXT("SM_Frag"),TEXT("SM_ScreenCanister"),TEXT("SM_RPGProjectile")})
     {
         ConstructorHelpers::FObjectFinder<UStaticMesh> Mesh(*(FString(TEXT("/Game/Combat/Support/"))+Key));
@@ -115,7 +116,7 @@ void UCombatEffectsComponent::Volume(int32 Index,FVector Center,FVector Size,flo
     M->SetScalarParameterValue(TEXT("Dust"),bDust?1.f:0.f);
 }
 
-void UCombatEffectsComponent::RenderPressureFronts(const ACombatBattleSimulation& Sim,float Now)
+void UCombatEffectsComponent::RenderPressureFronts(TConstArrayView<FCombatBlast> Blasts,float Now)
 {
     int32 Count=0;
 #if WITH_EDITOR
@@ -125,7 +126,7 @@ void UCombatEffectsComponent::RenderPressureFronts(const ACombatBattleSimulation
 #endif
     if(RefractionMaterial && Shell && !Disabled)
     {
-        for(const auto& Blast:Sim.Blasts)
+        for(const auto& Blast:Blasts)
         {
             const bool Heavy=Blast.Kind==ECombatPayload::RPG;
             const float Age=Now-Blast.Born;
@@ -156,10 +157,11 @@ void UCombatEffectsComponent::RenderPressureFronts(const ACombatBattleSimulation
 void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
 {
     const float Now=Sim.EffectsTime();
-    RenderPressureFronts(Sim,Now);
+    RenderPressureFronts(Sim.Blasts,Now);
     RenderFlow(Sim,Now);
-    RenderImpacts(Sim,Now);
-    int32 MeshCount=0,VolumeCount=0,LightCount=0;
+    RenderImpacts(Sim.Blasts,Now,Sim.Wind);
+    RenderGunEffects(Sim,Now);
+    int32 MeshCount=0,VolumeCount=0;
     StructuralDust.RemoveAll([Now](const auto& Cloud){return Now-Cloud.Value>6.4f;});
     for(const auto& Cloud:StructuralDust)
     {
@@ -194,7 +196,22 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
         Can->SetWorldLocationAndRotation(C.Origin-FVector(0,0,6.),FRotator(2.,12.,86.));
         Volume(VolumeCount++,C.Center(Now),C.Extent(Now),Now-C.Born,C.Density(Now),false);
     }
-    for(const auto& B:Sim.Blasts)
+    RenderImpactLights(Sim.Blasts,Now);
+    for(int I=MeshCount;I<Bodies.Num();++I)Bodies[I]->SetVisibility(false);
+    for(int I=VolumeCount;I<Volumes.Num();++I)Volumes[I]->SetVisibility(false);
+}
+
+void UCombatEffectsComponent::UpdateBlasts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind)
+{
+    RenderPressureFronts(Blasts,Now);
+    RenderImpacts(Blasts,Now,Wind);
+    RenderImpactLights(Blasts,Now);
+}
+
+void UCombatEffectsComponent::RenderImpactLights(TConstArrayView<FCombatBlast> Blasts,float Now)
+{
+    int32 LightCount=0;
+    for(const auto& B:Blasts)
     {
         const float Age=Now-B.Born;
         const float FlameAge=Age/UCombatBlastVolume::HotPhaseDurationScale;
@@ -212,23 +229,26 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
         auto* Flash=Flashes[LightCount++].Get();
         Flash->SetVisibility(true);
         const bool Large=B.Kind==ECombatPayload::RPG;
+        // A facade must not light the room on the other side. Only the
+        // short local light of a non-ground contact needs a shadow map.
+        Flash->SetCastShadows(B.Ground==EImpactGround::None);
+        Flash->SetSourceRadius(Large?38.f:23.f);
         // The initial flash illuminates the surroundings before cooling to
         // amber. Limit the light in space as well as in time.
-        const float Hot=1.f-FMath::SmoothStep(.019f,.069f,Age);
+        const float Hot=1.f-FMath::SmoothStep(.032f,.096f,Age);
         Flash->SetWorldLocation(B.Origin+B.Normal*(Large?97.:61.));
-        Flash->SetLightColor(FMath::Lerp(FLinearColor(1.f,.32f,.067f),FLinearColor(1.f,.92f,.755f),Hot));
-        Flash->SetAttenuationRadius(Large?1150.f:740.f);
-        Flash->SetIntensity((Large?1.f:.47f)*(43000000.f*Hot*Hot+
-            2300000.f*FMath::Exp(-FlameAge*22.f)*(1.f-FlameAge/AmberLifetime)));
+        Flash->SetLightColor(FMath::Lerp(FLinearColor(1.f,.31f,.059f),FLinearColor(1.f,.875f,.66f),Hot));
+        Flash->SetAttenuationRadius((Large?1050.f:611.f)*(1.f+.74f*Hot));
+        Flash->SetIntensity((Large?1.f:.37f)*(43500000.f*Hot*Hot+
+            1630000.f*FMath::Exp(-FlameAge*22.f)*(1.f-FlameAge/AmberLifetime)));
     }
-    for(int I=MeshCount;I<Bodies.Num();++I)Bodies[I]->SetVisibility(false);
-    for(int I=VolumeCount;I<Volumes.Num();++I)Volumes[I]->SetVisibility(false);
     for(int I=LightCount;I<Flashes.Num();++I)Flashes[I]->SetVisibility(false);
 }
 
 void UCombatEffectsComponent::Reset()
 {
     ImpactSequence=0;
+    ResetGunEffects();
     StructuralDust.Reset();
     for(auto& Sphere:WaveShells)Sphere->SetVisibility(false);
     for(auto& Voice:Voices)if(Voice.IsValid())Voice->Stop();
@@ -246,7 +266,8 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
     int32 Used=0;
     const FVector Wind=Sim.Wind;
     const auto Draw=[&](int32 Mode,const FVector& Origin,const FVector& Axis,const FVector& Extent,
-                        float Age,float Density,float Seed=0.f,float HalfLength=0.f,float TrailLength=0.f)
+                        float Age,float Density,float Seed=0.f,float HalfLength=0.f,float TrailLength=0.f,
+                        float ImpactAge=0.f)
     {
         if(Density<.002f || !FlowMaterial || Axis.IsNearlyZero())return;
         const bool NewSlot=!Plumes.IsValidIndex(Used);
@@ -272,6 +293,7 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
         M->SetScalarParameterValue(TEXT("Seed"),Seed);
         M->SetScalarParameterValue(TEXT("HalfLength"),HalfLength);
         M->SetScalarParameterValue(TEXT("TrailLength"),TrailLength);
+        M->SetScalarParameterValue(TEXT("ImpactAge"),ImpactAge);
     };
 
     for(const auto& P:Sim.Projectiles)
@@ -305,6 +327,10 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
             break;
         }
         const double Total=FVector::Distance(W.A,Tip);
+        float ImpactAge=0.f;
+        if(Now>W.Until && Sim.Blasts.ContainsByPredicate([&](const FCombatBlast& B)
+            {return B.Born==W.Until && B.Origin.Equals(W.B,1.);}))
+            ImpactAge=Now-W.Until;
         // Small, overlapping volumes avoid depth precision problems on long
         // shots. Every point keeps its own age measured from actual launch.
         constexpr double Length=1000.;
@@ -316,7 +342,7 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
             const float Fade=1.f-FMath::SmoothStep(.25f,FCombatWake::Lifetime,T);
             const float Width=72.+T*91.;
             const FVector Mid=W.A+Dir*Along+Wind*(T*.43)+FVector(0,0,T*28.);
-            Draw(1,Mid,Dir,FVector((Half+16.)*1.39,Width,Width),T,Fade*1.38f,Along,Half,Total);
+            Draw(1,Mid,Dir,FVector((Half+16.)*1.39,Width,Width),T,Fade*1.38f,Along,Half,Total,ImpactAge);
         }
     }
 

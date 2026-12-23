@@ -1,9 +1,11 @@
 #include "Snowford/SnowfordBattle.h"
 #include "Snowford/SnowfordInfantry.h"
 #include "Combat/CombatGround.h"
+#include "Combat/CombatEffectsComponent.h"
 #include "Combat/CombatDestruction.h"
 #include "Materials/MaterialInterface.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
 #include "UObject/ConstructorHelpers.h"
@@ -12,6 +14,8 @@ ASnowfordBattle::ASnowfordBattle()
 {
     static ConstructorHelpers::FObjectFinder<UCombatGroundData> Atlas(TEXT("/Game/Maps/Snowford/Geometry/DA_ImpactGround"));
     GroundAtlas=Atlas.Object;
+    static ConstructorHelpers::FObjectFinder<UTexture2D> Colour(TEXT("/Game/Maps/Snowford/Surfaces/T_AtlasVillage"));
+    GroundColour=Colour.Object;
     static ConstructorHelpers::FObjectFinder<UCombatGroundData> Parts(TEXT("/Game/Maps/Snowford/Geometry/DA_Fracture"));
     FractureAtlas=Parts.Object;
     for(const TCHAR* Name:{TEXT("Stone"),TEXT("Timber"),TEXT("Iron"),TEXT("PlasterOld"),TEXT("Slate"),TEXT("Masonry")})
@@ -34,6 +38,8 @@ ACombatInfantry* ASnowfordBattle::SpawnInfantry()
 void ASnowfordBattle::SetupMap()
 {
     ImpactGround->Bind(GroundAtlas);
+    // Matches the central 500 m macro UVs in valley.py.
+    if(auto* FX=FindComponentByClass<UCombatEffectsComponent>())FX->SetGroundColour(GroundColour,50000.f);
     // Rural boundary walls, a few woodpiles and parked vehicles. These meshes
     // receive exactly the same physical survey as authored geometry. No slots
     // are attached to them. Leave both carriageways and entrances unobstructed.

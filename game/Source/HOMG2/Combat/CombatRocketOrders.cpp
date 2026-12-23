@@ -1,4 +1,6 @@
 #include "Combat/CombatBattle.h"
+#include "Combat/CombatDestruction.h"
+#include "Components/PrimitiveComponent.h"
 #include "CollisionShape.h"
 #include "Engine/World.h"
 
@@ -16,21 +18,127 @@ double RocketLaneLength(const FCombatRouteProvider& Map,FVector Foot,FVector Poi
         return FVector::Dist2D(Foot,Hit.Location);
     return FVector::Dist2D(Foot,Point);
 }
+
+// Resolve a face by position, not by retaining a component pointer. A hit may
+// replace the entire original component with a freshly cut procedural mesh.
+bool StrikeWallAt(const FCombatRouteProvider& Map,FVector Point,FVector Normal,FHitResult& Hit)
+{
+    return Map.World->LineTraceSingleByChannel(Hit,Point+Normal*12.,Point-Normal*24.,
+               ECC_Visibility,Map.Geometry) && Hit.GetComponent() &&
+        Hit.GetComponent()->ComponentHasTag(UCombatDestructionComponent::WallTag()) &&
+        Hit.ImpactNormal.Dot(Normal)>.88;
+}
 }
 
-ERocketCheck ACombatBattleSimulation::CheckRocketLane(const FCombatFighter& F,FVector Point) const
+ERocketCheck ACombatBattleSimulation::CheckRocketLane(const FCombatFighter& F,FVector Point,FVector WallNormal) const
 {
+    const bool OnWall=!WallNormal.IsZero();
+    FHitResult Face;
+    if(OnWall && !StrikeWallAt(RoutesRef(),Point,WallNormal,Face))return ERocketCheck::WallGone;
     const double Range=FVector::Dist2D(F.Foot,Point);
     if(Range<FCombatRocketTask::MinRange)return ERocketCheck::TooClose;
     if(Range>FCombatRocketTask::MaxRange)return ERocketCheck::TooFar;
     const FVector Eye=F.Foot+FVector(0.,0.,147.);
     const float Arrival=Time+FCombatThrow::WindupFor(ECombatPayload::RPG)+float(Range/FCombatThrow::RocketSpeed);
-    if(!FriendlyClear(F,Eye,Point+FVector(0.,0.,90.)) ||
+    if(!FriendlyClear(F,Eye,OnWall?Point:Point+FVector(0.,0.,90.)) ||
        !BlastAreaSafe(F.Team,Point,FCombatThrow::DamageRadiusFor(ECombatPayload::RPG)+155.,Arrival))
         return ERocketCheck::Friendly;
-    if(FMath::Abs(Point.Z-F.Foot.Z)>240. || RocketLaneLength(RoutesRef(),F.Foot,Point)+1.<Range)
+    if(OnWall)
+    {
+        // End the sphere at the outside of the wall. Its intended first
+        // contact is allowed, but not another room, the far face or a tree.
+        const FVector End=Face.ImpactPoint+WallNormal*FCombatThrow::RocketRadius;
+        if((Eye-End).Dot(WallNormal)<=0.)return ERocketCheck::Blocked;
+        FHitResult First;
+        const auto& Map=RoutesRef();
+        if(Map.World->SweepSingleByChannel(First,Eye,End,FQuat::Identity,ECC_Visibility,
+            FCollisionShape::MakeSphere(float(FCombatThrow::RocketRadius)),Map.Geometry) &&
+           (First.GetComponent()!=Face.GetComponent() || FVector::Dist(First.Location,End)>12.))
+            return ERocketCheck::Blocked;
+    }
+    else if(FMath::Abs(Point.Z-F.Foot.Z)>240. || RocketLaneLength(RoutesRef(),F.Foot,Point)+1.<Range)
         return ERocketCheck::Blocked;
     return ERocketCheck::Clear;
+}
+
+ERocketCheck ACombatBattleSimulation::RefreshStrikeLane(FCombatFighter& F)
+{
+    if(!F.Strike.Active())return ERocketCheck::Unavailable;
+    F.Strike.Lane=CheckRocketLane(F,*F.Strike.Target,F.Strike.WallNormal);
+    if(F.Strike.Lane==ERocketCheck::WallGone)
+    {
+        // The order has lost its actual surface. A temporary obstruction or
+        // danger keeps the assignment alive, even when it stops a windup.
+        F.Strike.LastWallLost=Time;
+        CancelRocketStrike(F.Team,F.Id);
+    }
+    return F.Strike.Lane;
+}
+
+// Invert a continuous radial CDF with P(R <= 10 m) = .5 and P(R <= 20 m) = .9.
+// Units are cm. The automatic support profile lives in RocketScatter and is
+// unaffected by a player's designation or by any of the local random draws.
+double FCombatThrow::DesignatedRadius(double Sample)
+{
+    constexpr double Exponent=.5773602566704804; // ln(2) / ln(ln(10) / ln(2))
+    const double Mass=-FMath::Loge(1.-FMath::Clamp(Sample,0.,1.-1.e-8));
+    return 1000.*FMath::Pow(Mass/.6931471805599453,Exponent);
+}
+
+bool ACombatBattleSimulation::PlanDesignatedRocket(const FCombatFighter& F,FCombatThrow& Choice) const
+{
+    const FVector Mark=Choice.ReservedArea();
+    const FVector Eye=F.Foot+FVector(0.,0.,147.);
+    FRandomStream Spread(F.Strike.SpreadSeed);
+    const double Radius=FCombatThrow::DesignatedRadius(Spread.FRand());
+    const auto TryRay=[&](FVector End)
+    {
+        const double Range=FVector::Dist2D(F.Foot,End);
+        if(Range<FCombatRocketTask::MinRange || Range>FCombatRocketTask::MaxRange)return false;
+        const FVector Direction=(End-Eye).GetSafeNormal();
+        auto Trial=Choice;
+        Trial.End=End;
+        Trial.Launch(Eye+Direction*91.,0.f,GetWorld()->GetGravityZ());
+        // AlliesSafe sweeps the entire flight for the first real contact.
+        if(!AlliesSafe(Trial))return false;
+        Choice=Trial;
+        return true;
+    };
+
+    // A facade miss primarily moves across the wall, with slight vertical
+    // jitter around the actual floor selected. Never sample terrain at the
+    // clicked wall coordinate. Keep the same radial error across retries.
+    if(Choice.bWallStrike)
+    {
+        const FVector Normal=F.Strike.WallNormal;
+        const FVector Across=FVector::UpVector.Cross(Normal).GetSafeNormal();
+        const double Side=Spread.FRand()<.5f?-1.:1.;
+        const double Rise=Spread.FRandRange(-1.f,1.f)*FMath::Min(Radius*.12,65.);
+        for(double Sign:{Side,-Side})
+        {
+            const FVector Offset=Mark+Across*(Sign*Radius);
+            for(double Z:{Rise,0.})
+            {
+                FHitResult Face;
+                if(!StrikeWallAt(RoutesRef(),Offset+FVector(0.,0.,Z),Normal,Face))continue;
+                const FVector End=Face.ImpactPoint+Face.ImpactNormal*FCombatThrow::RocketRadius;
+                if((Eye-End).Dot(Face.ImpactNormal)>0. && TryRay(End))return true;
+            }
+        }
+    }
+
+    // Narrow houses and window openings can be missed. Only admit an actual
+    // nearby intercept at the sampled radius, never force a hit at the foot
+    // of the selected facade. In clutter try other bearings at that radius.
+    const double Start=Spread.FRand()*360.;
+    for(int32 I=0;I<12;++I)
+    {
+        const FVector P=Mark+FRotator(0.,Start+137.508*I,0.).Vector()*Radius;
+        const FVector Ground=RoutesRef().Ground(P);
+        if(FMath::Abs(Ground.Z-F.Foot.Z)>240.)continue;
+        if(TryRay(Ground+FVector(0.,0.,FCombatThrow::RocketRadius)))return true;
+    }
+    return false;
 }
 
 void ACombatBattleSimulation::SampleRocketReach(int32 Id,int32 Samples,TArray<FVector>& Out) const
@@ -58,10 +166,13 @@ void ACombatBattleSimulation::SampleRocketReach(int32 Id,int32 Samples,TArray<FV
     }
 }
 
-FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point) const
+FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const TArray<int32>& Ids,
+    FVector Point,FVector WallNormal) const
 {
     FCombatRocketChoice Best;
-    if(!RouteProvider || Point.ContainsNaN() || FMath::Abs(RoutesRef().Ground(Point).Z-Point.Z)>25.)
+    if(!RouteProvider || Point.ContainsNaN() || WallNormal.ContainsNaN())return {ERocketCheck::NoGround};
+    WallNormal=WallNormal.GetSafeNormal();
+    if(FMath::Abs(WallNormal.Z)>.3 || (WallNormal.IsZero() && FMath::Abs(RoutesRef().Ground(Point).Z-Point.Z)>25.))
         return {ERocketCheck::NoGround};
     double BestCost=MAX_dbl;
     for(int32 Id:Ids)
@@ -72,7 +183,7 @@ FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const 
         // The toolbar treats a group with a pending assignment as cancel-only.
         // A repeated click must not spill over onto the next heavy in the group.
         if(F.Strike.Active())return {ERocketCheck::Assigned,Id};
-        const auto Result=F.AvailableRockets()<=0?ERocketCheck::Empty:CheckRocketLane(F,Point);
+        const auto Result=F.AvailableRockets()<=0?ERocketCheck::Empty:CheckRocketLane(F,Point,WallNormal);
         const double D=FVector::Dist2D(F.Foot,Point);
         // Prefer someone able to take the shot now, then the least exposed
         // gunner. Order in the selection array must never decide who fires.
@@ -80,22 +191,29 @@ FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const 
             F.Suppression*300.+FMath::Max(0.f,F.NextThrow-Time)*2000.+D;
         if(Result>Best.Check || (Result==Best.Check && (Cost<BestCost || (Cost==BestCost && Id<Best.Shooter))))
         {
-            Best={Result,Id,D};
+            Best={Result,Id,D,WallNormal};
             BestCost=Cost;
         }
     }
     return Best;
 }
 
-FCombatRocketChoice ACombatBattleSimulation::IssueRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point)
+FCombatRocketChoice ACombatBattleSimulation::IssueRocketStrike(int32 Side,const TArray<int32>& Ids,
+    FVector Point,FVector WallNormal)
 {
-    const auto Choice=CheckRocketStrike(Side,Ids,Point);
+    const auto Choice=CheckRocketStrike(Side,Ids,Point,WallNormal);
     if(Choice.Valid())
     {
         auto& F=Units[Choice.Shooter];
         F.Strike.Target=Point;
+        F.Strike.WallNormal=Choice.WallNormal;
         F.Strike.Lane=ERocketCheck::Clear;
-        if(bTrace)UE_LOG(LogCombat,Display,TEXT("strike_order %.3f %d %.3f %.3f"),Time,F.Id,Point.X*.01,Point.Y*.01);
+        // Freeze dispersion per task. A blocked firing lane may postpone a
+        // shot but must never reroll it until an unusually accurate one wins.
+        F.Strike.SpreadSeed=int32(HashCombineFast(HashCombineFast(Seed,SimFrame),
+            HashCombineFast(F.Id,F.AvailableRockets())));
+        if(bTrace)UE_LOG(LogCombat,Display,TEXT("strike_order %.3f %d %.3f %.3f %.3f %s"),Time,F.Id,
+            Point.X*.01,Point.Y*.01,Point.Z*.01,F.Strike.OnWall()?TEXT("wall"):TEXT("ground"));
     }
     return Choice;
 }

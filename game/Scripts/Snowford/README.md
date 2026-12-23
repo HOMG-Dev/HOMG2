@@ -29,14 +29,16 @@
 | 右键单击地面，或按 M 后左键点地 | 谨慎移动。遇敌先避险或对峙，有掩护时分段前进，到达后分散警戒 |
 | 右键单击红方士兵或标牌 | 攻击按下时脚下的区域。白环保持在原处，敌人离开后不会跟随 |
 | 右键点击「楼」「场」标记，或按 X 后左键指定区域 | 先清理目标周边，再进入区域驻守。大楼和广场使用各自的地标边界，普通地面使用半径 15 米的范围 |
-| 选中至少一名重装兵，点击「发射 RPG」，左键指定地面 | 指派一人发射一枚火箭弹。右键取消选点。数字显示所选重装兵的火箭弹总余量 |
+| 选中至少一名重装兵，点击「发射 RPG」，左键指定地面或建筑墙面 | 指派一人发射一枚火箭弹。右键取消选点。数字显示所选重装兵的火箭弹总余量 |
 | 点击「取消打击」 | 撤销该重装兵尚未出膛的指定打击，保留原移动或攻击任务。框选多名已接单的重装时显示「全部取消」，仅作用于选中队员 |
 | 点击「自主」或按 V | 清除选中士兵的指令，交还班组 AI |
 | 点空地，或在指定目标时右键取消 | 清空选择或取消本次瞄准，保留已确认的命令 |
 
-选中单位脚下有蓝色光圈。预览和确认的指令目标都使用贴地的半透明白色双环，外径固定为 2.5 米，内外圈反向旋转。拉远镜头时双环随地面缩小，压低视角时会自然变扁。蓝色移动虚线和橙色攻击虚线从士兵脚下流向外圈，选中多名士兵时同一目标只显示一组双环。虚线表示指令方向，实际行进沿路网避障。点击下方的移动、攻击按钮也能指定目标。右键拖动仍用于转动相机。救援、换弹、投掷和正在进行的点射可以先完成，士兵倒地、回合结束或重新部署会清除相应命令。
+选中单位脚下有蓝色光圈。移动和攻击的目标使用贴地的半透明白色双环，外径固定为 2.5 米，内外圈反向旋转。拉远镜头时双环随地面缩小，压低视角时会自然变扁。蓝色移动虚线和橙色攻击虚线从士兵脚下流向外圈，选中多名士兵时同一目标只显示一组双环。虚线表示指令方向，实际行进沿路网避障。点击下方的移动、攻击按钮也能指定目标。右键拖动仍用于转动相机。救援、换弹、投掷和正在进行的点射可以先完成，士兵倒地、回合结束或重新部署会清除相应命令。
 
-指定打击独立于移动和区域攻击。绿色扇面按当前站位和遮挡物估算射界，射程为 24.5 至 320 米。鼠标选点会单独复查地面、友军和障碍，白环标出瞄准点，琥珀色虚圈标出以它为中心的 10 米爆炸半径。实际落点仍有散布。混选时只分配一名重装兵，优先选择能安全开火的人。指定点无需有敌军，确认后固定在地面，切换选中对象不影响任务。
+指定打击独立于移动和区域攻击。绿色扇面按当前站位和遮挡估算地面射界，水平射程为 24.5 至 320 米。鼠标处会单独复查表面、射线和友军。点地面时白环贴地，琥珀色虚圈表示以该点为中心的 10 米爆炸半径。点实墙时白环贴在墙上，底部显示「墙面」和水平距离。可以直接点二楼或三楼，无需有敌军。混选时每次只指派一名能安全执行的重装兵。
+
+确认后记录世界坐标。切换选区不影响任务。准备期间墙皮局部剥落仍可继续瞄准，目标被打穿或倒塌则取消，保留弹药。指定打击保留偏差，约 50% 的落点在 10 米内，约 90% 在 20 米内。按原始指定点到首次实际碰撞点的水平距离累计。墙边的偏射可能落到墙外。自主支援沿用独立的散布。实现和验收见[玩家指令](../../../doc/PlayerOrders.md#指定墙面与精度)。
 
 接单后，重装兵会在正常作战中等待安全机会，利用当前掩体、探身射击位置或无威胁时的短暂停步。不会为完成任务冲向目标。救援、近身威胁、压制、伤势、冷却和友军经过都会影响出手。准备时遇险就先中断，待安全后再尝试。只在实际发射时扣一枚并结束任务，最后一枚也可用于玩家指令。准备下一次指定打击需要重新选点。自主支援按原有规则继续，不再使用上次指定的位置。没有安全机会时可随时撤销，倒地、交还指挥、回合结束和重新部署也会清除未发射的任务。
 
@@ -44,7 +46,7 @@
 
 在编辑器中运行 `HOMG2.Snowford.IntentPIE` 可验证近距离停步还击、夹击下反复下令、脱险恢复移动、区域内威胁优先级、超过三分钟仍持续作战、全队失去战斗力后的结算和平局。
 
-在编辑器中运行 `HOMG2.Snowford.OrdersPIE` 可验证框选、预览与确认的落点、贴花尺寸与方向、重装兵单次打击与取消、取消选择、相机旋转、编队落位、攻击和重新部署。加 `-SnowfordPIEShots` 将当前视口截图保存到 `Saved/Support/Orders`。需要指定打击的连续帧时改用 `-SnowfordStrikeFrames -UseFixedTimeStep -FPS=30`。配合 `-CombatTrace` 可用 `check_battle.py --orders-pie 日志路径` 单独核对这项测试。
+在编辑器中运行 `HOMG2.Snowford.OrdersPIE` 可验证框选、预览与确认的落点、贴花尺寸与方向、重装兵地面打击与取消、广场点选二楼墙面和实际命中、取消选择、相机旋转、编队落位、攻击和重新部署。加 `-SnowfordPIEShots` 将当前视口截图保存到 `Saved/Support/Orders`。要记录指定打击，在 `-UseFixedTimeStep -FPS=30` 后附加 `-SnowfordStrikeFrames` 录制地面回合，或 `-SnowfordWallFrames` 录制墙面回合。配合 `-CombatTrace` 可用 `check_battle.py --orders-pie 日志路径` 单独核对这项测试。
 
 ### 观察操作
 
@@ -79,7 +81,17 @@ $Project = (Resolve-Path game\HOMG2.uproject).Path
 
 通用战斗模拟、状态、救援和布娃娃代码位于 `Source/HOMG2/Combat`。地图路线、目标位置、部署点和碰撞采样由 `Source/HOMG2/Snowford` 适配器提供。模拟使用实际碰撞生成的通路图和 A* 寻路，支持分组掩护、局部敌情、小队共享、体力、组织度、弹药、压制和伤员救援。
 
-模型、步枪和基础动画沿用 UE 的 `SKM_Manny_Simple`、`Weapons/Rifle` 和 `Characters/Mannequins/Anims/Rifle`。持枪、跑步、侧移、射击叠加、换弹和受击由 `Combat/CombatRifleAnimation.cpp` 与 `Combat/CombatInfantry.cpp` 驱动。Snowford 的枪声和枪口特效由 `Snowford/SnowfordInfantry.cpp` 配置。躯干和头顶标牌按队伍着色。
+模型、步枪和基础动画沿用 UE 的 `SKM_Manny_Simple`、`Weapons/Rifle` 和 `Characters/Mannequins/Anims/Rifle`。持枪、跑步、侧移、射击叠加、换弹和受击由 `Combat/CombatRifleAnimation.cpp` 与 `Combat/CombatInfantry.cpp` 驱动。步枪声由 `Snowford/SnowfordInfantry.cpp` 配置。躯干和头顶标牌按队伍着色。
+
+### 枪口、曳光与弹着
+
+每次开火，`CombatBattle.cpp` 的 `Fire` 先结算命中和掩体碰撞，再把同一发的枪口、射向、命中结果交给 [CombatGunEffects.cpp](../../Source/HOMG2/Combat/CombatGunEffects.cpp)。`CombatInfantry.cpp` 保留随武器闪烁的局部灯光和点射音频。枪焰迅速冷却，白烟喷出后独立随风移动。步枪与轻机枪共用材质，轻机枪的喷流更大。曳光的亮头与短尾在世界空间绘制，使用场景深度遮挡，俯视时适当放宽可见宽度。HUD 不再重复绘制子弹。
+
+命中人物时不产生地面飞溅。已有遮挡时直接使用首个命中面。无阻挡的未命中射线从原散布点向前分段延伸，最多再查 320 米，未碰到实体时不生成弹着。这段延伸、视觉飞行时间与碎粒只影响画面。伤害、压制、弹药、视野和随机序列仍由原模拟控制。普通枪口烟和扬尘不会遮断 AI 视野。
+
+地面分类读取炸坑系统的实际碰撞层，裸露的坑底用土色。雪渡通过 `SnowfordBattle.cpp` 提供镇中心 500 米的 `T_AtlasVillage` 地表色图，体积材质据此混合积雪和泥土颜色。道路溅起低矮的灰尘和石屑，砖石、木材和金属按命中面方向喷出不同的粉尘、碎屑或火星。近景弹痕最多保留 48 处，4 秒内淡出，普通子弹不会开挖地面。演出以战斗时钟推进，重开清空。
+
+修改 [SmallArms.ush](../../Shaders/Combat/SmallArms.ush) 后，在 UE 内运行 [gun_effects.py](../Combat/gun_effects.py) 重新保存 `M_SmallArmsGas` 和 `M_StrikeGrain`。此着色器源码嵌入材质，单独改文本不会更新运行时资产。弹痕和曳光分别复用 `M_ImpactResidue` 和 `M_ImpactSpark`。固定视角、逐发日志和自动检查见[编译与回归](../../../doc/Testing.md#枪口和弹着实机检查)。
 
 ### 跑步和自行包扎
 
@@ -130,6 +142,16 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 编辑器预览在 `-CombatDeploymentCheck` 下使用 `-ProjectileView=20` 至 `24`，依次为路面 RPG、泥地 RPG、路面手雷、泥地手雷和两种坑的对比。可选 `-GroundReveal` 在预览第 2.6 秒移除当时的烟尘，只用于近看坑形。正常对战仍使用完整的烟尘寿命。
 
+### 独立爆炸资产
+
+在内容浏览器打开 `/Game/Combat/FX/L_SnowfordExplosionPreview`，点「播放」。爆炸会自动播放一次，之后按 **空格**可随时从头播放。预览使用雪渡的一小段场景和固定镜头。
+
+将 `/Game/Combat/FX/BP_SnowfordExplosion` 拖入任意关卡。Actor 的位置为爆点，本地 Z 轴为起爆面的法线。通过蓝图调用 `Play Explosion` 和 `Stop Explosion`，也可以勾选 `Auto Play` 让它开场播放。蓝图沿用项目的烟尘、爆闪、折射、火星、碎屑和爆音，需要工程的体积渲染模块和素材。独立播放没有战斗伤害或地形变形。测试和重新生成方法见[编译与回归](../../../doc/Testing.md#独立爆炸资产)。
+
+在蓝图的 **Explosion → Smoke** 中可调整 `Smoke Width Scale`、`Smoke Rise Scale` 和 `Smoke Density Scale`。默认分别为 0.70、0.74 和 1.36，控制后续黑烟的横向展开、上升推力和不透明度。浓度变化主要落在烟芯，贴地白尘和飞散颗粒保留各自的浓淡。三项设为 1 即可恢复原烟柱。雪渡对战仍沿用因子 1。
+
+爆炸烟的近景三维模拟网格保留完整精度。镜头拉远到 300 米或 600 米后，烟场切换到中档或远档网格，减少体素数量和显存占用。镜头重新靠近会将已有烟场重采样到较高精度，保留当前形态和速度。分档边界留有回差区间，减少相机停在边界时的来回切换。每团活动烟场各自使用一个网格。档位估算和运行时 GPU 检查命令见[GPU 与显存](../../../doc/Testing.md#gpu-与显存)。
+
 ### 场景破坏与动态掩体
 
 代码分工、各阶段切砖预算、碰撞和日志说明见[破坏与动态掩体](../../../doc/Destruction.md)。
@@ -147,28 +169,34 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 爆炸烟尘
 
-RPG 命中和手雷引爆都从实际碰撞位置生成三维气体。爆点先有一次约 0.07 秒的局部白闪，暖色余光会照亮地面、建筑和烟层。随后火星沿不同方向飞散，遇到实体表面熄灭，碎石继续弹跳。黑烟从中央翻卷上升，外层浅色尘土贴地扩散。烟场计时上限分别为 42 秒和 23 秒，浓度随扩散持续下降，后期只剩淡烟。回合结束后烟场继续演化，重新部署时清空。碎石与路面、墙体发生碰撞，使用独立的随机序列，不参与伤害计算。
+碰撞法线决定灼热气流和低位粉尘的喷射方向。雪地会掀起浅色雪粉，硬路面以灰尘为主。起爆最初保留少量锐利的烟土尖锋，中央热烟随后沿连续的上升烟柱穿过爆点。烟柱到达上段后向两侧翻开，外围较重的烟土沿外缘回落，低位粉尘仍贴着地面扩散。非地面碰撞启用短时局部灯光阴影。火箭弹命中后，冲击会逐段打散靠近爆点的尾烟，飞行中的部分保持连续。
+
+RPG 命中和手雷引爆都从实际碰撞位置生成三维气体。爆点先有一次约 0.07 秒的局部白闪，暖色余光会照亮地面、建筑和烟层。随后火星沿不同方向飞散，遇到实体表面熄灭，碎石继续弹跳。中央黑烟在头两秒继续向上翻卷，外侧浅尘和雪粉沿地面分股滚开。余烟寿命上限分别为 42 秒和 23 秒。卷入新的尘土结束后，烟场总量随沉降与扩散下降。回合结束后烟场继续演化，重新部署时清空。碎石与路面、墙体发生碰撞，使用独立的随机序列，不参与伤害计算。
 
 - `CombatBlastVolume.h` 中的 `HotPhaseDurationScale` 统一控制黄色火焰、火星和周围的暖光，持续时间为原来的 1.5 倍。火星遇到实体后仍会熄灭，浓烟也能遮住火焰。白闪、碎石和烟尘按原来的速度变化。
-- `Source/HOMG2Volumes` 在 PostConfigInit 注册计算着色器。主游戏模块保持原有加载顺序。`Shaders/Combat/ImpactGas.usf` 在起爆后的前 0.31 秒注入不同时刻、方向和强度的气流。之后由速度、浮力、压力、涡量、沉降和风推动黑烟与尘土，依靠 GPU 归约抑制重采样带来的烟量增长。
+- `Source/HOMG2Volumes` 在 PostConfigInit 注册计算着色器。主游戏模块保持原有加载顺序。`Shaders/Combat/ImpactGas.usf` 在起爆后的前 0.31 秒注入热烟，随后卷入的低位尘土最迟在 1.62 秒停止注入。中央烟气随浮力向上运动，较重的尘土相对气流下沉并沿地面向外铺开。停止注入后，GPU 归约抑制重采样造成的烟量增长。
 - `CombatBlastVolume.cpp` 从关卡获取太阳方向和局部表面高度，使用战斗风向移动计算域。RPG 的采样分辨率为 96 × 96 × 80，手雷为 64 × 64 × 56。高度场是爆点周围 31.2 米见方的静态采样，仅存每列一处表面。多层室内、房檐和移动遮挡物仍会有近似误差。
 - 每场战斗共享一份 96 × 96 × 96 的三维涡流细节。三个方向的首尾采样面逐点相同。各个爆点独立输送局部位移，四个尺度的细节随烟体变形。远处或时间较长时，细小烟丝逐步混入空气。
 - `M_ImpactSmoke` 沿视线积分，分别使用朝太阳和朝天空的光学厚度计算受光。场景深度只截断视线，不重新分配整条射线上的采样点。二维噪声只负责错开相邻像素的采样起点。投影贴花仅用于爆点表面的灼痕。
-- 材质参数 `SootSunResponse` 控制炭黑颗粒受日光照射时的亮度。默认 0.20，取值越小，向阳面的亮边越暗。烟与扬尘混合时按两者的消光贡献过渡，亮边的衰减强于暗部漫反射。此参数不改变太阳、场景曝光、火焰发光或气体运动。
+- 体积速度场在起爆后的前段注入两个时序错开的回卷层。中心上升流负责把热烟从内部顶出，上部回卷负责把烟团向外翻开，边缘回流和重力碎块负责形成回落层。诊断日志中的 column、rise、outward 和 return 分别记录中心烟量占比、中心上升速度、外侧向外速度和外侧回流速度。
+- 材质参数 `SootSunResponse` 控制炭黑颗粒受日光照射时的亮度。默认 0.31，取值越小，向阳面的亮边越暗。烟与扬尘混合时按两者的消光贡献过渡，亮边的衰减强于暗部漫反射。此参数不改变太阳、场景曝光、火焰发光或气体运动。
 - 使用编辑器 Python 脚本 `Scripts/Combat/impact_detail.py`、`impact_sparks.py`、`impact_smoke.py` 和 `ordnance_flow.py` 生成细节、火星、爆炸烟和尾烟材质。正常游玩使用已导入的资源。调整材质脚本后需重新生成对应资源。
 - 视觉计算需要 GPU。使用 `-nullrhi` 的测试仍可检查武器与伤害判定。只有显式传入 `-BlastInspect` 时才读回体素数据，检查三轴接缝、黑烟与尘土的重心、冷却、风向和衰减。
 
-从仓库根目录运行下面的编辑器测试可复核扩散方向、衰减、手雷及回合结束后的余烟。图片与日志会写入 `game/Saved/Support/SupportUse`。视角 9 用于绕拍，11 用于近景，13 测试墙面碰撞，14 测试三团烟重叠。17、18、19 分别为路面俯视、火星近景和楼前雪地。加上 `-SparkClip` 可加密起爆阶段的采样。视角 8、9、18 和 19 可用 `-PlumeYaw=112` 指定跟拍起始方位，光照、弹道和随机种子保持不变。楼前建议用 `-PlumeYaw=-42` 避开屋顶。预览使用预设接敌条件和镜头，正常游戏不触发。
+从仓库根目录运行下面的编辑器测试可复核翻卷、扩散方向、衰减、手雷及回合结束后的余烟。每次在 `game/Saved/Support/SupportUse` 下生成新的结果目录。视角 9 用于绕拍，11 用于近景，13 测试墙面碰撞，14 测试三团烟重叠。17、18、19 分别为路面俯视、火星近景和楼前雪地。加上 `-SparkClip` 可加密起爆阶段的采样。视角 8、9、18 和 19 可用 `-PlumeYaw=112` 指定跟拍起始方位，光照、弹道和随机种子保持不变。楼前建议用 `-PlumeYaw=-42` 避开屋顶。预览使用预设接敌条件和镜头，正常游戏不触发。
 
 ```powershell
 $Editor = 'F:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
-$Out = (New-Item -Path game\Saved\Support\SupportUse -ItemType Directory -Force).FullName
-foreach ($i in 8,12,15,16) {
-    & $Editor $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1152 -ResY=648 -unattended -nop4 -nosound -UseFixedTimeStep -FPS=60 -CombatDeploymentCheck -CombatTrace "-ProjectileView=$i" -ProjectileQuick -BlastInspect "-abslog=$Out\plume_$i.log"
+$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Out = (New-Item -Path "game\Saved\Support\SupportUse\$Stamp" -ItemType Directory -Force).FullName
+$Render = @('-game','-RenderOffscreen','-windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-nop4','-nosound','-UseFixedTimeStep','-FPS=60','-CombatDeploymentCheck','-CombatTrace','-ProjectileQuick','-BlastInspect')
+foreach ($i in 8,12,14,15,16,20,21,22,23) {
+    & $Editor $Project @Render "-ProjectileView=$i" "-ProjectileFramesDir=$Out\frames\$i" "-abslog=$Out\plume_$i.log"
     if ($LASTEXITCODE) { throw "View $i failed" }
 }
-python game\Scripts\Combat\check_impact.py --dir "$Out"
+python -B game\Scripts\Combat\check_impact.py --dir "$Out" --burst
+if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 ```
 
 ### 倒地与救援

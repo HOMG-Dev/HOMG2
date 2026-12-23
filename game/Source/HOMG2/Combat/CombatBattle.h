@@ -68,8 +68,10 @@ public:
         FVector Point);
     bool AtOrderedPosition(const FCombatFighter& F) const;
 
-    FCombatRocketChoice CheckRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point) const;
-    FCombatRocketChoice IssueRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point);
+    FCombatRocketChoice CheckRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point,
+        FVector WallNormal=FVector::ZeroVector) const;
+    FCombatRocketChoice IssueRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point,
+        FVector WallNormal=FVector::ZeroVector);
     void CancelRocketStrike(int32 Side,int32 Id);
     // A snapshot of the unobstructed firing sectors for the local HUD.
     void SampleRocketReach(int32 Id,int32 Samples,TArray<FVector>& Out) const;
@@ -88,6 +90,10 @@ public:
     bool ConfigureCQBProbe();
     void StepSimulation();
     void Present(float Delta);
+#if WITH_EDITOR
+    // Shared by the test projectile and its fixed review camera.
+    FVector ProjectilePreviewTarget() const;
+#endif
 
 protected:
     UPROPERTY(VisibleAnywhere)
@@ -144,7 +150,10 @@ private:
     bool VisibleLine(FVector A,FVector B) const;
     void PlanSupport(int32 Side);
     bool TryRocketAttack(FCombatFighter& F);
-    ERocketCheck CheckRocketLane(const FCombatFighter& F,FVector Point) const;
+    ERocketCheck CheckRocketLane(const FCombatFighter& F,FVector Point,FVector WallNormal) const;
+    ERocketCheck RefreshStrikeLane(FCombatFighter& F);
+    bool PlanAutomaticThrow(const FCombatFighter& F,FCombatThrow& Choice,FVector Point,float Range) const;
+    bool PlanDesignatedRocket(const FCombatFighter& F,FCombatThrow& Choice) const;
     bool RocketPositionSafe(const FCombatFighter& F) const;
     bool TryPlayerStrike(FCombatFighter& F);
     void AbortPreparation(FCombatFighter& F,const TCHAR* Reason);

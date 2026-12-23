@@ -89,6 +89,9 @@ ASnowfordController::ASnowfordController()
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> GroundRing(
         TEXT("/Game/Combat/UI/M_OrderGround.M_OrderGround"));
     OrderGroundMaterial=GroundRing.Object;
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> WallRing(
+        TEXT("/Game/Combat/UI/M_OrderWall.M_OrderWall"));
+    OrderWallMaterial=WallRing.Object;
     bAutoManageActiveCameraTarget=false;
     bShowMouseCursor=true;
 }
@@ -97,6 +100,13 @@ void ASnowfordController::BeginPlay()
 {
     Super::BeginPlay();
     if(!IsLocalController())return;
+#if WITH_EDITOR
+    // Order decals are spawned only on demand, so the editor's initial
+    // primitive scan misses them. Warm just these two during deployment.
+    if(FApp::CanEverRender())
+        for(auto* Marker:{OrderGroundMaterial.Get(),OrderWallMaterial.Get()})
+            if(Marker && !Marker->IsComplete())Marker->CacheShaders(EMaterialShaderPrecompileMode::Background);
+#endif
     for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
         if(It->ActorHasTag(TEXT("SnowfordView"))&&It->Tags.Num()>=4)
             Locations.Add(FCString::Atoi(*It->Tags[1].ToString()), *It);

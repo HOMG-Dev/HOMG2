@@ -127,17 +127,27 @@ bool ACombatBattleSimulation::RunFractureTest()
         ResetEncounter();Verify(!Map.Sees(A,B),TEXT("restored trunk"));
     }
     const FVector Front=Facade(Bays[0]),Delta(0,76,0);
-    Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("intact hall blocks fire"));
+    FHitResult Intact;
+    Verify(!Map.Sees(Front+Delta,Front-Delta,&Intact),TEXT("intact hall blocks fire"));
+    const auto FrontCheck=[&]()
+    {
+        return CheckRocketLane(Units[3],Intact.ImpactPoint,Intact.ImpactNormal);
+    };
+    Verify(Intact.GetComponent() && Intact.GetComponent()->ComponentHasTag(UCombatDestructionComponent::WallTag()) &&
+        FrontCheck()!=ERocketCheck::WallGone,TEXT("the hall facade is a designatable wall"));
     Impact(Front,EP::Frag);
     Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("frag cannot cut hall"));
     Impact(Front,EP::RPG);
     FHitResult First;
     Verify(!Map.Sees(Front+Delta,Front-Delta,&First),TEXT("first hit leaves a solid recessed core on the hall"));
+    Verify(First.GetComponent()!=Intact.GetComponent() && FrontCheck()!=ERocketCheck::WallGone,
+        TEXT("a recessed procedural wall core retains the original surface designation"));
     Verify(First.ImpactPoint.Y< -1118. && First.ImpactPoint.Y> -1131.,TEXT("actual material removed at the surface"));
     Impact(Front,EP::RPG);
     Verify(!Map.Sees(Front+Delta,Front-Delta),TEXT("second hit keeps the hall closed"));
     Impact(Front,EP::RPG);
     Verify(Map.Sees(Front+Delta,Front-Delta),TEXT("third hit opens a local breach through both skins"));
+    Verify(FrontCheck()==ERocketCheck::WallGone,TEXT("a through-hole removes only the breached target"));
     Verify(Destruction->LargestBrickCm>0. && Destruction->LargestBrickCm<=31.,TEXT("no metre-sized sheet when hall breaks"));
     const FVector Neighbour=Front+FVector(0,0,76);
     Verify(!Map.Sees(Neighbour+Delta,Neighbour-Delta),TEXT("wall above a local breach survives"));

@@ -17,7 +17,7 @@ namespace
 {
 enum EGasPass
 {
-    Transport, CurlDivergence, Pressure, Project, Correct, Light, Measure, Eddies, PassCount
+    Transport, CurlDivergence, Pressure, Project, Correct, Light, Measure, Eddies, Resample, PassCount
 };
 
 class FImpactGasCS : public FGlobalShader
@@ -37,8 +37,10 @@ public:
         SHADER_PARAMETER(FVector4f, SunDust)
         SHADER_PARAMETER(FVector4f, Clock)
         SHADER_PARAMETER(FVector3f, InvSize)
+        SHADER_PARAMETER(FVector2f, SmokeShape)
         SHADER_PARAMETER_SAMPLER(SamplerState, LinearClamp)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, Terrain)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Spray)
         SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, WriteTotals)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Totals)
         SHADER_PARAMETER_RDG_TEXTURE(Texture3D<float4>, Air)
@@ -88,6 +90,11 @@ void Compute(FRHICommandListImmediate& RHICmdList,FRHITexture* AirTex,FRHITextur
     const auto Pong=Scratch(TEXT("Impact.Pong"),PF_R16F);
     const auto Totals=Graph.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32),4),TEXT("Impact.Mass"));
     const auto Terrain=Graph.CreateSRV(CreateStructuredBuffer(Graph,TEXT("Impact.Surfaces"),MakeArrayView(Env.Terrain)));
+    TArray<FVector4f> Strokes;
+    for(const auto& Step:Steps)Strokes.Append(Step.Spray);
+    if(Strokes.IsEmpty())Strokes.Add(FVector4f(0.f,0.f,0.f,0.f));
+    const auto Spray=Graph.CreateSRV(CreateStructuredBuffer(Graph,TEXT("Impact.Spray"),Strokes));
+    int32 Offset=0;
     if(Reset)
     {
         AddClearUAVPass(Graph,Graph.CreateUAV(Air),FVector4f(0.f,0.f,0.f,0.f));
@@ -103,7 +110,9 @@ void Compute(FRHICommandListImmediate& RHICmdList,FRHITexture* AirTex,FRHITextur
         Common.WindSeed=FVector4f(Env.Wind,Env.Seed);
         Common.NormalScale=FVector4f(Env.Normal,Env.Scale);
         Common.SunDust=FVector4f(Env.ToSun,Env.Dust);
-        Common.Clock=FVector4f(Step.Age,Step.Delta,0.f,0.f);
+        Common.SmokeShape=Env.SmokeShape;
+        Common.Clock=FVector4f(Step.Age,Step.Delta,Offset,Offset+Step.Spray.Num());
+        Offset+=Step.Spray.Num();
         Common.InvSize=FVector3f(1.f/Size.X,1.f/Size.Y,1.f/Size.Z);
         Common.LinearClamp=TStaticSamplerState<SF_Bilinear,AM_Clamp,AM_Clamp,AM_Clamp>::GetRHI();
         Common.Terrain=Terrain;
@@ -118,6 +127,7 @@ void Compute(FRHICommandListImmediate& RHICmdList,FRHITexture* AirTex,FRHITextur
         };
 
         FParams TransportArgs=Common;
+        TransportArgs.Spray=Spray;
         TransportArgs.Air=Air;
         TransportArgs.Medium=Gas;
         TransportArgs.WriteAir=Graph.CreateUAV(TempAir);
@@ -184,6 +194,55 @@ void Compute(FRHICommandListImmediate& RHICmdList,FRHITexture* AirTex,FRHITextur
 bool ImpactVolume::Available()
 {
     return FApp::CanEverRender() && !GUsingNullRHI && GMaxRHIFeatureLevel>=ERHIFeatureLevel::SM5;
+}
+
+bool ImpactVolume::Resample(UTextureRenderTargetVolume* SourceAir,UTextureRenderTargetVolume* SourceMedium,
+    UTextureRenderTargetVolume* SourceFlow,UTextureRenderTargetVolume* TargetAir,
+    UTextureRenderTargetVolume* TargetMedium,UTextureRenderTargetVolume* TargetFlow,
+    const FImpactDomain& Source,const FImpactDomain& Target)
+{
+    if(!SourceAir || !SourceMedium || !SourceFlow || !TargetAir || !TargetMedium || !TargetFlow || !Available())return false;
+    auto* SA=SourceAir->GameThread_GetRenderTargetResource();
+    auto* SM=SourceMedium->GameThread_GetRenderTargetResource();
+    auto* SF=SourceFlow->GameThread_GetRenderTargetResource();
+    auto* TA=TargetAir->GameThread_GetRenderTargetResource();
+    auto* TM=TargetMedium->GameThread_GetRenderTargetResource();
+    auto* TF=TargetFlow->GameThread_GetRenderTargetResource();
+    if(!SA || !SM || !SF || !TA || !TM || !TF)return false;
+    ENQUEUE_RENDER_COMMAND(ResampleImpactFluid)([SA,SM,SF,TA,TM,TF,Source,Target](FRHICommandListImmediate& RHICmdList)
+    {
+        FRDGBuilder Graph(RHICmdList,RDG_EVENT_NAME("HOMG2 Impact resample"));
+        const auto OldAir=RegisterExternalTexture(Graph,SA->GetRenderTargetTexture(),TEXT("Impact.ResampleSourceVelocity"));
+        const auto OldGas=RegisterExternalTexture(Graph,SM->GetRenderTargetTexture(),TEXT("Impact.ResampleSourceMedium"));
+        const auto OldFlow=RegisterExternalTexture(Graph,SF->GetRenderTargetTexture(),TEXT("Impact.ResampleSourceFlow"));
+        const auto NewAir=RegisterExternalTexture(Graph,TA->GetRenderTargetTexture(),TEXT("Impact.ResampleTargetVelocity"));
+        const auto NewGas=RegisterExternalTexture(Graph,TM->GetRenderTargetTexture(),TEXT("Impact.ResampleTargetMedium"));
+        const auto NewFlow=RegisterExternalTexture(Graph,TF->GetRenderTargetTexture(),TEXT("Impact.ResampleTargetFlow"));
+        const FIntVector SourceSize=OldAir->Desc.GetSize();
+        const FIntVector TargetSize=NewAir->Desc.GetSize();
+        using FParams=FImpactGasCS::FParameters;
+        FParams Params{};
+        Params.PrevBox=FVector4f(Source.Low,Source.Cell);
+        Params.NextBox=FVector4f(Target.Low,Target.Cell);
+        Params.InvSize=FVector3f(1.f/SourceSize.X,1.f/SourceSize.Y,1.f/SourceSize.Z);
+        Params.LinearClamp=TStaticSamplerState<SF_Bilinear,AM_Clamp,AM_Clamp,AM_Clamp>::GetRHI();
+        Params.Air=OldAir;
+        Params.Medium=OldGas;
+        Params.FlowLight=OldFlow;
+        Params.WriteAir=Graph.CreateUAV(NewAir);
+        Params.WriteMedium=Graph.CreateUAV(NewGas);
+        Params.WriteFlowLight=Graph.CreateUAV(NewFlow);
+        FImpactGasCS::FPermutationDomain Key;
+        Key.Set<FImpactGasCS::FPass>(EGasPass::Resample);
+        TShaderMapRef<FImpactGasCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel),Key);
+        auto* Args=Graph.AllocParameters<FParams>();
+        *Args=Params;
+        FComputeShaderUtils::AddPass(Graph,RDG_EVENT_NAME("Impact.AdjustGrid %dx%dx%d -> %dx%dx%d",
+            SourceSize.X,SourceSize.Y,SourceSize.Z,TargetSize.X,TargetSize.Y,TargetSize.Z),Shader,Args,
+            FComputeShaderUtils::GetGroupCount(TargetSize,FIntVector(8,8,4)));
+        Graph.Execute();
+    });
+    return true;
 }
 
 void ImpactVolume::BuildEddies(UTextureRenderTargetVolume* Detail)
@@ -264,13 +323,24 @@ void ImpactVolume::ProbeEddies(UTextureRenderTargetVolume* Detail)
     UE_LOG(LogTemp,Display,TEXT("SmokeGrid detail seams=%d energy=%.5f"),Seams,Energy/Values.Num());
 }
 
-void ImpactVolume::Probe(UTextureRenderTargetVolume* Medium,const FImpactDomain& Box,float Age,float Fade)
+void ImpactVolume::Probe(UTextureRenderTargetVolume* Medium,UTextureRenderTargetVolume* Air,
+    const FImpactDomain& Box,float Age,float Fade,float Born,float Scale)
 {
     TArray<FFloat16Color> Values;
     if(!ReadGrid(Medium,Values))return;
+    TArray<FFloat16Color> Particles;
+    if(Age<2.1f && !ReadGrid(Air,Particles))return;
     const FIntVector Size(Medium->SizeX,Medium->SizeY,Medium->SizeZ);
     double Total=0, Dust=0, Heat=0, MaxDepth=0, Peak=0;
     double Soot=0.,SootZ=0.,DustZ=0.;
+    double Ejected=0.,Tip=0.,Span=0.,SootTop=0.;
+    // Measure only smoke in motion, separate from the ballistic tips and
+    // surface dust. Follow the drifting grid for the first two seconds.
+    const FVector Drift=FVector(Box.Low)+.5*Box.Cell*FVector(Size);
+    double Column=0.,Inner=0.,Rise=0.,Flank=0.,Outward=0.,Return=0.,RadiusSq=0.;
+    // Count groups of protruding fingers by azimuth above the dust skirt.
+    constexpr int32 Sectors=72;
+    bool Occupied[Sectors]={};
     FVector Sum(0);
     int32 Active=0;
     for(int32 K=0;K<Values.Num();++K)
@@ -283,6 +353,52 @@ void ImpactVolume::Probe(UTextureRenderTargetVolume* Medium,const FImpactDomain&
         }
         const double D=V.R*1.15+V.G*.62;
         const FVector C=FVector(Box.Low)+Box.Cell*FVector(.5+K%Size.X,.5+(K/Size.X)%Size.Y,.5+K/(Size.X*Size.Y));
+        if(V.R>.085f)SootTop=FMath::Max(SootTop,C.Z);
+        const FVector Offset=C-Drift;
+        const double RadiusSquared=Offset.SizeSquared2D();
+        RadiusSq+=V.R*RadiusSquared;
+        if(RadiusSquared<FMath::Square(2.*Scale))Column+=V.R;
+        if(!Particles.IsEmpty())
+        {
+            const FLinearColor Motion(Particles[K]);
+            if(!FMath::IsFinite(Motion.R+Motion.G+Motion.B+Motion.A))
+            {
+                UE_LOG(LogTemp,Error,TEXT("SmokeGrid invalid motion %d"),K);
+                return;
+            }
+            const double Grains=FMath::Max(0.f,-Motion.A);
+            if(V.R>0.f)
+            {
+                if(C.Z>1.15*Scale && V.R>.085f)
+                {
+                    const double R=FMath::Sqrt(RadiusSquared);
+                    if(R<1.06*Scale)
+                    {
+                        Inner+=V.R;
+                        Rise+=V.R*Motion.B;
+                    }
+                    else if(R<3.6*Scale)
+                    {
+                        const double Radial=(Offset.X*Motion.R+Offset.Y*Motion.G)/R;
+                        Flank+=V.R;
+                        Outward+=V.R*FMath::Max(0.,Radial);
+                        Return+=V.R*FMath::Max(0.f,-Motion.B);
+                    }
+                }
+            }
+            Ejected+=Grains;
+            if(Grains>.18)
+            {
+                Tip=FMath::Max(Tip,C.Z);
+                const double Radius=C.Size2D();
+                Span=FMath::Max(Span,Radius);
+                if(Grains>.4 && Radius>1.95*Scale && C.Z>1.65*Scale)
+                {
+                    const double Angle=FMath::Atan2(C.Y,C.X)+UE_DOUBLE_PI;
+                    Occupied[FMath::Clamp(FMath::FloorToInt(Angle*Sectors/(2.*UE_DOUBLE_PI)),0,Sectors-1)]=true;
+                }
+            }
+        }
         Sum+=C*D;
         Soot+=V.R;
         SootZ+=C.Z*V.R;
@@ -296,8 +412,12 @@ void ImpactVolume::Probe(UTextureRenderTargetVolume* Medium,const FImpactDomain&
     }
     const FVector Center=Sum/FMath::Max(1.e-8,Total);
     const double Voxel=FMath::Cube(Box.Cell);
-    UE_LOG(LogTemp,Display,TEXT("SmokeGrid t=%.2f active=%d mass=%.3f dust=%.3f heat=%.3f peak=%.3f depth=%.3f center=%.2f,%.2f,%.2f fade=%.4f sootz=%.3f dustz=%.3f"),
+    int32 Lobes=0;
+    for(int32 I=0;I<Sectors;++I)if(Occupied[I] && !Occupied[(I+1)%Sectors])++Lobes;
+    UE_LOG(LogTemp,Display,TEXT("SmokeGrid t=%.2f active=%d mass=%.3f dust=%.3f heat=%.3f peak=%.3f depth=%.3f center=%.2f,%.2f,%.2f fade=%.4f sootz=%.3f dustz=%.3f tip=%.3f span=%.3f grains=%.3f soottop=%.3f ceiling=%.3f lobes=%d born=%.4f column=%.3f width=%.3f rise=%.3f outward=%.3f return=%.3f"),
         Age,Active,Total*Voxel,Dust*Voxel,Heat*Voxel,Peak,MaxDepth,Center.X,Center.Y,Center.Z,Fade,
-        SootZ/FMath::Max(1.e-8,Soot),DustZ/FMath::Max(1.e-8,Dust));
+        SootZ/FMath::Max(1.e-8,Soot),DustZ/FMath::Max(1.e-8,Dust),Tip,Span,Ejected*Voxel,SootTop,Box.Low.Z+Box.Cell*Size.Z,Lobes,Born,
+        Column/FMath::Max(1.e-8,Soot),FMath::Sqrt(RadiusSq/FMath::Max(1.e-8,Soot)),Rise/FMath::Max(1.e-8,Inner),
+        Outward/FMath::Max(1.e-8,Flank),Return/FMath::Max(1.e-8,Flank));
 }
 #endif

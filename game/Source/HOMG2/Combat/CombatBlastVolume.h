@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 #include "Components/StaticMeshComponent.h"
 #include "Combat/CombatOrdnance.h"
+#include "RenderCommandFence.h"
 #include "CombatBlastVolume.generated.h"
 
 class UTextureRenderTargetVolume;
 struct FImpactEnvironment;
+struct FImpactStep;
 class UInstancedStaticMeshComponent;
 class UDecalComponent;
 
@@ -22,8 +24,21 @@ struct FImpactChip
     FVector P, V, Axis, Size;
     FQuat Rotation;
     float Spin;
+    // Rapidly decaying, pressure-driven part of the launch (cm, 1/s).
+    FVector Kick=FVector::ZeroVector;
+    float Resistance=0.f;
+    float Delay=0.f;
+    float FirstContact=-1.f;
+    FVector Contact,ContactNormal;
     int32 Bounces=0;
     bool Resting=false;
+};
+
+struct FImpactSpray
+{
+    FVector Kick, Coasting;
+    float Width, Strength, Phase, Resistance, Delay;
+    float Obstruction;
 };
 
 /** Persistent GPU fields for a single impact, kept in world space across camera changes. */
@@ -39,9 +54,11 @@ public:
     bool Matches(const FCombatBlast& B) const;
     bool IsFree() const { return Born<0.f; }
     void Prime(UMaterialInterface* Material,UStaticMesh* Shell,UTextureRenderTargetVolume* Eddies);
-    void ActivateBlast(const FCombatBlast& B,FVector Wind);
+    void ActivateBlast(const FCombatBlast& B,FVector Wind,UTexture2D* GroundColour,float GroundSpan,
+        FVector2f SmokeShape,float SootDensity);
     void Simulate(float Age);
     void ReleaseBlast();
+    FIntVector GetGridSize() const {return Grid;}
 
 private:
     UPROPERTY(Transient)
@@ -50,6 +67,16 @@ private:
     TObjectPtr<UTextureRenderTargetVolume> Medium;
     UPROPERTY(Transient)
     TObjectPtr<UTextureRenderTargetVolume> FlowLight;
+    // Keep the source textures alive until the GPU has finished promoting a
+    // distant plume to a denser grid after the camera zooms toward it.
+    UPROPERTY(Transient)
+    TObjectPtr<UTextureRenderTargetVolume> RetiredAir;
+    UPROPERTY(Transient)
+    TObjectPtr<UTextureRenderTargetVolume> RetiredMedium;
+    UPROPERTY(Transient)
+    TObjectPtr<UTextureRenderTargetVolume> RetiredFlowLight;
+    FRenderCommandFence GridResampleFence;
+    bool bGridResamplePending=false;
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> Display;
     UPROPERTY(Transient)
@@ -79,9 +106,14 @@ private:
     void Ignite(const FCombatBlast& Blast);
     void UpdateSparks(float Age);
     TArray<FImpactChip> Chips;
+    TArray<FImpactSpray> Sprays;
+    void LaunchSprays(const FCombatBlast& Blast);
+    void SampleSprays(FImpactStep& Step) const;
     float GritTime=0.f;
     void Scatter(const FCombatBlast& Blast);
     void UpdateChips(float Age);
+    void UpdateGridForView(float DistanceCm);
+    void ReleaseResampleSources();
 
     TSharedPtr<FImpactEnvironment> Scene;
     FVector Origin=FVector::ZeroVector;

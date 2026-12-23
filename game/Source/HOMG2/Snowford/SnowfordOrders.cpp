@@ -18,6 +18,7 @@ FSnowfordRocketSelection FSnowfordOrderInput::Rockets(const TArray<FCombatFighte
         if(!F.Active() || F.Team!=Team || !F.Kit.IsHeavy())continue;
         ++Info.Heavies;
         Info.Rounds+=F.Kit.Rounds;
+        Info.LastWallLost=FMath::Max(Info.LastWallLost,F.Strike.LastWallLost);
         Info.Available+=FMath::Max(0,F.AvailableRockets());
         if(F.Strike.Active())
         {
@@ -90,14 +91,18 @@ void ASnowfordController::SetOrderTool(EDeploymentControl Control)
 
 void ASnowfordController::TargetRocket(ACombatBattleSimulation& B,bool bConfirm)
 {
-    // Designation always follows the terrain under the pointer. It never snaps
-    // to a navigation node, a moving unit's label or the centre of an objective.
-    FVector Point;
+    // Aim at the first visible surface. Neither a building label nor the
+    // walk graph should replace the picked XYZ with a floor coordinate.
     Orders.Preview.Reset();
     Orders.Rocket={ERocketCheck::NoGround};
-    if(TraceCommandGround(Orders.Pointer,Point)!=ECombatPlacement::Clear)return;
-    Orders.Rocket=bConfirm?B.IssueRocketStrike(Orders.Team,Orders.Selected,Point):
-        B.CheckRocketStrike(Orders.Team,Orders.Selected,Point);
+    FHitResult Hit;
+    if(!TraceCommandSurface(Orders.Pointer,Hit,true))return;
+    const bool Wall=FMath::Abs(Hit.ImpactNormal.Z)<=.3;
+    if(!Wall && Hit.ImpactNormal.Z<.72)return;
+    const FVector Point=Hit.ImpactPoint;
+    const FVector Normal=Wall?FVector(Hit.ImpactNormal):FVector::ZeroVector;
+    Orders.Rocket=bConfirm?B.IssueRocketStrike(Orders.Team,Orders.Selected,Point,Normal):
+        B.CheckRocketStrike(Orders.Team,Orders.Selected,Point,Normal);
     if(!Orders.Rocket.Valid())return;
     Orders.Preview=Point;
     if(!bConfirm)return;
@@ -312,7 +317,8 @@ void ASnowfordController::UpdateCameraManager(float DeltaSeconds)
     if(!IsLocalController())return;
     Orders.Preview.Reset();
     Orders.Rocket={};
-    TArray<FVector,TInlineAllocator<FCombatRoster::SquadSize>> Points;
+    struct FOrderMarker {FVector Point,WallNormal;};
+    TArray<FOrderMarker,TInlineAllocator<FCombatRoster::SquadSize>> Points;
     auto* B=GetBattle();
     const auto* View=Cast<ASnowfordHUD>(GetHUD());
     if(B && View && View->bShowHUD && !B->bFinished && !B->IsDeploying() && !Orders.Selected.IsEmpty())
@@ -334,27 +340,34 @@ void ASnowfordController::UpdateCameraManager(float DeltaSeconds)
         {
             if(!B->CanCommand(Id,Orders.Team))continue;
             const auto Target=Orders.Destination(B->Units[Id]);
-            if(Target.IsSet())Points.AddUnique(*Target);
+            if(Target.IsSet() && !Points.ContainsByPredicate([&](const auto& Item){return Item.Point==*Target;}))
+                Points.Add({*Target,Orders.TargetWallNormal(B->Units[Id])});
         }
     }
 
     if(!OrderGroundMaterial)return;
-    // Reuse a shallow downward projection per distinct order. The controller
+    // Reuse a shallow, surface-aligned projection per distinct order. The controller
     // itself is hidden in game, so spawn world decals and release in EndPlay.
     const FVector Size(Orders.DecalHalfDepth,Orders.DecalHalfWidth,Orders.DecalHalfWidth);
     for(int32 I=0;I<Points.Num();++I)
     {
+        const auto& Point=Points[I];
+        const bool Wall=!Point.WallNormal.IsZero();
+        const FRotator Rotation=Wall?(-Point.WallNormal).Rotation():FRotator(-90.,0.,0.);
+        auto* Material=Wall?OrderWallMaterial.Get():OrderGroundMaterial.Get();
         if(!OrderDecals.IsValidIndex(I))OrderDecals.Add(nullptr);
         if(!IsValid(OrderDecals[I]))
         {
             UDecalComponent* Marker=UGameplayStatics::SpawnDecalAtLocation(
-                this,OrderGroundMaterial,Size,Points[I],FRotator(-90.,0.,0.));
+                this,Material,Size,Point.Point,Rotation);
             if(!Marker)continue;
             Marker->SetFadeScreenSize(0.f);
             OrderDecals[I]=Marker;
         }
         auto* Marker=OrderDecals[I].Get();
-        if(Marker->GetComponentLocation()!=Points[I])Marker->SetWorldLocation(Points[I]);
+        if(Marker->GetDecalMaterial()!=Material)Marker->SetDecalMaterial(Material);
+        if(Marker->GetComponentLocation()!=Point.Point || !Marker->GetComponentRotation().Equals(Rotation,.01))
+            Marker->SetWorldLocationAndRotation(Point.Point,Rotation);
         Marker->SetVisibility(true);
     }
     for(int32 I=Points.Num();I<OrderDecals.Num();++I)

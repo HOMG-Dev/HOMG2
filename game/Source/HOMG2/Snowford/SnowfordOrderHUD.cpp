@@ -16,6 +16,7 @@ const FLinearColor Fire=FLinearColor::FromSRGBColor(FColor(255,141,88));
 const FLinearColor Rocket=FLinearColor::FromSRGBColor(FColor(255,207,123));
 const FLinearColor Reach=FLinearColor::FromSRGBColor(FColor(92,237,200));
 const FLinearColor Shadow=FLinearColor(.003f,.009f,.015f,.79f);
+float BarWidth(bool Heavy) {return Heavy?514.f:392.f;}
 float Scale(const UCanvas& C)
 {
     return FMath::Min(C.SizeX/548.f,FMath::Clamp(FMath::Min(C.SizeX/1536.f,C.SizeY/864.f),.83f,2.5f));
@@ -101,6 +102,18 @@ void ASnowfordHUD::DrawRocketReach(ASnowfordController& PC,ACombatBattleSimulati
         }
         return;
     }
+    if(!Input.Rocket.WallNormal.IsZero())
+    {
+        // The white ring is projected directly onto the selected wall. These
+        // short ticks still expose its exact centre from a steep overhead view.
+        const FVector P=Canvas->Project(*Input.Preview,true);
+        for(const FVector D:{FVector(1,0,0),FVector(-1,0,0),FVector(0,1,0),FVector(0,-1,0)})
+        {
+            Line(P+D*3.*S,P+D*8.*S,Shadow,3.6f);
+            Line(P+D*3.*S,P+D*8.*S,Rocket,1.85f);
+        }
+        return;
+    }
     // The thin amber circle is the nominal footprint. The actual projectile
     // still has dispersion and can collide before reaching this area.
     const double Radius=FCombatThrow::DamageRadiusFor(ECombatPayload::RPG);
@@ -125,6 +138,13 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
     if(!DeploymentArt || (Input.Selected.IsEmpty() && !Input.IsBox()))return;
     const float S=Scale(*Canvas);
     const float W=Canvas->SizeX,H=Canvas->SizeY;
+    // Register the action bar before soldier labels are packed. A heavy's
+    // two-line inventory otherwise obscures the wall/ground hint at low zoom.
+    if(!Input.Selected.IsEmpty())
+    {
+        const float Half=BarWidth(Input.Rockets(B.Units).Heavies>0)*.5f*S;
+        Reserved.Emplace(FVector2D(W*.5f-Half-3*S,H-98*S),FVector2D(W*.5f+Half+3*S,H-14*S));
+    }
     if(Input.TargetingRocket())DrawRocketReach(PC,B,S);
     auto Stroke=[&](FVector2D A,FVector2D Z,FLinearColor C,float Thickness)
     {
@@ -146,7 +166,8 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
     const double Dash=9.5*S;
     const double Phase=FMath::Fmod(Seconds*42.*S,Period);
     const bool Preview=Input.Preview.IsSet();
-    TArray<FVector,TInlineAllocator<FCombatRoster::SquadSize>> Targets;
+    struct FFootprint {FVector Center,Normal;};
+    TArray<FFootprint,TInlineAllocator<FCombatRoster::SquadSize>> Targets;
     for(const auto& F:B.Units)
     {
         const bool Boxed=PC.InSelectionBox(F.Id);
@@ -161,16 +182,33 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
         if(!Selected)continue;
         const auto Target=Input.Destination(F);
         if(!Target.IsSet())continue;
-        Targets.AddUnique(*Target);
+        const FVector Wall=Input.TargetWallNormal(F);
+        if(!Targets.ContainsByPredicate([&](const auto& T){return T.Center==*Target;}))
+            Targets.Add({*Target,Wall.IsZero()?FVector::UpVector:Wall});
         if(!OnScreen || FVector::DistSquared2D(Foot,*Target)<=FMath::Square(Input.RingRadiusCm))continue;
 
         // Trim in world space before projection. The near and far edges project
         // differently at a grazing view, especially across a raised kerb.
-        FVector Rim=*Target+(Foot-*Target).GetSafeNormal2D()*Input.RingRadiusCm;
-        const FVector Depth(0,0,Input.DecalHalfDepth);
-        FHitResult Surface;
-        if(GetWorld()->LineTraceSingleByChannel(Surface,Rim+Depth,Rim-Depth,ECC_Visibility)
-           && Surface.ImpactNormal.Z>.7)Rim.Z=Surface.ImpactPoint.Z;
+        FVector Rim=*Target;
+        if(Wall.IsZero())
+        {
+            Rim+=(Foot-*Target).GetSafeNormal2D()*Input.RingRadiusCm;
+            const FVector Depth(0,0,Input.DecalHalfDepth);
+            FHitResult Surface;
+            if(GetWorld()->LineTraceSingleByChannel(Surface,Rim+Depth,Rim-Depth,ECC_Visibility)
+               && Surface.ImpactNormal.Z>.7)Rim.Z=Surface.ImpactPoint.Z;
+        }
+        else
+        {
+            // Intersect the screen line with the decal plane, not the ground.
+            FVector Camera,Ray;
+            if(PC.DeprojectScreenPositionToWorld(From.X,From.Y,Camera,Ray))
+            {
+                const FVector D=Camera-*Target;
+                const FVector Axis=(Ray*D.Dot(Wall)-D*Ray.Dot(Wall)).GetSafeNormal();
+                Rim+=Axis*Input.RingRadiusCm;
+            }
+        }
         if(!PC.ProjectWorldLocationToScreen(Rim,To,true))continue;
         const bool Strike=Preview?Input.TargetingRocket():F.Strike.Active();
         const bool Attack=Preview?Input.Tool==EDeploymentControl::AttackOrder:F.Order.Attacking();
@@ -196,14 +234,17 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
         if(End<=Limit)Segment(FMath::Max(Begin,End-2.25*S),End);
     }
     // Keep names clear of the projected footprint. The world decal draws both arcs.
-    for(const FVector& Target:Targets)
+    for(const auto& Marker:Targets)
     {
         FBox2D Bounds(ForceInit);
+        FVector Right,Up;
+        Marker.Normal.FindBestAxisVectors(Right,Up);
         for(int32 I=0;I<12;++I)
         {
             FVector2D Pixel;
-            const FVector Offset=FRotator(0,30.*I,0).Vector()*Input.RingRadiusCm;
-            if(PC.ProjectWorldLocationToScreen(Target+Offset,Pixel,true))Bounds+=Pixel;
+            const double Angle=UE_DOUBLE_PI*I/6.;
+            const FVector Offset=(Right*FMath::Cos(Angle)+Up*FMath::Sin(Angle))*Input.RingRadiusCm;
+            if(PC.ProjectWorldLocationToScreen(Marker.Center+Offset,Pixel,true))Bounds+=Pixel;
         }
         if(Bounds.bIsValid && Bounds.Intersect(FBox2D(FVector2D::ZeroVector,FVector2D(W,H))))
             Reserved.Add(Bounds.ExpandBy(2.*S));
@@ -242,7 +283,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     using Ctrl=EDeploymentControl;
     const auto Info=Input.Rockets(B.Units);
     const bool HasHeavy=Info.Heavies>0;
-    const float Width=(HasHeavy?514.f:392.f)*S;
+    const float Width=BarWidth(HasHeavy)*S;
     const float X=(W-Width)*.5f,Y=H-60*S;
     auto Area=[&](float Left,float Top,float Width,float Height,EDeploymentControl Control)
     {
@@ -293,11 +334,11 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     if(Input.TargetingRocket())
     {
         const auto& Aim=Input.Rocket;
-        if(!Input.Aiming())Tip=TEXT("选取高亮区域内的地面    单发打击    右键取消");
+        if(!Input.Aiming())Tip=TEXT("选择地面或墙面    单发打击    右键取消");
         else if(Aim.Valid())
         {
-            Tip=FString::Printf(TEXT("%02d 号  ·  %.0f 米     左键指定一发    右键取消"),
-                B.Units[Aim.Shooter].Number+1,Aim.Distance*.01);
+            Tip=FString::Printf(TEXT("%02d 号  ·  %s %.0f 米    左键指定一发    右键取消"),
+                B.Units[Aim.Shooter].Number+1,Aim.WallNormal.IsZero()?TEXT("地面"):TEXT("墙面"),Aim.Distance*.01);
             Tint=Rocket;
         }
         else
@@ -314,7 +355,8 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
                 case ERocketCheck::Friendly:Tip=TEXT("友军在射线或爆炸范围内");break;
                 case ERocketCheck::Blocked:Tip=TEXT("射线受阻    请另选位置");break;
                 case ERocketCheck::Empty:Tip=TEXT("火箭弹已用尽");break;
-                default:Tip=TEXT("请指定地面位置");break;
+                case ERocketCheck::WallGone:Tip=TEXT("请选择建筑墙面或地面");break;
+                default:Tip=TEXT("请指定地面或墙面");break;
             }
         }
     }
@@ -341,7 +383,12 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
         else if(F.Strike.Lane==ERocketCheck::TooClose || F.Strike.Lane==ERocketCheck::TooFar)Status=TEXT("当前距离不合适");
         else if(B.Squads[F.Team].Helper==F.Id)Status=TEXT("优先救援");
         else if(F.bDressing)Status=TEXT("优先处理伤势");
-        Tip=FString::Printf(TEXT("%02d 号  ·  指定打击     %s"),F.Number+1,Status);
+        Tip=FString::Printf(TEXT("%02d 号  ·  %s     %s"),F.Number+1,F.Strike.OnWall()?TEXT("墙面打击"):TEXT("指定打击"),Status);
+        Tint=Rocket;
+    }
+    else if(B.Time-Info.LastWallLost<2.1f && (!Last || Last->Strike.LastLaunch<Info.LastWallLost))
+    {
+        Tip=TEXT("目标墙面已损毁    打击已取消");
         Tint=Rocket;
     }
     else if(Last && B.Time-Last->Strike.LastLaunch<2.1f)
@@ -352,7 +399,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     else if(Input.bValidPointer && Input.Pointer.Y>Y && Input.Pointer.Y<Y+42*S && Input.Pointer.X>X && Input.Pointer.X<X+Width)
     {
         if(HasHeavy && Input.Pointer.X>X+293*S && Input.Pointer.X<X+415*S)
-            Tip=Info.Available>0?TEXT("指定地点打击一次    优先自保"):Info.Rounds?TEXT("正在发射最后一枚"):TEXT("火箭弹已用尽");
+            Tip=Info.Available>0?TEXT("指定地面或墙面    单发打击"):Info.Rounds?TEXT("正在发射最后一枚"):TEXT("火箭弹已用尽");
         else Tip=TEXT("右键移动    攻击清剿区域    自主交还指挥");
     }
     if(!Tip.IsEmpty())
