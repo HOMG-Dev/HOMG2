@@ -40,6 +40,7 @@ struct FSnowfordDirectorDebug
     int32 Primary=INDEX_NONE;
     int32 Secondary=INDEX_NONE;
     int32 QuickIndex=0;
+    float CurrentFPS=0.f;
     bool bTransitioning=false;
 };
 

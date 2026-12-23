@@ -120,6 +120,7 @@ bool ASnowfordController::GetDirectorDebug(FSnowfordDirectorDebug& Out) const
 {
     if(!bDirectorDebug)return false;
     Out=Director.DescribeShot();
+    Out.CurrentFPS=CurrentFPS;
     if(!bDirectorEnabled)Out.Move=TEXT("自动导演已关闭");
     return true;
 }
@@ -393,6 +394,17 @@ void ASnowfordController::FreeLook(float Dt)
 void ASnowfordController::PlayerTick(float DeltaSeconds)
 {
     Super::PlayerTick(DeltaSeconds);
+    if(DeltaSeconds>UE_SMALL_NUMBER)
+    {
+        FPSWindowSeconds+=DeltaSeconds;
+        ++FPSWindowFrames;
+        if(FPSWindowSeconds>=.5)
+        {
+            CurrentFPS=float(FPSWindowFrames/FPSWindowSeconds);
+            FPSWindowSeconds=0.;
+            FPSWindowFrames=0;
+        }
+    }
     if(!Rig)return;
 #if WITH_EDITOR
     if(bTestCamera) CheckCamera();

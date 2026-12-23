@@ -72,7 +72,7 @@ void ASnowfordHUD::DrawHUD()
     const float DebugX=16.f*DebugScale;
     const float DebugY=(PC->bDrawBattleStatus && Width<1130.f*S?74.f:16.f)*DebugScale;
     const bool bHasSubject=B->Units.IsValidIndex(Debug.Primary) || B->Units.IsValidIndex(Debug.Secondary);
-    const float DebugHeight=(bHasSubject?98.f:65.f)*DebugScale;
+    const float DebugHeight=(bHasSubject?113.f:80.f)*DebugScale;
     if(bDebug)Taken.Add(FBox2D(FVector2D(DebugX,DebugY),
         FVector2D(DebugX+360.f*DebugScale,DebugY+DebugHeight)));
     const auto DrawDirectorDebug=[&]()
@@ -95,15 +95,17 @@ void ASnowfordHUD::DrawHUD()
         const float Cap=GEngine->GetMaxFPS();
         Line(Cap>0.f?FString::Printf(TEXT("上限 %g FPS"),Cap):FString(TEXT("未设帧率上限")),
             293,46,11,Ink(182,199,210));
+        if(Debug.CurrentFPS>0.f)
+            Line(FString::Printf(TEXT("实时 %.0f FPS"),Debug.CurrentFPS),293,62,10.5f,Ink(182,199,210));
         if(!bHasSubject)return;
-        Box(DebugX+12*D,DebugY+63*D,336*D,D,Ink(222,232,241,.20f));
+        Box(DebugX+12*D,DebugY+78*D,336*D,D,Ink(222,232,241,.20f));
         const auto Person=[&](int32 Id,const TCHAR* RoleLabel,float Left)
         {
             if(!B->Units.IsValidIndex(Id))return;
             const auto& F=B->Units[Id];
-            Line(RoleLabel,Left+28,80,11,Paper);
+            Line(RoleLabel,Left+28,95,11,Paper);
             Line(FString::Printf(TEXT("%s %d号 · %s"),F.Team?TEXT("红方"):TEXT("蓝方"),F.Number+1,F.Label()),
-                Left+111,80,11.5f,TeamBright[F.Team],true);
+                Left+111,95,11.5f,TeamBright[F.Team],true);
         };
         Person(Debug.Primary,Debug.PrimaryRole,4);
         Person(Debug.Secondary,Debug.SecondaryRole,178);

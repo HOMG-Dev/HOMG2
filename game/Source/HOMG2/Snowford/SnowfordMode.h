@@ -70,6 +70,9 @@ private:
     bool bAnyClipped=false;
     FCollisionQueryParams GroundQuery;
     double EyeHeight = 14500., DesiredHeight=14500., PendingTurn=0., PendingTilt=0.;
+    double FPSWindowSeconds=0.;
+    int32 FPSWindowFrames=0;
+    float CurrentFPS=0.f;
     bool bOrbit=false, bHallOpen=false, bFloorPlan=false, bPreserveDirectorGround=false;
     double ManualRadiusScale=1.;
     FVector2D LocalPanVelocity=FVector2D::ZeroVector;
