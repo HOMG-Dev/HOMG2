@@ -231,12 +231,14 @@ void ASnowfordController::BeginPlay()
     }
     if(!ShotList.IsEmpty()||bRecord||bAudit)bShowMouseCursor=false;
     if (bRecord) IFileManager::Get().MakeDirectory(*RecordDir,true);
+	MotionCapture.Start(GetWorld());
 #endif
 }
 
 void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
 {
 #if WITH_EDITOR
+	MotionCapture.Stop(true);
     if(TakeHandle.IsValid())UGameViewportClient::OnScreenshotCaptured().Remove(TakeHandle);
 #endif
     if(GEngine && PriorMaxFPS.IsSet())GEngine->SetMaxFPS(PriorMaxFPS.GetValue());
@@ -429,6 +431,9 @@ void ASnowfordController::FreeLook(float Dt)
 void ASnowfordController::PlayerTick(float DeltaSeconds)
 {
     Super::PlayerTick(DeltaSeconds);
+#if WITH_EDITOR
+	MotionCapture.Tick();
+#endif
     if(DeltaSeconds>UE_SMALL_NUMBER)
     {
         FPSWindowSeconds+=DeltaSeconds;

@@ -153,6 +153,49 @@ class FrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unpaired"):
             list(pair_frames({"camera": [row], "motion_frame": [dict(row, seq="4", file="x.png")]}))
 
+    def test_async_viewport_frames_pair_by_sample_and_return_in_camera_order(self):
+        from review_motion import pair_frames
+        camera_a = dict(t="4.1000", seq="3", sample="17", engineframe="805")
+        camera_b = dict(t="4.1333", seq="3", sample="18", engineframe="806")
+        frames = [
+            dict(t="4.133300", seq="3", sample="18", engineframe="806", file="second.jpg"),
+            dict(t="4.100000", seq="3", sample="17", engineframe="805", file="first.jpg"),
+        ]
+        pairs = list(pair_frames({"camera": [camera_a, camera_b], "motion_frame": frames}))
+        self.assertEqual([index for index, _, _ in pairs], [0, 1])
+        self.assertEqual([path.name for _, _, path in pairs], ["first.jpg", "second.jpg"])
+
+    def test_async_viewport_pair_rejects_payload_metadata_mismatch(self):
+        from review_motion import pair_frames
+        camera = dict(t="4.1000", seq="3", sample="17", engineframe="805")
+        frame = dict(t="4.100000", seq="3", sample="17", engineframe="804", file="frame.jpg")
+        with self.assertRaisesRegex(ValueError, "mismatched engineframe"):
+            list(pair_frames({"camera": [camera], "motion_frame": [frame]}))
+        frame["engineframe"] = "805"
+        frame["t"] = "4.1002"
+        with self.assertRaisesRegex(ValueError, "mismatched battle time"):
+            list(pair_frames({"camera": [camera], "motion_frame": [frame]}))
+
+    def test_async_viewport_pair_rejects_duplicate_and_missing_samples(self):
+        from review_motion import pair_frames
+        camera = dict(t="4.1000", seq="3", sample="17", engineframe="805")
+        frame = dict(t="4.100000", seq="3", sample="17", engineframe="805", file="frame.jpg")
+        with self.assertRaisesRegex(ValueError, "Duplicate viewport sample"):
+            list(pair_frames({"camera": [camera], "motion_frame": [frame, frame.copy()]}))
+        with self.assertRaisesRegex(ValueError, "Duplicate camera sample"):
+            list(pair_frames({"camera": [camera, camera.copy()], "motion_frame": [frame]}))
+        with self.assertRaisesRegex(ValueError, "Unpaired viewport sample"):
+            list(pair_frames({"camera": [], "motion_frame": [frame]}))
+
+    def test_legacy_synchronous_viewport_logs_still_pair_by_exact_fields(self):
+        from review_motion import pair_frames
+        camera = [dict(t="4.0", seq="3"), dict(t="4.0", seq="3"), dict(t="4.1", seq="4")]
+        frames = [dict(t="4.0", seq="3", file="old_a.png"),
+                  dict(t="4.0", seq="3", file="old_b.png")]
+        pairs = list(pair_frames({"camera": camera, "motion_frame": frames}))
+        self.assertEqual([index for index, _, _ in pairs], [0, 1])
+        self.assertEqual([path.name for _, _, path in pairs], ["old_a.png", "old_b.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

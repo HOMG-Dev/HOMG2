@@ -7,6 +7,7 @@
 #include "Combat/CombatOrdnance.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "CoreGlobals.h"
 #include "Engine/World.h"
 #if WITH_EDITOR
 #include "UnrealClient.h"
@@ -1088,7 +1089,7 @@ FSnowfordDirectorPose FSnowfordDirector::CurrentPose(const ASnowfordController& 
     return Pose;
 }
 
-void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
+void FSnowfordDirector::TraceCamera(ASnowfordController& Controller,
     const ACombatBattleSimulation& Battle,float DeltaSeconds,const TCHAR* Phase,float Progress,
     bool bPathClear,bool bGroundClear)
 {
@@ -1168,8 +1169,13 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
         FMath::Abs(OrdnanceLocal.Z)<OrdnanceHalfHeight*.96;
     const bool bOrdnanceLos=bFlight && Battle.SpectatorCanSee(Actual,OrdnancePoint);
     const bool bOrdnanceVisible=bFlight && bOrdnanceInFrame && bOrdnanceLos;
+#if WITH_EDITOR
+    const uint64 MotionSample=Controller.MotionCapture.Request(GFrameCounter,Battle.Time,TraceShotIndex);
+#else
+    constexpr uint64 MotionSample=0;
+#endif
     UE_LOG(LogTemp,Display,
-        TEXT("SnowfordDirector camera t=%.4f phase=%s shot=%d stage=%d key=%llu trans=%d p=%.2f actual=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f target=(%.0f,%.0f,%.0f) error=%.0f speed=%.2f yawrate=%.2f pitchrate=%.2f eye=%.0f radius=%.0f fov=%.1f motion=%.2f lost=%.2f comp=%d focusfr=%d focuslos=%d focusvis=%d haze=%.2f pvis=%d pfr=%d plos=%d px=%.2f py=%.2f svis=%d sfr=%d slos=%d sx=%.2f sy=%.2f path=%d ground=%d ordrocket=%d ordvis=%d ordfr=%d ordlos=%d ordx=%.2f ordy=%.2f orddist=%.0f seq=%d dt=%.6f cut=%d step=%.2f turn=%.2f vel=(%.2f,%.2f,%.2f) yawvel=%.2f pitchvel=%.2f primary=%d secondary=%d palive=%d salive=%d single=%d quick=%d action=%d crouch=%.2f intensity=%.2f budget=%.2f runner=%d brake=%.1f smoke_wait=%d fallen=%d approach=%.2f lead_pan=%.2f"),
+        TEXT("SnowfordDirector camera t=%.4f phase=%s shot=%d stage=%d key=%llu trans=%d p=%.2f actual=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f target=(%.0f,%.0f,%.0f) error=%.0f speed=%.2f yawrate=%.2f pitchrate=%.2f eye=%.0f radius=%.0f fov=%.1f motion=%.2f lost=%.2f comp=%d focusfr=%d focuslos=%d focusvis=%d haze=%.2f pvis=%d pfr=%d plos=%d px=%.2f py=%.2f svis=%d sfr=%d slos=%d sx=%.2f sy=%.2f path=%d ground=%d ordrocket=%d ordvis=%d ordfr=%d ordlos=%d ordx=%.2f ordy=%.2f orddist=%.0f seq=%d dt=%.6f cut=%d step=%.2f turn=%.2f vel=(%.2f,%.2f,%.2f) yawvel=%.2f pitchvel=%.2f primary=%d secondary=%d palive=%d salive=%d single=%d quick=%d action=%d crouch=%.2f intensity=%.2f budget=%.2f runner=%d brake=%.1f smoke_wait=%d fallen=%d approach=%.2f lead_pan=%.2f sample=%llu engineframe=%llu"),
         Battle.Time,Phase,int32(Current.Kind),int32(Current.Stage),Current.Key,int32(Transition),
         Progress,Actual.X,Actual.Y,Actual.Z,Pose.Look.Yaw,Pose.Look.Pitch,
         Target.X,Target.Y,Target.Z,FVector::Dist(Actual,Target),MeasuredVelocity.Size(),
@@ -1189,48 +1195,12 @@ void FSnowfordDirector::TraceCamera(const ASnowfordController& Controller,
         int32(Current.bSingleSubject),bQuickShot?QuickShotCount:0,
         bPrimary?int32(Battle.Units[Current.Primary].Action):-1,
         bPrimary?Battle.Units[Current.Primary].Crouch:0.f,RhythmIntensity,RhythmBudget,int32(Current.bTrackRunner),BrakeReach,
-        int32(Current.bSmokeWait && Current.Stage==1),Current.FallenId,Current.ApproachTilt,Current.RunnerPan);
+        int32(Current.bSmokeWait && Current.Stage==1),Current.FallenId,Current.ApproachTilt,Current.RunnerPan,
+        static_cast<unsigned long long>(MotionSample),static_cast<unsigned long long>(GFrameCounter));
     bCameraTraceInitialized=true;
     bCameraTraceCut=false;
     CameraTracePrevious=Actual;
     CameraTracePreviousLook=Pose.Look;
-#if WITH_EDITOR
-    // Sample the applied view on *every* trace phase, including cuts and
-    // transitions. Pair each request with the camera record immediately above.
-    static const TArray<FVector2D> MotionWindows=[]()
-    {
-        TArray<FVector2D> Windows;
-        FString Value;
-        if(FParse::Value(FCommandLine::Get(),TEXT("-SnowfordMotionWindows="),Value))
-        {
-            TArray<FString> Ranges;
-            Value.ParseIntoArray(Ranges,TEXT("+"));
-            for(const FString& Range:Ranges)
-            {
-                FString From,To;
-                if(Range.Split(TEXT("-"),&From,&To) && From.IsNumeric() && To.IsNumeric())
-                {
-                    const double A=FCString::Atod(*From),B=FCString::Atod(*To);
-                    if(A>=0. && B>A)Windows.Emplace(A,B);
-                }
-            }
-            if(Windows.IsEmpty())UE_LOG(LogTemp,Warning,TEXT("Expected -SnowfordMotionWindows=6-16+37-41"));
-        }
-        return Windows;
-    }();
-    if(!Battle.bFinished && MotionWindows.ContainsByPredicate([&](const FVector2D& W)
-        { return Battle.Time>=W.X && Battle.Time<W.Y; }) && !FScreenshotRequest::IsScreenshotRequested())
-    {
-        static const FString Folder=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/
-            TEXT("Snowford/Motion")/FGuid::NewGuid().ToString(EGuidFormats::Digits));
-        static int32 Frame=0;
-        if(Frame==0)IFileManager::Get().MakeDirectory(*Folder,true);
-        const FString File=Folder/FString::Printf(TEXT("%06d.png"),++Frame);
-        UE_LOG(LogTemp,Display,TEXT("SnowfordDirector motion_frame t=%.4f seq=%d file=%s"),
-            Battle.Time,TraceShotIndex,*File);
-        FScreenshotRequest::RequestScreenshot(File,false,false);
-    }
-#endif
 }
 
 void FSnowfordDirector::BeginCandidate(ASnowfordController& Controller,

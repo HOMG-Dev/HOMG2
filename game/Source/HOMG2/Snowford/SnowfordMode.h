@@ -6,6 +6,9 @@
 #include "Snowford/SnowfordDeployment.h"
 #include "Snowford/SnowfordOrders.h"
 #include "Snowford/SnowfordDirector.h"
+#if WITH_EDITOR
+#include "Snowford/SnowfordMotionCapture.h"
+#endif
 #include "SnowfordMode.generated.h"
 
 class ACameraActor;
@@ -131,6 +134,7 @@ private:
     void ApplyFrameLimit();
     FSnowfordDirector Director;
 #if WITH_EDITOR
+    FSnowfordMotionCapture MotionCapture;
     FString ShotList;
     int32 ShotFrame = 0;
     int32 Warmup = 75;

@@ -251,7 +251,7 @@ if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 
 ### 连续运镜检查
 
-在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。每帧保存一张 PNG 到 `Saved/Snowford/Motion`，包括转场、直切和投掷物跟随。建议使用短区间和固定步长。640×360、30 帧每秒时每秒约写入 14 MB，截图会拖慢真实运行速度。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。需要无标记录像时，可在命令中加入 `'-ExecCmds=showhud'` 关闭本次运行的 HUD。
+在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。指定时段的每个导演采样会请求一张 640×360 JPEG，写入 `Saved/Snowford/Motion/<运行编号>`，包括转场、直切和投掷物跟随。图像从游戏视口异步读回，再由 `ImageWriteQueue` 在后台压缩和写盘。待读回最多 2 帧、待写入最多 8 帧，超出时会明确记录丢帧原因。每次采集结束会生成 `manifest.csv`。日志中的 `sample` 将相机记录与图片一一对应，`engineframe`、战斗时间和镜头序号还会交叉核对。异步写入完成顺序可能变化，检查工具会按采样号配对并恢复相机顺序。为对应当前呈现帧，采集期间会暂时将 `framegrabber.framelatency` 设为 0，结束后恢复原值。读回仍会增加 GPU 和内存带宽开销，压缩与写盘则在后台进行，因此采集帧率或丢帧情况应以实际日志为准。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。需要无标记录像时，可在命令中加入 `'-ExecCmds=showhud'` 关闭本次运行的 HUD。
 
 下面的命令从仓库根目录运行，只在本地安装分析工具的依赖。已有 NumPy 和 OpenCV 可跳过安装。用浏览器打开输出的独立 HTML。空格播放，左右键逐帧，点击曲线或异常时间可直接定位。CSV 提供逐帧数据。
 

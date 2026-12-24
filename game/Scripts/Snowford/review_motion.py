@@ -36,19 +36,87 @@ def measure_flow(previous, current, dt):
 
 
 def pair_frames(trace):
-    """A frame must match a unique camera sample. Never bridge omitted frames."""
+    """Pair images to their camera records and return them in capture order.
+
+    Async JPEG writes can finish out of order. New logs therefore use the
+    monotonically increasing ``sample`` identifier, then validate the payload
+    metadata against that camera row. Older synchronous PNG logs are still
+    accepted through their exact (sequence, timestamp) pair.
+    """
     cameras = trace['camera']
     if any(float(b['t']) < float(a['t']) for a, b in zip(cameras, cameras[1:])):
         raise ValueError('Use one battle per trace')
-    index = 0
-    for request in trace['motion_frame']:
-        while index < len(cameras) and (cameras[index]['seq'], cameras[index]['t']) != (
-                request['seq'], request['t']):
-            index += 1
-        if index == len(cameras):
-            raise ValueError(f"Unpaired viewport frame at {request['t']}")
-        yield index, cameras[index], Path(request['file'])
-        index += 1
+
+    requests = trace.get('motion_frame', [])
+    if not requests:
+        return
+
+    has_samples = ['sample' in request for request in requests]
+    if any(has_samples) and not all(has_samples):
+        raise ValueError('Mixed sampled and legacy viewport frame records')
+
+    pairs = []
+    if all(has_samples):
+        by_sample = {}
+        for index, camera in enumerate(cameras):
+            raw_sample = camera.get('sample', '0')
+            try:
+                sample = int(raw_sample)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f'Invalid camera sample {raw_sample!r}') from error
+            if sample <= 0:
+                continue
+            if sample in by_sample:
+                raise ValueError(f'Duplicate camera sample {sample}')
+            by_sample[sample] = (index, camera)
+
+        seen = set()
+        for request in requests:
+            try:
+                sample = int(request['sample'])
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"Invalid viewport sample {request.get('sample')!r}") from error
+            if sample <= 0:
+                raise ValueError(f'Invalid viewport sample {sample}')
+            if sample in seen:
+                raise ValueError(f'Duplicate viewport sample {sample}')
+            seen.add(sample)
+            match = by_sample.get(sample)
+            if match is None:
+                raise ValueError(f"Unpaired viewport sample {sample} at {request.get('t', '?')}")
+            index, camera = match
+
+            for request_field, camera_field in (('engineframe', 'engineframe'), ('seq', 'seq')):
+                if request_field in request and camera_field in camera:
+                    if request[request_field] != camera[camera_field]:
+                        raise ValueError(
+                            f'Viewport sample {sample} has mismatched {request_field}: '
+                            f"image={request[request_field]} camera={camera[camera_field]}")
+            # Camera rows are printed to four decimal places, while completed
+            # frame rows retain six. Allow only the camera log's rounding error.
+            if 't' in request and 't' in camera and abs(float(request['t']) - float(camera['t'])) > .000051:
+                raise ValueError(
+                    f'Viewport sample {sample} has mismatched battle time: '
+                    f"image={request['t']} camera={camera['t']}")
+            pairs.append((index, camera, Path(request['file'])))
+    else:
+        by_key = {}
+        for index, camera in enumerate(cameras):
+            by_key.setdefault((camera.get('seq'), camera.get('t')), []).append((index, camera))
+        consumed = {}
+        for request in requests:
+            key = (request.get('seq'), request.get('t'))
+            offset = consumed.get(key, 0)
+            candidates = by_key.get(key, [])
+            if offset >= len(candidates):
+                raise ValueError(f"Unpaired viewport frame at {request.get('t', '?')}")
+            index, camera = candidates[offset]
+            consumed[key] = offset + 1
+            pairs.append((index, camera, Path(request['file'])))
+
+    # Render-thread/readback and JPEG completion can reorder the log records.
+    pairs.sort(key=lambda pair: pair[0])
+    yield from pairs
 
 
 def inspect(trace):

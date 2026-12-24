@@ -286,7 +286,7 @@ private:
     static bool CameraHasGroundClearance(const ASnowfordController& Controller,const FVector& Camera);
     void UpdatePose(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         float DeltaSeconds);
-    void TraceCamera(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+	void TraceCamera(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         float DeltaSeconds,const TCHAR* Phase,float Progress,
         bool bPathClear=true,bool bGroundClear=true);
     void UpdateRhythm(const ACombatBattleSimulation& Battle,float DeltaSeconds);
