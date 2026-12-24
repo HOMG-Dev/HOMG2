@@ -55,10 +55,12 @@ def report(path):
                 flight_entries.add(key)
                 flights.add(key)
             if key:
-                projectile_framing[key] = int(row.get("rocketfr") == "1")
+                # An approach can start a second angle for the same rocket.
+                # A later good entry cannot erase an earlier failure.
+                projectile_framing[key] = min(projectile_framing.get(key, 1), int(row.get("rocketfr") == "1"))
                 if row.get("payload") == "rpg":
                     rocket_flight.add(key)
-                    flight_cuts[key] = int(row.get("cut") == "1")
+                    flight_cuts[key] += int(row.get("cut") == "1")
         elif record.startswith("release_in_frame ") and row["visible"] == "1":
             visible[row["payload"]] += 1
             if key:

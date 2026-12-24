@@ -251,14 +251,14 @@ if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 
 ### 连续运镜检查
 
-在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。指定时段的每个导演采样会请求一张 640×360 JPEG，写入 `Saved/Snowford/Motion/<运行编号>`，包括转场、直切和投掷物跟随。图像从游戏视口异步读回，再由 `ImageWriteQueue` 在后台压缩和写盘。待读回最多 2 帧、待写入最多 8 帧，超出时会明确记录丢帧原因。每次采集结束会生成 `manifest.csv`。日志中的 `sample` 将相机记录与图片一一对应，`engineframe`、战斗时间和镜头序号还会交叉核对。异步写入完成顺序可能变化，检查工具会按采样号配对并恢复相机顺序。为对应当前呈现帧，采集期间会暂时将 `framegrabber.framelatency` 设为 0，结束后恢复原值。读回仍会增加 GPU 和内存带宽开销，压缩与写盘则在后台进行，因此采集帧率或丢帧情况应以实际日志为准。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。需要无标记录像时，可在命令中加入 `'-ExecCmds=showhud'` 关闭本次运行的 HUD。
+在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。指定时段的每个导演采样会请求一张 640×360 JPEG，写入 `Saved/Snowford/Motion/<运行编号>`，包括转场、直切和投掷物跟随。请求随渲染命令排队，避免新窗口首张照片误采上一帧。若前一请求在下一次请求抵达前仍未拿到画面，清单会记为 `missing_readback`。先按 Slate back buffer 的实际视口尺寸异步读回，去除各行末尾的对齐填充，再缩放并交给 ImageWriteQueue 后台压缩和写盘。建议以 1280×720 或 1600×900 的 16∶9 视口录制。旧采集器在视口比读回纹理大时，可能只在左上角留有有效画面。光流工具会拒绝这种样本，请用修复后的采集器重录后再做画面对照。待读回最多 3 帧、待写入最多 8 帧，超出时会明确记录丢帧原因。每次采集结束会生成 `manifest.csv`。日志中的 `sample` 将相机记录与图片一一对应，`engineframe`、战斗时间和镜头序号还会交叉核对。异步写入完成顺序可能变化，检查工具会按采样号配对并恢复相机顺序。停机时先完成已提交的绘制，再解除 back buffer 回调并排空最后一帧读回，不修改全局 `framegrabber.framelatency`。读回仍会增加 GPU 和内存带宽开销，压缩与写盘则在后台进行，因此采集帧率或丢帧情况应以实际日志为准。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。需要无标记录像时，可在命令中加入 `'-ExecCmds=showhud'` 关闭本次运行的 HUD。
 
 下面的命令从仓库根目录运行，只在本地安装分析工具的依赖。已有 NumPy 和 OpenCV 可跳过安装。用浏览器打开输出的独立 HTML。空格播放，左右键逐帧，点击曲线或异常时间可直接定位。CSV 提供逐帧数据。
 
 ```powershell
 $Project = (Resolve-Path game\HOMG2.uproject).Path
 $Log = Join-Path (Split-Path $Project) 'Saved\Logs\MotionStudy.log'
-& 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe' $Project -game -RenderOffscreen -windowed -ForceRes -ResX=640 -ResY=360 -dx11 -CombatAutoStart -CombatTrace -CombatSeed=318 -benchmark -fps=30 -seconds=44 -unattended -nosplash -NoSound -SnowfordDirectorTrace '-SnowfordMotionWindows=5-16+37-43' "-abslog=$Log"
+& 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe' $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1280 -ResY=720 -dx11 -CombatAutoStart -CombatTrace -CombatSeed=318 -benchmark -fps=30 -seconds=44 -unattended -nosplash -NoSound -SnowfordDirectorTrace '-SnowfordMotionWindows=5-16+37-43' "-abslog=$Log"
 python -m pip install --target game\Saved\MotionDeps numpy opencv-python-headless Pillow imageio-ffmpeg
 $env:PYTHONPATH = (Resolve-Path game\Saved\MotionDeps).Path
 python -B -X utf8 game\Scripts\Snowford\review_motion.py $Log
@@ -301,17 +301,40 @@ python -B -X utf8 game\Scripts\Snowford\analyze_director.py --save $Log
 
 分析器会按镜头阶段统计直切频率、短镜头、速度突变、移动方向反转、转场峰值速度、构图丢失时长和局部跳区。它还会将异常帧加入联络表，避免只看平均值掩盖单次故障。可以单独复查已有日志。投掷物检查使用单轮日志。专项自检还会检查逐帧数据缺失、明显速度突变和未直切时的大幅反向。分析器对普通留镜的转速差按实际采样间隔折算到每秒，超过 180°/秒² 时报警，其中包括减速和转场落地的第一帧。启动剪辑工具前可以先运行 `python -B -X utf8 game\Scripts\Snowford\test_director_review.py` 验证离线检查。若两个准备镜头复用同一事件标识，或出手、飞行、爆炸的时间早于对应的准备镜头，检查会报告事件标识和时间。
 
+导演每次直切都会记录时间，包括同一发弹体从出手切到飞行或命中时的换机位。连续的横移、带出同伴、原地举筒不占用直切间隔。最近已有两次直切时，通常给新画面约三秒来交代人物和方位。看不见主体、紧急救援和接续发射等情况允许提前切镜。交火停顿时，导演会在原机位尝试一次短横移，反向调整朝向以保留人物位置。只有起步速度、路线和视线都适合时才会执行。冲刺、换弹、刚开火或正在揭示新人物时继续看动作。
+
+用 `editorial_audit.py` 复查实际呈现的镜头。每局单独一个日志，可一次输入多局。脚本会输出各局的 JSON 指标、按时间排列的 CSV 以及合并的中文复查页。页面里的时间是战斗秒数，统计时长按每帧的 `dt` 加权。应使用同种子、相同帧率和相同记录范围的样本比较。
+
 ```powershell
 $Runs = (Get-ChildItem game\Saved\Logs\DirectorAuto-*-Seed*.log).FullName
 python -X utf8 game\Scripts\Snowford\analyze_director.py --json --save --contact-sheet @Runs
 python -X utf8 game\Scripts\Snowford\check_director.py @Runs
+python -B -X utf8 game\Scripts\Snowford\editorial_audit.py `
+    --out-dir game\Saved\Editorial\Audit --html @Runs
 ```
+
+打开 `editorial_audit.html`，选择一局，在时间轴点击色带或从右侧列表定位。列表可以只看长镜头、切点或优先复查项。先用原速看完整动作，再慢放或逐帧看切点前后。网页按相对路径读取本地 JPEG，移动报告时要保留图片目录。未录制时段仅有投影示意。数据解释如下。
+
+- 以实际应用的 `cut=1` 统计直切。开场和接管后重回导演的第一帧不计。`seq` 是故事段编号，同一段内可有多次直切，一镜也能连拍多个动作。五秒内每组相邻三次直切各计一次，重叠的组会合并为一段提示。跨段没有共同人物的切换另计。角色编号关联只说明故事关系，不保证当时两人都在画面上。
+- 关注同一个可见人物在切镜前后的落点，超过画宽四成时提示。双人交火还会检查机位是否跨过双方连线。贴边按归一化画面坐标绝对值至少 0.8 且持续 0.2 秒判断。构图失效可能只是对手伏低，不能直接等同于空镜。
+- 弹体尺寸按 1280 像素画宽、水平视场角、投影坐标和距离还原光轴深度，用战斗碰撞直径近似，火箭弹为 11.6 厘米，破片手雷为 8.2 厘米。可见且数据齐全的飞行帧按时长加权，连续至少 0.2 秒不足一个像素会提示复看。这个数值不含尾迹和火光，640 像素宽的预览中相应直径还要减半。缺数据时不估算。
+- “飞行中换机位”只看同一弹体在飞行阶段内的直切。记录切前连续不可见时长和切入首帧可见性。切前最后可见位置距切点的遮挡不超过 0.15 秒且切入可见时，换算两次投影相差的画宽比例，达到 40% 会提示。缺帧、跨弹体、切入飞行的首帧不连算。偏移包含弹体自身运动。
+- 静止留镜提示同时记录可见同伴的投影移动幅度。若同伴在走动，需判断画面中的动作是否仍有信息。
+- 长镜头列表从六秒起列出。同一被动动作持续至少 2.4 秒，同时机位及人物投影几乎静止，才提示留镜可能乏味。速度变化按三维向量检查，跨切点和采样中断不计算。阈值用于筛选复查片段，画面舒适度需要结合实录判断。`--strict` 仅在出现警告级提示时返回非零。
+- RPG 和手雷按事件标识核对可见出手、至少一次可见飞行和实际采用的爆炸机位。仅拍到接收端也会记入飞行，但不会借用别次出手凑完整链路。弹体可见率是已跟拍飞行时段内的可见时间比例，全局发射次数需启用 `-CombatTrace`。在“实战发射与跟拍”列表中可以逐发定位到出手时刻。工具用投射物类型、发射者和战斗时间匹配出手事件，再按事件标识关联后续画面。准备期画面从出手前 0.85 秒到前 0.28 秒取样，描述同时出现的动作，不推断未跟拍的原因。
+- “直切保留可见人物”只统计直切两侧都在画内、视线通过的人物。共享事件编号或画外目标不算，弹体、地标和动作方向也能帮助衔接，因此无需每切都保留人物。用“切入后主角可见性”查看从局部镜头直切到主角第一次连续可见 0.2 秒的起始帧间隔。达到 0.35 秒或片段中始终未满足条件时提示。换主角、飞行、直切和缺帧都会中止观察。这里的可见性取自人物投影与场景视线，不能代替实拍检查和眼动实验。
+- “落点与受击者”按事件编号查找真实命中后的第一帧。用该点深度估算一段与成像面平行的 1.8 米线段占画宽的百分比。有人受击且占比小于 3% 时提示远景。该尺度排除了爆炸特效大小和人物姿态。爆点可见性单独检测烟柱底部附近，受击者按战斗记录中的第一名受影响者检查躯干投影。命中后 0.6 秒内至少连续可见 0.2 秒算读到反应，遇到切镜、换人或缺帧会中止。资料不足保留未知。镜头构图可能仅覆盖爆点或受击者之一，完整链路计数沿用原有口径，不能据此断定二者都清楚。
+- 静止留镜仍按主角统计，另标记同伴在画内开火或明显位移，方便区分等待与有信息的静止镜头。
+- 连续图像交给 `review_motion.py` 测光流。`cut_offset` 为空表示缺少可核对的前后两帧或邻域还有切点，非零表示邻帧画面变化显著大于记录切点，需排查爆炸、闪光或图像错位。脚本不会擅自移动时间戳。
+
+`run_director_selfcheck.ps1` 在 `game/Saved/Editorial/Audit/<时间戳>` 写入这次运行的审查报告，随后执行运动和投掷物检查。建议在同一次采集里记录关心的完整动作及前后留镜。
 
 只复查已有日志时直接运行上面的 Python 命令。`-EngineRoot` 可指定 Unreal Engine 安装目录。`-NoCapture` 关闭截图以缩短复测时间，在 PowerShell 内调用脚本可传 `-Seeds @(318,527,323)` 复现不同战局。
 
 ```powershell
 pwsh -NoProfile -File game\Scripts\Snowford\run_director_selfcheck.ps1
 & .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -NoCapture -DurationSeconds 145 -Seeds @(318,527,323)
+& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -Seeds '527,848' -MotionWindows '5-25+60-80+88-100'
 ```
 
 ```powershell

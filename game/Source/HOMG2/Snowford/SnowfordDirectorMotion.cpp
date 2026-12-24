@@ -29,6 +29,15 @@ void TrackLens(FVector& Position,FVector& Velocity,FVector& Acceleration,const F
     Position+=(Velocity+Next)*(.5*Dt);
     Velocity=Next;
 }
+
+// Let the eye settle without stacking two long ease-ins on the lens damper.
+float EditorialMoveEnvelope(float Progress,bool bQuick,bool bWide,bool bClose)
+{
+    const float Start=bQuick?.015f:bWide?.04f:bClose?.06f:.05f;
+    const float End=1.f-Start;
+    const float U=FMath::Clamp((Progress-Start)/(End-Start),0.f,1.f);
+    return U*U*U*(10.f-15.f*U+6.f*U*U);
+}
 }
 
 float FSnowfordDirector::MotionStep(float DeltaSeconds)
@@ -159,7 +168,7 @@ FSnowfordDirectorPose FSnowfordDirector::DampMotion(const FSnowfordDirectorPose&
 FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amount) const
 {
     using EKind=ESnowfordDirectorShot;
-    if(Current.bReveal || (Current.Stage==1 && Current.bOnSubject) ||
+    if(Current.bReframe || Current.bReveal || (Current.Stage==1 && Current.bOnSubject) ||
         Progress<=0.f || Amount<=0.f)return TargetPose;
     if(Current.Stage==2 && !Current.bRocket && Current.bPassView)
     {
@@ -174,9 +183,10 @@ FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amo
     // than the virtual ground pivot, controls parallax and the compensating pan.
     const bool bPortrait=(Current.bSingleSubject || Current.Kind==EKind::OverShoulder) &&
         Current.Kind!=EKind::Ordnance && !bQuickShot;
-    const double U=Ease(Progress*(bPortrait?1.52f:1.f))*FMath::Clamp(Amount,0.f,1.f);
     const bool bClose=Current.bSingleSubject || Current.Kind==EKind::OverShoulder;
     const bool bWide=Current.Kind==EKind::Establishing || Current.Kind==EKind::Result;
+    const double U=EditorialMoveEnvelope(float(Progress),bQuickShot,bWide,bClose)*
+        FMath::Clamp(Amount,0.f,1.f);
     const double Depth=bClose?340.:TargetPose.Radius;
     const double Sign=((Current.Key>>32)&1u)?1.:-1.;
     const FVector Eye=CameraLocation(TargetPose);

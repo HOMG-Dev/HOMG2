@@ -1,8 +1,9 @@
 param(
     [string]$EngineRoot = 'E:\UE_5.8',
-    [int[]]$Seeds = @(318, 527),
+    [string[]]$Seeds = @('318', '527'),
     [ValidateRange(30, 300)][int]$DurationSeconds = 120,
     [ValidateRange(15, 120)][int]$FrameRate = 30,
+    [string]$MotionWindows = '',
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$SkipReplay,
@@ -23,6 +24,14 @@ $Python = (Get-Command python -ErrorAction Stop).Source
 $LogDirectory = Join-Path $RepositoryRoot 'game\Saved\Logs'
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $ReplayLogs = [System.Collections.Generic.List[string]]::new()
+if ($NoCapture -and -not [string]::IsNullOrWhiteSpace($MotionWindows)) {
+    throw '指定 -MotionWindows 时请去掉 -NoCapture。'
+}
+$SeedText = $Seeds -join ','
+if ($SeedText -notmatch '^\s*\d+(?:\s*[,;]\s*\d+)*\s*$') {
+    throw "种子列表格式无效：$SeedText。请使用 318,527 这样的逗号分隔值。"
+}
+$SeedList = @($SeedText -split '[,;]' | ForEach-Object { [int]$_.Trim() })
 
 if (-not (Test-Path -LiteralPath $BuildTool)) {
     throw "找不到 Unreal Build Tool：$BuildTool"
@@ -79,7 +88,7 @@ if (-not $SkipTests) {
 }
 
 if (-not $SkipReplay) {
-    foreach ($Seed in $Seeds) {
+    foreach ($Seed in $SeedList) {
         $ReplayLog = Join-Path $LogDirectory "DirectorAuto-$Stamp-Seed$Seed.log"
         $Arguments = @(
             $Project, '-game', '-RenderOffscreen', '-windowed', '-ForceRes',
@@ -88,7 +97,10 @@ if (-not $SkipReplay) {
             "-seconds=$DurationSeconds", '-unattended', '-nosplash', '-NoSound',
             '-SnowfordDirectorDebug', '-SnowfordDirectorTrace', "-abslog=$ReplayLog"
         )
-        if (-not $NoCapture) {
+        if (-not [string]::IsNullOrWhiteSpace($MotionWindows)) {
+            $Arguments += "-SnowfordMotionWindows=$MotionWindows"
+        }
+        elseif (-not $NoCapture) {
             $Arguments += '-SnowfordDirectorCapture'
         }
         Invoke-DirectorCommand $Editor $Arguments "渲染固定种子 $Seed"
@@ -99,13 +111,23 @@ if (-not $SkipReplay) {
 if ($ReplayLogs.Count -gt 0) {
     $Analyzer = Join-Path $PSScriptRoot 'analyze_director.py'
     $Check = Join-Path $PSScriptRoot 'check_director.py'
+    $EditorialAudit = Join-Path $PSScriptRoot 'editorial_audit.py'
+    $EditorialDirectory = Join-Path $RepositoryRoot "game\Saved\Editorial\Audit\$Stamp"
+    Invoke-DirectorCommand $Python (@($EditorialAudit, '--out-dir', $EditorialDirectory, '--html') + $ReplayLogs) '生成导演编辑审查报告'
     $AnalysisArguments = @($Analyzer, '--check-motion', '--save')
-    if (-not $NoCapture) {
+    if (-not $NoCapture -and [string]::IsNullOrWhiteSpace($MotionWindows)) {
         $AnalysisArguments += '--contact-sheet'
     }
     $AnalysisArguments += $ReplayLogs
     Invoke-DirectorCommand $Python $AnalysisArguments '汇总导演镜头和遮挡数据'
     Invoke-DirectorCommand $Python (@($Check) + $ReplayLogs) '核对投掷物的拍摄连续性'
+
+    if (-not [string]::IsNullOrWhiteSpace($MotionWindows)) {
+        $MotionReview = Join-Path $PSScriptRoot 'review_motion.py'
+        foreach ($ReplayLog in $ReplayLogs) {
+            Invoke-DirectorCommand $Python (@($MotionReview, $ReplayLog)) '生成逐帧动态复看页'
+        }
+    }
 }
 
 Write-Host "`n调试日志保存在 $LogDirectory"

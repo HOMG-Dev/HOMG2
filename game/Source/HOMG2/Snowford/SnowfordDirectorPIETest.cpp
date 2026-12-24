@@ -292,6 +292,53 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
 {
     FSnowfordDirector D;
     D.Reset();
+    {
+        FSnowfordDirector Edit;
+        Edit.Reset();
+        Edit.Current.Kind=ESnowfordDirectorShot::Micro;
+        FCombatFighter Actor;
+        Actor.Id=12;
+        TestFalse(TEXT("Read a new portrait before moving again"),Edit.CanReframe(Actor,2.));
+        TestTrue(TEXT("A settled close-up can get one more angle"),Edit.CanReframe(Actor,5.));
+        Actor.Move=FVector(0.,-360.,0.);
+        TestFalse(TEXT("A sprint cannot be interrupted by a slider move"),Edit.CanReframe(Actor,5.));
+        Actor.Move=FVector::ZeroVector;
+        Edit.SubjectVelocity=FVector(190.,0.,0.);
+        TestFalse(TEXT("Wait for a runner to settle"),Edit.CanReframe(Actor,5.));
+        Edit.SubjectVelocity=FVector::ZeroVector;
+        Edit.Current.Kind=ESnowfordDirectorShot::OverShoulder;
+        Edit.Current.bSingleSubject=true;
+        TestFalse(TEXT("A departing shoulder subject needs live tracking"),Edit.CanReframe(Actor,5.));
+        Edit.Current.Kind=ESnowfordDirectorShot::Micro;
+        Edit.Current.bReframe=true;
+        TestFalse(TEXT("Do not chain reframes"),Edit.CanReframe(Actor,25.));
+        Edit.RecordCut(2.);
+        Edit.RecordCut(3.5);
+        TestTrue(TEXT("A second cut earns a longer read"),Edit.NeedsReadingTime(5.8));
+        TestFalse(TEXT("The recovery period expires"),Edit.NeedsReadingTime(6.6));
+        Edit.MarkPlayerActivity(4.);
+        TestFalse(TEXT("A manual handoff clears editorial history"),Edit.NeedsReadingTime(4.));
+    }
+    for(const float Span:{5000.f,13000.f,27000.f})
+    {
+        const auto Offset=[Span](float T)
+        {
+            return FSnowfordDirector::RocketTrackOffsetForProgress(T,.2f,FVector::ForwardVector,Span).X;
+        };
+        const double Dt=.01*Span/FCombatThrow::RocketSpeed;
+        double Last=0.,Speed=0.,Peak=0.,PeakDelta=0.;
+        for(int32 I=20;I<=100;++I)
+        {
+            const double Next=Offset(.01f*I);
+            const double V=(Next-Last)/Dt;
+            Peak=FMath::Max(Peak,V);
+            PeakDelta=FMath::Max(PeakDelta,FMath::Abs(V-Speed)/Dt);
+            Speed=V;
+            Last=Next;
+        }
+        TestTrue(TEXT("A shorter flight shortens the dolly"),Last>0. && Peak<400.);
+        TestTrue(TEXT("The lens coasts to rest before impact"),Speed<1. && PeakDelta<800.);
+    }
     D.RhythmBudget=3.f;
     D.RhythmIntensity=.8f;
     D.Current.Kind=ESnowfordDirectorShot::Establishing;
@@ -409,13 +456,29 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     ExitShot.Current.Kind=ESnowfordDirectorShot::Micro;
     ExitShot.StopMotion();
     TestFalse(TEXT("The next camera move has no stale braking distance"),ExitShot.RanOffScreen(Pair.Pose,Runner,2.));
+    {
+        auto Reframed=ExitShot;
+        Reframed.Current.bSingleSubject=Reframed.Current.bReframe=true;
+        Reframed.LostCompositionSeconds=.10f;
+        auto Sprint=Runner;
+        Sprint.Move=FVector(0.,330.,0.);
+        TestTrue(TEXT("A sprint can leave a reframed portrait"),Reframed.RanOffScreen(Pair.Pose,Sprint,2.));
+        Sprint.Move*=-1.;
+        TestFalse(TEXT("Let the subject return after the reframe"),Reframed.RanOffScreen(Pair.Pose,Sprint,2.));
+    }
 
     ExitShot.Current.bReveal=true;
     ExitShot.TransitionDuration=1.3f;
     Runner.Move=FVector(0,310,0);
     TestTrue(TEXT("A rescue run can leave during a reveal"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
+    ExitShot.Current.Kind=ESnowfordDirectorShot::Tactical;
+    ExitShot.Current.bSingleSubject=false;
+    TestTrue(TEXT("Keep exit protection when a reveal adds a partner"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
     Runner.Move.Y=-310.;
     TestFalse(TEXT("Wait for a runner returning into frame"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
+    ExitShot.Current.Kind=ESnowfordDirectorShot::Rescue;
+    Runner.Move.Y=310.;
+    TestFalse(TEXT("Treatment keeps its own continuity rules"),ExitShot.RanOffScreen(Pair.Pose,Runner,.1));
     const auto Front=D.PoseFromCameraAndFocus(FVector(-340,0,230),FVector(0,0,174),56.f);
     const FVector Towards(-350,0,0);
     Runner.Foot=FVector(-135,0,0);
@@ -443,6 +506,18 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     Runner.Foot.Y=60.;
     TestEqual(TEXT("No pan while the runner has room"),D.LeadPan(Front,Runner,Runner.Move),0.);
 
+    // Set the torso between the anticipation zone and the ordinary
+    // pan threshold, independent of the minimum camera elevation.
+    const double Depth=Front.Look.UnrotateVector(Runner.Foot+FVector(0.,0.,110.)-D.CameraLocation(Front)).X;
+    Runner.Foot.Y=.46*Depth*FMath::Tan(FMath::DegreesToRadians(double(Front.FOV)*.5));
+    TestEqual(TEXT("A runner coming back to centre needs no lead"),
+        D.LeadPan(Front,Runner,Runner.Move,-Runner.Move),0.);
+    Runner.Move.Y=390.;
+    TestTrue(TEXT("Lead a runner when the rig is still crossing the other way"),
+        D.LeadPan(Front,Runner,Runner.Move,-Runner.Move)>0.);
+    TestEqual(TEXT("Do not add a lead when already tracking at speed"),
+        D.LeadPan(Front,Runner,Runner.Move,Runner.Move),0.);
+
     const auto EntryFOV=[&](double Side)
     {
         return D.PairFOV(Pair.Pose,16./9.,FVector::ZeroVector,FVector(0,Side,0));
@@ -468,6 +543,35 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     Fallen.bDead=true;
     TestFalse(TEXT("Do not wait on a removed body"),D.RecentFall(Pair,Fallen,10.f));
 
+    {
+        const FVector Start(0.,0.,120.),End(12000.,0.,120.);
+        const FVector CrownCentre(4000.,0.,900.),CrownExtent(550.,420.,690.);
+        TestTrue(TEXT("A crown blocks a ray passing through its centre"),
+            D.CrownOverlap(FVector(0.,0.,810.),FVector(8000.,0.,810.),CrownCentre,CrownExtent)>.99);
+        TestEqual(TEXT("A tree behind the subject does not cover it"),
+            D.CrownOverlap(FVector(0.,0.,810.),FVector(2500.,0.,810.),CrownCentre,CrownExtent),0.);
+        TestEqual(TEXT("A low street angle can clear a high canopy"),
+            D.CrownOverlap(FVector(0.,0.,40.),FVector(8000.,0.,40.),CrownCentre,CrownExtent),0.);
+        TestTrue(TEXT("The lens can start inside upper branches"),
+            D.CrownOverlap(FVector(4000.,0.,1450.),FVector(8000.,0.,1450.),CrownCentre,CrownExtent)>.7);
+        TestEqual(TEXT("Degenerate tree bounds are ignored"),
+            D.CrownOverlap(Start,End,CrownCentre,FVector::ZeroVector),0.);
+        TestFalse(TEXT("A receiving lens cannot sit inside the wake"),
+            D.ClearOfTrail(FVector(9400.,40.,150.),Start,End));
+        TestFalse(TEXT("A long lens cannot look through the whole plume"),
+            D.ClearOfTrail(FVector(2000.,420.,220.),Start,End));
+        TestTrue(TEXT("A diagonal keeps separation from the wake"),
+            D.ClearOfTrail(FVector(7500.,770.,540.),Start,End));
+        TestTrue(TEXT("A reverse view beyond the burst faces clear air"),
+            D.ClearOfTrail(FVector(14100.,300.,500.),Start,End));
+        FSnowfordDirector Rescue;
+        Rescue.Reset();
+        Rescue.bHasShot=true;
+        Rescue.Current.Kind=ESnowfordDirectorShot::Rescue;
+        Rescue.ShotStarted=10.;
+        TestFalse(TEXT("Read both actors before leaving a rescue"),Rescue.CanFilmPreparation(11.6));
+        TestTrue(TEXT("An incoming threat can follow the introduction"),Rescue.CanFilmPreparation(12.));
+    }
     FCombatThrow SmokeRocket;
     SmokeRocket.Kind=ECombatPayload::RPG;
     SmokeRocket.Flight=.89f;
@@ -508,6 +612,19 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestTrue(TEXT("The lens is out of the tube exhaust"),
         FMath::Abs(FVector::DotProduct(RocketCamera-Launcher.Foot,FVector(-Axis.Y,Axis.X,0.)))>=275.);
 
+    for(double Lift:{125.,250.})
+    {
+        const auto Raised=D.MakeRocketLaunchPose(Launcher,Target.Foot,1234,Lift);
+        const FVector Camera=D.CameraLocation(Raised);
+        for(const auto& Point:{Launcher.Foot+FVector(0,0,Launcher.HeadHeight()*.76),
+                               Target.Foot+FVector(0,0,75.)})
+        {
+            const FVector Local=Raised.Look.UnrotateVector(Point-Camera);
+            const double HalfWidth=Local.X*FMath::Tan(FMath::DegreesToRadians(double(Raised.FOV)*.5));
+            TestTrue(TEXT("Raised shoulder still includes shooter and receiving area"),
+                Local.X>0. && FMath::Abs(Local.Y)<HalfWidth && FMath::Abs(Local.Z)*16./9.<HalfWidth);
+        }
+    }
     const FVector FlightStart(0.,0.,620.);
     const FVector FlightEnd(11800.,4200.,640.);
     const FVector FlightAxis=(FlightEnd-FlightStart).GetSafeNormal2D();
@@ -543,6 +660,7 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestTrue(TEXT("A completed crane move counts as geography"),D.CanFilmPreparation(6.));
     D.TransitionDuration=0.f;
     TestFalse(TEXT("After a direct cut the wide view needs more time"),D.CanFilmPreparation(6.));
+    TestTrue(TEXT("A short-fuse throw can be considered after the overview settles"),D.CanFilmPreparation(6.3));
     D.LastPreparation=5.;
     TestTrue(TEXT("A cancelled wind-up releases the slot early"),D.CanFilmPreparation(7.5));
     D.LastRelease=5.8;
@@ -561,11 +679,21 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     TestFalse(TEXT("A protected hold cannot cut to another launcher"),Follow.CanFilmPreparation(6.7));
     TestTrue(TEXT("A launcher in the held subject position can continue without an edit"),
         Follow.CanFilmPreparation(6.7,true));
+    auto Exchange=Follow;
+    Exchange.Current.Kind=ESnowfordDirectorShot::Tactical;
+    Exchange.Current.bSingleSubject=false;
+    TestTrue(TEXT("A nearby thrower in a two-person shot may continue in place"),
+        Exchange.CanFilmPreparation(6.7,true));
     Follow.bTransitioning=true;
     TestFalse(TEXT("A wind-up never interrupts a moving reveal"),Follow.CanFilmPreparation(6.7,true));
     Follow.bTransitioning=false;
     Follow.LastCut=5.8;
     TestFalse(TEXT("A new close shot must have time to settle"),Follow.CanFilmPreparation(6.7,true));
+    Follow.Current.bReveal=true;
+    Follow.LastCut=2.;
+    TestTrue(TEXT("An established reveal can pick up a real launch after it settles"),
+        Follow.CanFilmPreparation(6.4));
+    TestFalse(TEXT("Do not cut during the settling beat"),Follow.CanFilmPreparation(6.1));
 
     D.bQuickShot=true;
     D.Current.Kind=ESnowfordDirectorShot::Micro;

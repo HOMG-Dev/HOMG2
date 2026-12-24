@@ -94,6 +94,7 @@ private:
         bool bIncoming=false;
         bool bOnSubject=false; // the current shot already shows the wind-up
         bool bPassView=false;
+        bool bAwaitingApproach=false;
         bool bReveal=false;
         bool bSupport=false;
         bool bTrackRunner=false;
@@ -108,9 +109,14 @@ private:
         bool bFireLane=false;
         FVector LaneMove=FVector::ZeroVector;
         bool bReturn=false;
+        bool bRecovery=false;
         bool bTreating=false;
         float RevealDuration=0.f;
         bool bImpactSubject=false;
+        // A reframe keeps the same live exchange while changing the
+        // composition after a long hold. It is an editorial refresh, not a
+        // new combat event.
+        bool bReframe=false;
         int32 Primary=INDEX_NONE;
         int32 Secondary=INDEX_NONE;
         int32 Storey=0;
@@ -134,11 +140,21 @@ private:
     double LastPlayerActivity=0.;
     double LastDecision=0.;
     double LastCut= -100.;
+    double PreviousCut= -100.;
+    static bool CrossesAxis(const ACombatBattleSimulation& Battle,const FCandidate& Previous,
+        const FCandidate& Next,const FSnowfordDirectorPose& From,
+        float* OutFrom=nullptr,float* OutTo=nullptr);
+    void RecordCut(double Now);
+    bool NeedsReadingTime(double Now) const;
+    bool CanReframe(const FCombatFighter& Primary,double Now) const;
+    FCandidate FindReframe(const ASnowfordController& Controller,
+        const ACombatBattleSimulation& Battle,double Now) const;
     double ShotStarted=0.;
     double HoldUntil=0.;
     double LastMacro= -100.;
     double LastDetail=0.;
     double LastShoulder=0.;
+    double LastReframe= -100.;
     double LocalStarted=0.;
     double LastPreparationCheck= -100.;
     double LastPreparation= -100.;
@@ -153,6 +169,7 @@ private:
     ESnowfordDirectorTransition Transition=ESnowfordDirectorTransition::Smooth;
     float OrbitSeconds=0.f;
     float ShotMotionDuration=10.f;
+    float PassiveSeconds=0.f;
     float RhythmIntensity=0.f;
     float RhythmBudget=0.f;
     float RhythmTrend=0.f;
@@ -176,6 +193,12 @@ private:
     FMotion Velocity,Acceleration,EntryVelocity,EntryAcceleration,ExitVelocity;
     FVector SubjectVelocity=FVector::ZeroVector;
     FVector TrackOffset=FVector::ZeroVector;
+    FVector RocketTrackAxis=FVector::ZeroVector;
+    FVector RocketTrackOffset=FVector::ZeroVector;
+    float RocketTrackStartProgress=0.f;
+    float RocketTrackProgress=0.f;
+    bool bRocketLandingVisibleAtEntry=false;
+    bool bRocketTrackFallback=false;
     static FVector LensAngles(const FSnowfordDirectorPose& Pose);
     static FSnowfordDirectorPose PlaceLens(FSnowfordDirectorPose Pose,
         const FVector& Position,const FVector& Angles);
@@ -215,11 +238,14 @@ private:
     FCandidate FindReveal(const ASnowfordController& Controller,
         const ACombatBattleSimulation& Battle,double Now) const;
     static bool RecentFall(const FCandidate& Shot,const FCombatFighter& Fighter,float Time);
+    static double CrownOverlap(const FVector& Eye,const FVector& Target,const FVector& Centre,const FVector& Extent);
+    static double CanopyRisk(const ASnowfordController& Controller,const FSnowfordDirectorPose& Pose,const FVector& Target);
+    static bool ClearOfTrail(const FVector& Eye,const FVector& Start,const FVector& End);
     static bool WaitingForClearance(const FCombatThrow& Rocket,float Time,float Fog);
     static float PairFOV(const FSnowfordDirectorPose& View,double Aspect,
         const FVector& Primary,const FVector& Secondary);
     static double LeadPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
-        const FVector& FilteredVelocity);
+        const FVector& FilteredVelocity,const FVector& RigVelocity=FVector::ZeroVector);
     static double ApproachTilt(const FSnowfordDirectorPose& View,const FVector& Eye,
         const FCombatFighter& Runner,const FVector& Velocity,double Aspect);
     static double RunoutPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
@@ -255,9 +281,12 @@ private:
     static FSnowfordDirectorPose MakeShoulderPose(const FCombatFighter& Shooter,
         const FCombatFighter& Opponent,uint64 Key);
     static FSnowfordDirectorPose MakeRocketLaunchPose(const FCombatFighter& Shooter,
-        const FVector& Target,uint64 Key);
+        const FVector& Target,uint64 Key,double Lift=0.);
     static FSnowfordDirectorPose MakePassPose(const FVector& Projectile,const FVector& End,
         double Side,double Height,bool bRocket);
+    static float RocketFlightProgress(const FCombatThrow& Rocket,const FVector& End,float Alpha);
+    static FVector RocketTrackOffsetForProgress(float Progress,float StartProgress,
+        const FVector& Axis,float PathLength);
     void BeginFlight(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         const FCombatThrow& Projectile,double Now);
     static FSnowfordDirectorPose MakeGrenadeThrowPose(const FCombatFighter& Thrower,
@@ -295,6 +324,7 @@ private:
     static float AngleDistance(float A,float B);
     static float ShotMinimumHold(ESnowfordDirectorShot Kind,float Intensity);
     static float ShotMaximumHold(ESnowfordDirectorShot Kind,float Intensity);
+    static float ShotReframeAge(ESnowfordDirectorShot Kind,float Intensity);
     static float ShotTransitionSeconds(ESnowfordDirectorShot Kind,float Distance);
     static bool IsMajorInterrupt(const FCandidate& Candidate);
     static bool SameSubject(const FCandidate& A,const FCandidate& B);

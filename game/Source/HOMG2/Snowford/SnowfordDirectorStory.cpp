@@ -49,7 +49,7 @@ bool FSnowfordDirector::FollowDeparture(const FCandidate& Shot,const FCombatFigh
 }
 
 double FSnowfordDirector::LeadPan(const FSnowfordDirectorPose& View,const FCombatFighter& Runner,
-    const FVector& FilteredVelocity)
+    const FVector& FilteredVelocity,const FVector& RigVelocity)
 {
     // At full tracking speed a runner can be technically on screen while
     // half of the body and all of the space ahead are outside the picture.
@@ -62,10 +62,16 @@ double FSnowfordDirector::LeadPan(const FSnowfordDirectorPose& View,const FComba
     const FVector P=View.Look.UnrotateVector(Torso-CameraLocation(View));
     const double Half=FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5));
     const double Sign=P.Y>=0.?1.:-1.;
-    if(P.X<=0. || FMath::Abs(P.Y)<P.X*Half*.64 ||
-       View.Look.UnrotateVector(FilteredVelocity).Y*Sign<210. ||
-       View.Look.UnrotateVector(Runner.Move).Y*Sign<150.)return 0.;
-    const double Need=FMath::Atan2(FMath::Abs(P.Y),P.X)-FMath::Atan(.29*Half);
+    const double Across=View.Look.UnrotateVector(FilteredVelocity).Y*Sign;
+    if(P.X<=0. || Across<210. || View.Look.UnrotateVector(Runner.Move).Y*Sign<150.)return 0.;
+    // Anticipate only a real counter-move. Ordinary tracking and a
+    // runner slowing at the edge do not need an early pan.
+    const double CameraAcross=View.Look.UnrotateVector(RigVelocity).Y*Sign;
+    const bool bOpposed=CameraAcross<-90.;
+    if(FMath::Abs(P.Y)<P.X*Half*(bOpposed?.22:.64))return 0.;
+    const double Ahead=FMath::Abs(P.Y)+(bOpposed?(Across-CameraAcross)*.26:0.);
+    if(Ahead<P.X*Half*.64)return 0.;
+    const double Need=FMath::Atan2(Ahead,P.X)-FMath::Atan(.29*Half);
     return Sign*FMath::Clamp(FMath::RadiansToDegrees(Need),0.,11.);
 }
 
@@ -112,7 +118,10 @@ bool FSnowfordDirector::RanOffScreen(const FSnowfordDirectorPose& Pose,
 {
     const bool bPortrait=(Current.Kind==ESnowfordDirectorShot::Micro && Current.bSingleSubject) ||
         Current.Kind==ESnowfordDirectorShot::OverShoulder;
-    if((!bPortrait && !Current.bTrackRunner) || LostCompositionSeconds<.065f || !Primary.Active())return false;
+    const bool bMovingPair=Current.Kind==ESnowfordDirectorShot::Tactical &&
+        (Current.bReveal || Current.bReframe);
+    if((!bPortrait && !bMovingPair && !Current.bTrackRunner) ||
+       LostCompositionSeconds<.065f || !Primary.Active())return false;
     const FVector Torso=Primary.Foot+FVector(0,0,Primary.HeadHeight()*.72);
     const FVector Local=Pose.Look.UnrotateVector(Torso-CameraLocation(Pose));
     if(Local.X>0. && FMath::Abs(Local.Y)<Local.X*FMath::Tan(FMath::DegreesToRadians(double(Pose.FOV)*.5)))
@@ -121,7 +130,7 @@ bool FSnowfordDirector::RanOffScreen(const FSnowfordDirectorPose& Pose,
     // A rescue run can start during a reveal. Do not spend the full
     // occlusion grace on a subject already sprinting off the side.
     const double Across=Pose.Look.UnrotateVector(Primary.Move).Y;
-    return (Current.bTrackRunner || Current.bReveal) && Age+TransitionDuration>=1.15 &&
+    return (Current.bTrackRunner || Current.bReveal || Current.bReframe) && Age+TransitionDuration>=1.15 &&
         FMath::Abs(Across)>160. && Local.Y*Across>0.;
 }
 
@@ -231,16 +240,45 @@ bool FSnowfordDirector::FrameRescue(const ASnowfordController& Controller,
     if(Axis.IsNearlyZero())Axis=Helper.Move.GetSafeNormal2D();
     if(Axis.IsNearlyZero())Axis=FVector::ForwardVector;
     const FVector Side(-Axis.Y,Axis.X,0.);
-    const FVector Offset=Axis*FMath::Min(410.,FVector::Dist2D(Shot.Focus,Squad.Evac.PatientSpot));
+    // A clear endpoint says nothing about a post halfway down the pavement.
+    // Walk the helper's actual upcoming waypoints, without advancing combat.
+    // Sample both bodies and the space between them, including corners.
+    TArray<FVector,TInlineAllocator<16>> Track;
+    FVector Cursor=Helper.Foot;
+    double Remaining=1080.;
+    for(int32 I=Helper.Step;Helper.Path.IsValidIndex(I) && Remaining>1. && Track.Num()<16;++I)
+    {
+        const FVector Delta=Helper.Path[I]-Cursor;
+        const double Gap=Delta.Size2D();
+        if(Gap<1.)continue;
+        const double Distance=FMath::Min(Gap,Remaining);
+        const int32 Steps=FMath::CeilToInt(Distance/78.);
+        for(int32 J=1;J<=Steps && Track.Num()<16;++J)
+            Track.Add(Cursor-Helper.Foot+Delta*(Distance*J/(Gap*Steps)));
+        Cursor=Helper.Path[I];
+        Remaining-=Distance;
+    }
+    if(Track.IsEmpty())
+        Track.Add(Axis*FMath::Min(410.,FVector::Dist2D(Shot.Focus,Squad.Evac.PatientSpot)));
     const FVector A=Helper.Foot+FVector(0,0,Helper.HeadHeight()*.73);
     const FVector B=Patient.Foot+FVector(0,0,55.);
     const FVector Focus=Shot.Focus+Axis*90.+FVector(0,0,88.);
-    int32 Best=-1;
+    int32 Best=MIN_int32;
+    int32 BestRouteCost=MAX_int32;
+    auto BestView=Shot.Pose;
     for(double Sign:{1.,-1.})
     {
-        for(double Span:{570.,840.,1190.})
+        for(double Span:{570.,840.,1190.,240.})
+        for(double Along:{-.42,.58,-1.1,1.2,0.,-1.8,1.8,-2.5,2.5,-3.5,3.5})
+        for(double Lift:{0.,270.,530.})
         {
-            const FVector Eye=Shot.Focus+Side*(Sign*Span)-Axis*(Span*.42)+FVector(0,0,Span*.55+85.);
+            // Try to see over the corner before reversing screen direction.
+            // At a turn, try looking back down the road from near
+            // the axis before resorting to the opposite side.
+            const bool bNearAxis=Span<300.;
+            if(bNearAxis!=(FMath::Abs(Along)>2.))continue;
+            if(!Shot.bRecovery && (Lift>0. || Along==0. || FMath::Abs(Along)>1.2))continue;
+            const FVector Eye=Shot.Focus+Side*(Sign*Span)+Axis*(Span*Along)+FVector(0,0,Span*.55+85.+Lift);
             auto View=PoseFromCameraAndFocus(Eye,Focus,54.f);
             const FVector Actual=CameraLocation(View);
             if(!CameraHasGroundClearance(Controller,Actual) ||
@@ -250,21 +288,57 @@ bool FSnowfordDirector::FrameRescue(const ASnowfordController& Controller,
             // grey image. Wait for a readable angle or a break in the cloud.
             const float Fog=FMath::Max(Battle.Obscuration(Actual,A),Battle.Obscuration(Actual,B));
             if(Fog>.17f)continue;
-            const bool bTrack=CameraHasGroundClearance(Controller,Actual+Offset) &&
-                Battle.SpectatorCanSee(Actual,Actual+Offset) &&
-                Battle.SpectatorCanSee(Actual+Offset,A+Offset) &&
-                Battle.SpectatorCanSee(Actual+Offset,B+Offset);
-            const int32 Score=int32(bTrack)*6-FMath::RoundToInt(Fog*20.f)+int32(Span<900.)*2+
+            int32 Blocked=0;
+            FVector Previous=Actual;
+            for(const FVector& Offset:Track)
+            {
+                const FVector Camera=Actual+Offset;
+                const bool bClear=CameraHasGroundClearance(Controller,Camera) &&
+                    Battle.SpectatorCanSee(Previous,Camera) &&
+                    Battle.SpectatorCanSee(Camera,A+Offset) &&
+                    (!Shot.bRecovery || Battle.SpectatorCanSee(Camera,Helper.Foot+Offset+FVector(0,0,Helper.HeadHeight()))) &&
+                    Battle.SpectatorCanSee(Camera,B+Offset) &&
+                    Battle.SpectatorCanSee(Camera,(A+B)*.5+Offset);
+                Blocked+=int32(!bClear);
+                Previous=Camera;
+            }
+            // A little extra distance is preferable to losing the crossing.
+            // If every track is obstructed, retain the best visible start.
+            const int32 Score=-Blocked*8-FMath::RoundToInt(Fog*20.f)+int32(Span<900.)*2+
+                int32(Along==-.42)*2-int32(FMath::Abs(Along)>1.)*2+
                 int32(Span<600.)+int32(SubjectVisible(Controller,Battle,View,
                     Squad.Evac.PatientSpot+FVector(0,0,85.)));
-            if(Score>Best)
+            int32 Continuity=0;
+            int32 RouteCost=Blocked;
+            if(Shot.bRecovery)
             {
-                Shot.Pose=View;
-                Best=Score;
+                const FVector Before=CameraLocation(Shot.Pose)-Shot.Focus;
+                const FVector After=Actual-Shot.Focus;
+                // Around a corner the bodies can be at right angles to
+                // the escape route. Preserve their actual screen order too.
+                FCandidate Next=Shot;
+                Next.Pose=View;
+                // A single marginal route sample can be a fence post.
+                // Cross only for a materially clearer path along the drag.
+                if(CrossesAxis(Battle,Shot,Next,Shot.Pose))
+                {
+                    RouteCost+=1;
+                    Continuity-=12;
+                }
+                Continuity-=FMath::RoundToInt(Lift/100.);
+                if(FVector::DotProduct(Before,Side)*FVector::DotProduct(After,Side)<0.)Continuity-=12;
+                if(FVector::DotProduct(Before.GetSafeNormal2D(),After.GetSafeNormal2D())>.96)Continuity-=4;
+            }
+            if(RouteCost<BestRouteCost || (RouteCost==BestRouteCost && Score+Continuity>Best))
+            {
+                BestRouteCost=RouteCost;
+                BestView=View;
+                Best=Score+Continuity;
             }
         }
     }
-    return Best>=0;
+    Shot.Pose=BestView;
+    return Best!=MIN_int32;
 }
 
 bool FSnowfordDirector::ActionFinished(const ACombatBattleSimulation& Battle,double Age) const
@@ -274,8 +348,23 @@ bool FSnowfordDirector::ActionFinished(const ACombatBattleSimulation& Battle,dou
     if(!Battle.Units.IsValidIndex(Current.Primary))return false;
     const auto& F=Battle.Units[Current.Primary];
     if(!F.Active())return Age>=1.35;
-    if(Age<3.25 || F.Firing() || F.Throwing() || F.Exposing())return false;
+    if(F.Firing() || F.Throwing() || F.Exposing())return false;
     const float Quiet=Battle.Time-FMath::Max3(F.LastShot,F.LastHit,F.LastIncoming);
+    // The preceding move has already established the reaction. Once it
+    // settles, do not spend another full portrait hold on an idle crouch.
+    if(Current.bReveal && Current.bSingleSubject && !F.Moving() &&
+       F.Action!=ECombatAction::Reload && Age>=1.85 &&
+       (Quiet>1.5f || F.Action==ECombatAction::Hide || F.Action==ECombatAction::Hold))return true;
+    // Judge inactivity on the current shot, including an ordinary portrait
+    // that started before the soldier took cover. Keep a busy partner in view.
+    if(PassiveSeconds>=2.2f || (Current.bSingleSubject && PassiveSeconds>=2.f))
+    {
+        if(Current.bSingleSubject || !Battle.Units.IsValidIndex(Current.Secondary))return true;
+        const auto& Other=Battle.Units[Current.Secondary];
+        if(!Other.Moving() && !Other.Throwing() && !Other.Firing() && !Other.Exposing() &&
+           Other.Action!=ECombatAction::Reload)return true;
+    }
+    if(Age<3.25)return false;
     if(Current.Kind==EKind::Tactical)return Age>=4.4 && !F.Moving() && Quiet>1.3f;
     if(Current.Kind==EKind::Micro || Current.Kind==EKind::OverShoulder)
     {
@@ -288,6 +377,81 @@ bool FSnowfordDirector::ActionFinished(const ACombatBattleSimulation& Battle,dou
 }
 
 
+bool FSnowfordDirector::CanReframe(const FCombatFighter& Primary,double Now) const
+{
+    using EKind=ESnowfordDirectorShot;
+    if(Current.Kind!=EKind::Micro && Current.Kind!=EKind::OverShoulder &&
+       Current.Kind!=EKind::Tactical)return false;
+    // When the far actor has just left a shoulder composition, the
+    // foreground is free to step out at any moment. Keep tracking live.
+    if(Current.Kind==EKind::OverShoulder && Current.bSingleSubject)return false;
+    // Running already changes the composition. Freezing a follow to perform
+    // an extra slider move lets the subject run out during the transfer.
+    return Primary.Active() && !Primary.Firing() && !Primary.Throwing() &&
+        Primary.Move.Size2D()<=75. && SubjectVelocity.Size2D()<=75. &&
+        Velocity.Travel.Size()<=85. && Velocity.Aim.Size()<=5. &&
+        !Current.bReframe && !Current.bReveal && !Current.bTrackRunner && Current.FallenId==INDEX_NONE &&
+        Current.Stage==0 && !bTransitioning && !bQuickShot && BrakeReach==0. &&
+        LostCompositionSeconds==0.f && Now-LastReframe>=14. &&
+        Now-ShotStarted>=ShotReframeAge(Current.Kind,RhythmIntensity);
+}
+
+FSnowfordDirector::FCandidate FSnowfordDirector::FindReframe(const ASnowfordController& Controller,
+    const ACombatBattleSimulation& Battle,double Now) const
+{
+    FCandidate Shot;
+    Shot.bValid=false;
+    if(!Battle.Units.IsValidIndex(Current.Primary))return Shot;
+    const auto& A=Battle.Units[Current.Primary];
+    if(!CanReframe(A,Now) || A.Exposing() || A.Action==ECombatAction::Reload ||
+        Battle.Time-FMath::Max3(A.LastShot,A.LastIncoming,A.LastHit)<1.0f)return Shot;
+    const bool bPair=!Current.bSingleSubject && Current.Kind!=ESnowfordDirectorShot::OverShoulder;
+    const auto* B=Battle.Units.IsValidIndex(Current.Secondary)?&Battle.Units[Current.Secondary]:nullptr;
+    if(bPair && (!B || !B->Active() || B->Move.Size2D()>95.))return Shot;
+    const auto From=CurrentPose(Controller);
+    if(!ShotCompositionVisible(Controller,Battle,Current,From))return Shot;
+    const FVector Eye=CameraLocation(From);
+    const FVector Forward=From.Look.Vector();
+    const FVector Right=FRotator(0.,From.Look.Yaw+90.,0.).Vector();
+    const FVector Centre=A.Foot+FVector(0,0,A.HeadHeight()*.72);
+    const double Depth=FVector::DotProduct(Centre-Eye,Forward);
+    if(Depth<175.)return Shot;
+    // Maintain the optical depth of the person, not that of the ground pivot.
+    // Counter-pan against the truck. Never reuse an already-applied tracking
+    // offset, tilt or runout pan as a second instruction on the new pose.
+    Shot=Current;
+    Shot.bValid=false;
+    Shot.bReframe=true;
+    Shot.bReveal=Shot.bFreshAction=Shot.bUrgent=false;
+    Shot.RunnerPan=Shot.ApproachTilt=Shot.ReactionUntil=0.;
+    Shot.EdgeSeconds=0.f;
+    Shot.Focus=bPair?(A.Foot+B->Foot)*.5:A.Foot;
+    if(B)Shot.SecondaryFocus=B->Foot;
+    Shot.RevealDuration=bPair?1.55f:1.30f;
+    const FVector Axis=B?(B->Foot-A.Foot).GetSafeNormal2D():FVector::ZeroVector;
+    const FVector Side(-Axis.Y,Axis.X,0.);
+    const double SignedSide=FVector::DotProduct(Eye-A.Foot,Side);
+    const double Sign=SignedSide*FVector::DotProduct(Right,Side)<0.?-1.:1.;
+    const double Travel=FMath::Min(bPair?76.:42.,Depth*.083);
+    const FVector NewEye=Eye+Right*(Sign*Travel)-Forward*(Travel*.32);
+    const FRotator Pan=(Eye+Forward*Depth-NewEye).Rotation();
+    Shot.Pose=PlaceLens(From,NewEye,FVector(Pan.Pitch,Pan.Yaw,From.FOV));
+    const bool bComposition=ShotCompositionVisible(Controller,Battle,Shot,Shot.Pose);
+    FSnowfordDirector Probe=*this;
+    Probe.StartPose=From;
+    Probe.EntryVelocity=Velocity;
+    Probe.EntryAcceleration=Acceleration;
+    Probe.ExitVelocity={};
+    Probe.Current=Shot;
+    Probe.DesiredPose=Shot.Pose;
+    Probe.TransitionDuration=Shot.RevealDuration;
+    Shot.bValid=bComposition && Probe.TransitionReadable(Controller,Battle,Current);
+    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector reframe_probe t=%.3f seq=%d age=%.2f composition=%d readable=%d travel=%.0f yaw=%.1f primary=%d secondary=%d"),
+        Battle.Time,TraceShotIndex,Now-ShotStarted,int32(bComposition),int32(Shot.bValid),
+        FVector::Dist(Eye,NewEye),AngleDistance(From.Look.Yaw,Pan.Yaw),A.Id,Shot.Secondary);
+    return Shot;
+}
+
 // After a burst, try to reveal another participant from the current side
 // of the street. No simulated actor or synthetic event is needed. The lens
 // must see both people, and the complete route is validated before selection.
@@ -297,7 +461,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
     using EKind=ESnowfordDirectorShot;
     FCandidate Best;
     Best.bValid=false;
-    if(Current.bReveal || (!Current.bSingleSubject && Current.Kind!=EKind::OverShoulder) ||
+    if(Current.bReveal || Current.bReframe || (!Current.bSingleSubject && Current.Kind!=EKind::OverShoulder) ||
         !Battle.Units.IsValidIndex(Current.Primary) || Velocity.Travel.Size()>100.)return Best;
     const auto& A=Battle.Units[Current.Primary];
     if(!A.Active() || A.Move.Size2D()>75. || A.Action==ECombatAction::Drag)return Best;
@@ -381,7 +545,13 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
     // When the opponent ducks, the recoil or the reload still belongs to
     // this soldier. Ease out to show the cover and the threatened lane
     // before leaving him. Do not pan to an unrelated distant exchange.
-    const bool bReaction=Current.Kind==EKind::OverShoulder ||
+    // A long quiet crouch can outlive the event that put the soldier
+    // here. Open the frame along the threat line before returning to a
+    // wide view. The same history and path checks apply to this move.
+    const bool bQuietCover=Current.Kind==EKind::Micro && Current.bSingleSubject &&
+        PassiveSeconds>=2.f && !A.Exposing() && !A.Throwing() &&
+        Battle.Units.IsValidIndex(Current.Secondary) && Battle.Units[Current.Secondary].Active();
+    const bool bReaction=bQuietCover || Current.Kind==EKind::OverShoulder ||
         (Current.Kind==EKind::Ordnance && !bSawRelease) ||
         (Now-ShotStarted<5. && Battle.Time-FMath::Max(A.LastShot,A.LastIncoming)<2.6f);
     if(!bReaction || Current.bOnSubject || A.Firing() ||
@@ -440,6 +610,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindTreatment(const ASnowfordCo
     Shot.SecondaryFocus=Patient.Foot;
     Shot.bUrgent=false;
     Shot.bReturn=false;
+    Shot.bRecovery=false;
     Shot.bReveal=true;
     Shot.RevealDuration=1.38f;
     const auto From=CurrentPose(Controller);

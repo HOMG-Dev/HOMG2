@@ -6,14 +6,13 @@ import json
 import math
 from pathlib import Path
 
-import cv2
-import numpy as np
-
 from analyze_director import read_trace, vector
 
 
 def measure_flow(previous, current, dt):
     """Median and upper quartile of screened feature speeds in screen widths/s."""
+    import cv2
+    import numpy as np
     h, w = previous.shape
     mask = np.zeros_like(previous)
     mask[int(.12*h):int(.93*h), int(.04*w):int(.96*w)] = 255
@@ -119,7 +118,20 @@ def pair_frames(trace):
     yield from pairs
 
 
+def verify_viewport(gray, path):
+    """Reject a partial native readback before normalizing flow by image width."""
+    import numpy as np
+    h, w = gray.shape
+    # No right or bottom image, yet a populated top-left quadrant. Black
+    # fades and ordinary letterboxing must not trigger this guard.
+    if (np.mean(gray[h//2:, :] > 12) < .001 and np.mean(gray[:, w//2:] > 12) < .001 and
+            np.mean(gray[:h//2, :w//2] > 16) > .15):
+        raise ValueError(f"Partial viewport in {path}. Re-record at native readback size.")
+
+
 def inspect(trace):
+    import cv2
+    import numpy as np
     result, images = [], []
     previous = last_camera = None
     last_index = -2
@@ -131,11 +143,14 @@ def inspect(trace):
         if image is None:
             raise ValueError(f"Unreadable viewport image {path}")
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        verify_viewport(gray, path)
         dt = float(row['dt'])
         t = float(row['t'])
         if dt <= 0:
             raise ValueError(f"Invalid frame duration at {t}")
         gap = (index != last_index+1 or t-float(last_camera['t']) > max(.08, 2*dt)
+               or ("engineframe" in row and "engineframe" in last_camera and
+                   int(row["engineframe"]) != int(last_camera["engineframe"])+1)
                or gray.shape != previous.shape)
         sample = {k:float(row[k]) for k in ('t','dt','speed','yawvel','pitchvel','px','py','motion','fov')}
         sample.update({k:int(row[k]) for k in ('seq','cut','shot','stage','pvis','primary','secondary','comp')})
@@ -151,9 +166,12 @@ def inspect(trace):
                       fallen=int(row.get('fallen', -1)), approach=float(row.get('approach', 0)),
                       phase=row['phase'], gap=gap, flow=None, upper=None, tracks=0,
                       change=None, drift=None, turn=None, luma=None)
+        # Keep absolute image differences on both sides of a cut to check
+        # viewport timing, but exclude that discontinuity from optical flow.
+        sample['image_change'] = None if gap else round(float(cv2.absdiff(previous, gray).mean())/255, 4)
         if not gap and not sample['cut']:
             sample['flow'], sample['upper'], sample['tracks'] = measure_flow(previous, gray, dt)
-            sample['luma'] = round(float(cv2.absdiff(previous, gray).mean())/255, 4)
+            sample['luma'] = sample['image_change']
             last = result[-1]
             if sample['pvis'] and last['pvis'] and sample['primary'] == last['primary']:
                 # UE reports NDC coordinates in [-1,1]. Convert both axes to frame widths.
@@ -172,7 +190,27 @@ def inspect(trace):
     if len(result) < 2:
         raise ValueError('Need consecutive frames. Enable -SnowfordDirectorTrace -SnowfordMotionWindows=5-16')
     mark_faults(result)
+    check_cut_alignment(result)
     return result, images
+
+
+def check_cut_alignment(rows):
+    """Flag a stronger neighboring image discontinuity for human review.
+
+    Explosions can exceed a legitimate cut. Flag only large discrepancies,
+    never move the cut or shift a sample on the basis of image intensity.
+    """
+    for i, row in enumerate(rows):
+        row["cut_offset"] = None
+        if not row["cut"] or i < 2 or i+2 >= len(rows):
+            continue
+        window = rows[i-2:i+3]
+        if any(r["image_change"] is None for r in window) or sum(r["cut"] for r in window) != 1:
+            continue
+        peak = max(range(5), key=lambda k: window[k]["image_change"])
+        row["cut_offset"] = 0
+        if window[peak]["image_change"] > max(.10, 2*row["image_change"]):
+            row["cut_offset"] = peak-2
 
 
 def mark_faults(rows):
@@ -199,6 +237,7 @@ def main():
     parser.add_argument('log', type=Path)
     parser.add_argument('--out', type=Path, help='output directory, defaults to the log directory')
     args = parser.parse_args()
+    import cv2
     cv2.setNumThreads(2)
     rows, images = inspect(read_trace(args.log))
     folder = args.out or args.log.parent
@@ -212,6 +251,9 @@ def main():
     page = folder / (name+'.html')
     page.write_text(template.replace('/*DATA*/null', json.dumps([rows, images], separators=(',',':'))),
                     encoding='utf-8')
+    checked = [r for r in rows if r["cut_offset"] is not None]
+    flagged = [(r["t"], r["cut_offset"]) for r in checked if r["cut_offset"]]
+    print("cut alignment:", len(checked), "checked, review (time, offset in frames):", flagged)
     print(page, len(rows), 'frames,', sum(r['gap'] for r in rows), 'segments,',
           sum(r['flow'] is not None for r in rows), 'frame pairs with reliable tracks')
     for key in ('spike', 'sweep'):

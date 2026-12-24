@@ -7,7 +7,7 @@
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
-#include "HAL/IConsoleManager.h"
+#include "ImageUtils.h"
 #include "ImageWriteQueue.h"
 #include "ImageWriteTask.h"
 #include "FrameGrabber.h"
@@ -17,26 +17,16 @@
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
 #include "RenderingThread.h"
+#include "RHIResources.h"
+#include "Rendering/SlateRenderer.h"
 #include "Slate/SceneViewport.h"
+#include "Widgets/SWindow.h"
 #include "Widgets/SViewport.h"
 
 namespace
 {
 const FIntPoint MotionCaptureSize(640, 360);
 constexpr int32 MotionJpegQuality = 90;
-
-struct FSnowfordMotionFramePayload final : IFramePayload
-{
-	FSnowfordMotionFramePayload(uint64 InSample, uint64 InEngineFrame, double InBattleTime, int32 InShotSequence)
-		: Sample(InSample), EngineFrame(InEngineFrame), BattleTime(InBattleTime), ShotSequence(InShotSequence)
-	{
-	}
-
-	uint64 Sample;
-	uint64 EngineFrame;
-	double BattleTime;
-	int32 ShotSequence;
-};
 
 FString CsvField(const FString& Value)
 {
@@ -59,6 +49,29 @@ void LogMotionDrop(uint64 Sample, uint64 EngineFrame, double BattleTime, int32 S
 		BattleTime, ShotSequence, Reason);
 }
 }
+
+// UE 5.8 normalizes the destination rectangle by the capture rectangle,
+// not the readback texture. A smaller reader would leave most pixels unwritten.
+// Resolve at native size first, then resample the CPU image for the JPEG.
+struct FSnowfordMotionCapture::FReadback final : FViewportSurfaceReader
+{
+	explicit FReadback(FIntPoint Size) : FViewportSurfaceReader(PF_B8G8R8A8, Size), NativeSize(Size) {}
+
+	void Prepare(FIntPoint Size)
+	{
+		check(IsInRenderingThread());
+		BlockUntilAvailable();
+		if (NativeSize != Size)
+		{
+			Resize(Size.X, Size.Y);
+			NativeSize = Size;
+		}
+		SetCaptureRect(FIntRect(FIntPoint::ZeroValue, Size));
+		SetWindowSize(Size);
+	}
+
+	FIntPoint NativeSize;
+};
 
 struct FSnowfordMotionCapture::FRunState
 {
@@ -157,16 +170,10 @@ void FSnowfordMotionCapture::Start(UWorld* InWorld)
 		return;
 	}
 
-	if (!FModuleManager::Get().LoadModule(TEXT("MovieSceneCapture")))
-	{
-		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture disabled: MovieSceneCapture module unavailable"));
-		RunState.Reset();
-		return;
-	}
 	WriteQueue = &FModuleManager::Get().LoadModuleChecked<IImageWriteQueueModule>(TEXT("ImageWriteQueue")).GetWriteQueue();
 	bEnabled = true;
 	UE_LOG(LogTemp, Display,
-		TEXT("SnowfordDirector motion_start folder=%s windows=%s size=%dx%d format=jpg quality=%d pending_readbacks=%d pending_writes=%d"),
+		TEXT("SnowfordDirector motion_start folder=%s windows=%s size=%dx%d format=jpg quality=%d pending_readbacks=%d pending_writes=%d pipeline=async_one_frame"),
 		*Folder, *Value, MotionCaptureSize.X, MotionCaptureSize.Y, MotionJpegQuality,
 		MaxPendingReadbacks, MaxPendingWrites);
 }
@@ -179,59 +186,15 @@ bool FSnowfordMotionCapture::IsInsideWindow(double BattleTime) const
 	});
 }
 
-bool FSnowfordMotionCapture::EnsureGrabber()
+bool FSnowfordMotionCapture::EnsureCaptureHook()
 {
-	if (Grabber.IsValid())
+	if (BackBufferReadyHandle.IsValid())
 	{
 		return true;
 	}
 	if (!bEnabled || !FSlateApplication::IsInitialized())
 	{
 		return false;
-	}
-
-	FrameLatencyVariable = IConsoleManager::Get().FindConsoleVariable(TEXT("framegrabber.framelatency"));
-	if (!FrameLatencyVariable)
-	{
-		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture disabled: framegrabber.framelatency is unavailable"));
-		return false;
-	}
-
-	PreviousFrameLatency = FrameLatencyVariable->GetInt();
-	PreviousFrameLatencyPriority = static_cast<EConsoleVariableFlags>(
-		FrameLatencyVariable->GetFlags() & ECVF_SetByMask);
-	if (PreviousFrameLatency != 0)
-	{
-		// Use the existing priority for both the temporary override and the
-		// restore. A lower SetByConstructor restore would be rejected after a
-		// SetByCode override, leaving a global renderer setting changed.
-		FrameLatencyVariable->Set(0, PreviousFrameLatencyPriority);
-		if (FrameLatencyVariable->GetInt() != 0)
-		{
-			UE_LOG(LogTemp, Error,
-				TEXT("SnowfordDirector motion capture disabled: cannot set framegrabber.framelatency=0 (current=%d flags=0x%x)"),
-				FrameLatencyVariable->GetInt(), uint32(FrameLatencyVariable->GetFlags()));
-			return false;
-		}
-		// ECVF_RenderThreadSafe variables keep a game-thread value and a render-thread
-		// shadow value. FFrameGrabber snapshots the shadow value before its own
-		// constructor flush, so it can otherwise cache the old latency and then see
-		// the new value in its first render callback. That callback calls
-		// FlushRenderingCommands from the render thread and crashes. Apply the CVar
-		// propagation while we are still on the game thread, before constructing it.
-		check(IsInGameThread());
-		FlushRenderingCommands();
-		bLatencyOverridden = true;
-		UE_LOG(LogTemp, Warning,
-			TEXT("SnowfordDirector motion capture temporarily set framegrabber.framelatency=0 (was %d) and synchronized the render-thread value to keep image and camera sample aligned"),
-			PreviousFrameLatency);
-	}
-	else
-	{
-		// Also drain a possible startup CVar propagation before FFrameGrabber
-		// snapshots the render-thread shadow value in its constructor.
-		check(IsInGameThread());
-		FlushRenderingCommands();
 	}
 
 	UWorld* CurrentWorld = World.Get();
@@ -243,7 +206,6 @@ bool FSnowfordMotionCapture::EnsureGrabber()
 	if (!ViewportInterface.IsValid())
 	{
 		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture cannot find the active game viewport"));
-		RestoreFrameLatency();
 		return false;
 	}
 
@@ -251,41 +213,57 @@ bool FSnowfordMotionCapture::EnsureGrabber()
 	if (!SceneViewport.IsValid() || SceneViewport->GetSize().X <= 0 || SceneViewport->GetSize().Y <= 0)
 	{
 		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture found an uninitialized game viewport"));
-		RestoreFrameLatency();
 		return false;
 	}
 
-	Grabber = MakeUnique<FFrameGrabber>(SceneViewport.ToSharedRef(), MotionCaptureSize, PF_B8G8R8A8, 3);
-	Grabber->StartCapturingFrames();
-	UE_LOG(LogTemp, Display, TEXT("SnowfordDirector motion_grabber viewport=%dx%d latency=%d"),
-		SceneViewport->GetSize().X, SceneViewport->GetSize().Y,
-		FrameLatencyVariable->GetInt());
-	return true;
-}
-
-void FSnowfordMotionCapture::RestoreFrameLatency()
-{
-	if (bLatencyOverridden && FrameLatencyVariable)
+	TSharedPtr<SWindow> Window = FSlateApplication::Get().FindWidgetWindow(ViewportWidget.ToSharedRef());
+	if (!Window.IsValid())
 	{
-		FrameLatencyVariable->Set(PreviousFrameLatency, PreviousFrameLatencyPriority);
-		if (FrameLatencyVariable->GetInt() != PreviousFrameLatency)
-		{
-			UE_LOG(LogTemp, Error,
-				TEXT("SnowfordDirector motion failed to restore framegrabber.framelatency=%d (current=%d flags=0x%x)"),
-				PreviousFrameLatency, FrameLatencyVariable->GetInt(), uint32(FrameLatencyVariable->GetFlags()));
-		}
-		else
-		{
-			// Keep the render-thread shadow in sync before another frame grabber can
-			// be created later in this process.
-			check(IsInGameThread());
-			FlushRenderingCommands();
-			UE_LOG(LogTemp, Display, TEXT("SnowfordDirector motion restored framegrabber.framelatency=%d"),
-				PreviousFrameLatency);
-		}
+		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture cannot find the game viewport window"));
+		return false;
 	}
-	bLatencyOverridden = false;
-	FrameLatencyVariable = nullptr;
+
+	TargetWindowPtr = Window.Get();
+	const FGeometry WidgetGeometry = ViewportWidget->GetCachedGeometry();
+	const FGeometry WindowGeometry = Window->GetWindowGeometryInWindow();
+	const TSharedPtr<FGenericWindow> NativeWindow = Window->GetNativeWindow();
+	const float NativeDpi = NativeWindow.IsValid() ? NativeWindow->GetDPIScaleFactor() : 0.f;
+	const FVector2D NativeSize = Window->GetSizeInScreen();
+	UE_LOG(LogTemp, Display,
+		TEXT("SnowfordDirector motion_geometry viewport_slate=%dx%d widget_abs=(%.1f,%.1f,%.1f,%.1f) window_abs=(%.1f,%.1f) native_size=(%.1f,%.1f) slate_scale=%.3f native_dpi=%.3f capture_rect_source=backbuffer_pixels"),
+		SceneViewport->GetSize().X, SceneViewport->GetSize().Y,
+		WidgetGeometry.GetAbsolutePosition().X, WidgetGeometry.GetAbsolutePosition().Y,
+		WidgetGeometry.GetAbsoluteSize().X, WidgetGeometry.GetAbsoluteSize().Y,
+		WindowGeometry.GetAbsoluteSize().X, WindowGeometry.GetAbsoluteSize().Y,
+		NativeSize.X, NativeSize.Y, FSlateApplication::Get().GetApplicationScale(), NativeDpi);
+
+	Surfaces.Reset();
+	Surfaces.Reserve(3);
+	SurfacePayloads.SetNum(3);
+	SurfaceHasPayload.Init(0, 3);
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		Surfaces.Add(MakeUnique<FReadback>(SceneViewport->GetSize()));
+	}
+	DrainSurface = MakeUnique<FReadback>(SceneViewport->GetSize());
+	check(IsInGameThread());
+	FlushRenderingCommands();
+	BackBufferReadyHandle = FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().AddRaw(
+		this, &FSnowfordMotionCapture::OnBackBufferReadyToPresent);
+	if (!BackBufferReadyHandle.IsValid())
+	{
+		DrainSurface.Reset();
+		Surfaces.Reset();
+		SurfacePayloads.Reset();
+		SurfaceHasPayload.Reset();
+		TargetWindowPtr = nullptr;
+		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion capture could not subscribe to BackBuffer presentation"));
+		return false;
+	}
+	UE_LOG(LogTemp, Display, TEXT("SnowfordDirector motion_capture_hook viewport_slate=%dx%d ring=%d output=%dx%d"),
+		SceneViewport->GetSize().X, SceneViewport->GetSize().Y, Surfaces.Num(),
+		MotionCaptureSize.X, MotionCaptureSize.Y);
+	return true;
 }
 
 uint64 FSnowfordMotionCapture::Request(uint64 EngineFrame, double BattleTime, int32 ShotSequence)
@@ -304,7 +282,7 @@ uint64 FSnowfordMotionCapture::Request(uint64 EngineFrame, double BattleTime, in
 	Record.Filename = Folder / FString::Printf(TEXT("%08llu.jpg"), static_cast<unsigned long long>(Sample));
 	RunState->SampleIndices.Add(Sample, RunState->Samples.Num() - 1);
 
-	if (!EnsureGrabber())
+	if (!EnsureCaptureHook())
 	{
 		Record.Status = TEXT("dropped");
 		Record.Detail = TEXT("viewport_unavailable");
@@ -321,9 +299,27 @@ uint64 FSnowfordMotionCapture::Request(uint64 EngineFrame, double BattleTime, in
 		return Sample;
 	}
 
-	const FFramePayloadPtr Payload = MakeShared<FSnowfordMotionFramePayload, ESPMode::ThreadSafe>(
-		Sample, EngineFrame, BattleTime, ShotSequence);
-	Grabber->CaptureThisFrame(Payload);
+	FFramePayload Payload;
+	Payload.Sample = Sample;
+	Payload.EngineFrame = EngineFrame;
+	Payload.BattleTime = BattleTime;
+	Payload.ShotSequence = ShotSequence;
+	// Queue the sample *between* the preceding Slate present and this frame's draw.
+	// Publishing directly from the game thread can tag the previous back buffer
+	// with a new window's first sample when the render thread is one frame behind.
+	ENQUEUE_RENDER_COMMAND(SnowfordRequestMotionFrame)(
+		[this, Payload](FRHICommandListImmediate&)
+		{
+			if (RequestedFrame_RenderThread.IsSet())
+			{
+				// A skipped present must not shift the rest of a capture window.
+				FReadyFrame Missed;
+				Missed.Payload = RequestedFrame_RenderThread.GetValue();
+				Missed.bMissedPresentation = true;
+				ReadyFrames.Enqueue(MoveTemp(Missed));
+			}
+			RequestedFrame_RenderThread = Payload;
+		});
 	++PendingReadbacks;
 	Record.Status = TEXT("queued");
 	UE_LOG(LogTemp, Display,
@@ -331,6 +327,154 @@ uint64 FSnowfordMotionCapture::Request(uint64 EngineFrame, double BattleTime, in
 		static_cast<unsigned long long>(Sample), static_cast<unsigned long long>(EngineFrame),
 		BattleTime, ShotSequence);
 	return Sample;
+}
+
+void FSnowfordMotionCapture::OnBackBufferReadyToPresent(SWindow& SlateWindow,
+	ISlateViewportProvider& ViewportProvider)
+{
+	if (&SlateWindow != TargetWindowPtr || Surfaces.IsEmpty())
+	{
+		return;
+	}
+	check(IsInRenderingThread());
+
+	const FTextureRHIRef BackBuffer = ViewportProvider.GetBackBufferResource();
+	if (!BackBuffer.IsValid())
+	{
+		return;
+	}
+	LastBackBuffer_RenderThread = BackBuffer;
+
+	const bool bHasNewPayload = RequestedFrame_RenderThread.IsSet();
+	if (!bHasNewPayload && PendingSurfaceIndex_RenderThread == INDEX_NONE)
+	{
+		return;
+	}
+
+	const int32 Width = BackBuffer->GetSizeX();
+	const int32 Height = BackBuffer->GetSizeY();
+	if (Width <= 0 || Height <= 0)
+	{
+		return;
+	}
+
+	const int32 ReadbackIndex = PendingSurfaceIndex_RenderThread;
+	FViewportSurfaceReader* ReadbackSurface = ReadbackIndex != INDEX_NONE
+		? Surfaces[ReadbackIndex].Get()
+		: nullptr;
+	int32 WriteIndex = INDEX_NONE;
+	FReadback* WriteSurface = nullptr;
+	if (bHasNewPayload)
+	{
+		WriteIndex = NextSurfaceIndex_RenderThread;
+		if (WriteIndex == ReadbackIndex)
+		{
+			WriteIndex = (WriteIndex + 1) % Surfaces.Num();
+		}
+		WriteSurface = Surfaces[WriteIndex].Get();
+		WriteSurface->Prepare(FIntPoint(Width, Height));
+		WriteSurface->Initialize();
+		SurfacePayloads[WriteIndex] = RequestedFrame_RenderThread.GetValue();
+		RequestedFrame_RenderThread.Reset();
+		SurfaceHasPayload[WriteIndex] = 1;
+		PendingSurfaceIndex_RenderThread = WriteIndex;
+		NextSurfaceIndex_RenderThread = (WriteIndex + 1) % Surfaces.Num();
+	}
+	else
+	{
+		// A separate scratch surface lets the final sampled frame be read back
+		// without creating another frame that would itself need draining.
+		WriteSurface = DrainSurface.Get();
+		if (!WriteSurface)
+		{
+			return;
+		}
+		WriteSurface->Prepare(FIntPoint(Width, Height));
+		PendingSurfaceIndex_RenderThread = INDEX_NONE;
+	}
+
+	if (!bCaptureGeometryLogged)
+	{
+		bCaptureGeometryLogged = true;
+		UE_LOG(LogTemp, Display,
+			TEXT("SnowfordDirector motion_backbuffer size=%dx%d capture_rect=(0,0,%d,%d) output=%dx%d source=actual_backbuffer_pixels resample=cpu_native"),
+			Width, Height, Width, Height, MotionCaptureSize.X, MotionCaptureSize.Y);
+	}
+
+	const int32 CompletedSurfaceIndex = ReadbackIndex;
+	WriteSurface->ResolveRenderTarget(ReadbackSurface, BackBuffer,
+		[this, CompletedSurfaceIndex](FColor* ColorBuffer, int32 BufferWidth, int32 BufferHeight)
+		{
+			if (CompletedSurfaceIndex != INDEX_NONE)
+			{
+				OnFrameReady(CompletedSurfaceIndex, ColorBuffer, BufferWidth, BufferHeight);
+			}
+		});
+
+}
+
+void FSnowfordMotionCapture::OnFrameReady(int32 SurfaceIndex, FColor* ColorBuffer, int32 Width, int32 Height)
+{
+	check(IsInRenderingThread());
+	if (!Surfaces.IsValidIndex(SurfaceIndex))
+	{
+		return;
+	}
+	if (!SurfaceHasPayload.IsValidIndex(SurfaceIndex) || SurfaceHasPayload[SurfaceIndex] == 0)
+	{
+		UE_LOG(LogTemp, Error, TEXT("SnowfordDirector motion_readback_missing_payload surface=%d"), SurfaceIndex);
+		return;
+	}
+
+	FReadyFrame Frame;
+	Frame.Payload = SurfacePayloads[SurfaceIndex];
+	SurfaceHasPayload[SurfaceIndex] = 0;
+	// MapStagingSurface can return a padded row pitch, in pixels.
+	Frame.Size = Surfaces[SurfaceIndex]->NativeSize;
+	Frame.bValid = ColorBuffer && Width >= Frame.Size.X && Height >= Frame.Size.Y;
+	if (Frame.bValid)
+	{
+		Frame.Pixels.SetNumUninitialized(int64(Frame.Size.X) * Frame.Size.Y);
+		for (int32 Y = 0; Y < Frame.Size.Y; ++Y)
+		{
+			FMemory::Memcpy(Frame.Pixels.GetData() + int64(Y) * Frame.Size.X,
+				ColorBuffer + int64(Y) * Width, Frame.Size.X * sizeof(FColor));
+		}
+	}
+	ReadyFrames.Enqueue(MoveTemp(Frame));
+}
+
+void FSnowfordMotionCapture::DrainPendingReadback_RenderThread()
+{
+	check(IsInRenderingThread());
+	if (PendingSurfaceIndex_RenderThread == INDEX_NONE)
+	{
+		LastBackBuffer_RenderThread.SafeRelease();
+		return;
+	}
+
+	const int32 ReadbackIndex = PendingSurfaceIndex_RenderThread;
+	PendingSurfaceIndex_RenderThread = INDEX_NONE;
+	if (LastBackBuffer_RenderThread.IsValid() && DrainSurface.IsValid() && Surfaces.IsValidIndex(ReadbackIndex))
+	{
+		DrainSurface->Prepare(FIntPoint(LastBackBuffer_RenderThread->GetSizeX(), LastBackBuffer_RenderThread->GetSizeY()));
+		DrainSurface->ResolveRenderTarget(Surfaces[ReadbackIndex].Get(), LastBackBuffer_RenderThread,
+			[this, ReadbackIndex](FColor* ColorBuffer, int32 Width, int32 Height)
+			{
+				OnFrameReady(ReadbackIndex, ColorBuffer, Width, Height);
+			});
+	}
+	else if (Surfaces.IsValidIndex(ReadbackIndex))
+	{
+		// Reset is safe here because StopCapturing flushes the render command
+		// queue before destroying the readers.
+		Surfaces[ReadbackIndex]->Reset();
+		if (SurfaceHasPayload.IsValidIndex(ReadbackIndex))
+		{
+			SurfaceHasPayload[ReadbackIndex] = 0;
+		}
+	}
+	LastBackBuffer_RenderThread.SafeRelease();
 }
 
 void FSnowfordMotionCapture::Tick()
@@ -346,54 +490,56 @@ void FSnowfordMotionCapture::Tick()
 
 void FSnowfordMotionCapture::DrainFrames()
 {
-	if (!Grabber.IsValid())
-	{
-		return;
-	}
-
-	TArray<FCapturedFrameData> Frames = Grabber->GetCapturedFrames();
-	for (FCapturedFrameData& Frame : Frames)
+	FReadyFrame Frame;
+	while (ReadyFrames.Dequeue(Frame))
 	{
 		PendingReadbacks = FMath::Max(0, PendingReadbacks - 1);
-		const FSnowfordMotionFramePayload* Payload = Frame.GetPayload<FSnowfordMotionFramePayload>();
-		if (!Payload || !RunState.IsValid())
+		if (!RunState.IsValid())
 		{
 			UE_LOG(LogTemp, Warning, TEXT("SnowfordDirector motion_drop reason=missing_frame_payload"));
 			continue;
 		}
 
-		const int32* RecordIndex = RunState->SampleIndices.Find(Payload->Sample);
+		const int32* RecordIndex = RunState->SampleIndices.Find(Frame.Payload.Sample);
 		if (!RecordIndex || !RunState->Samples.IsValidIndex(*RecordIndex))
 		{
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("unknown_sample"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("unknown_sample"));
 			continue;
 		}
 		FRunState::FSample& Record = RunState->Samples[*RecordIndex];
 		if (Record.Status != TEXT("queued"))
 		{
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("sample_already_closed"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("sample_already_closed"));
 			continue;
 		}
-		if (Frame.BufferSize.X <= 0 || Frame.BufferSize.Y <= 0 ||
-			Frame.ColorBuffer.Num() < Frame.BufferSize.X * Frame.BufferSize.Y)
+		if (Frame.bMissedPresentation)
+		{
+			Record.Status = TEXT("missing_readback");
+			Record.Detail = TEXT("no_presented_frame_before_next_request");
+			++RunState->MissingReadbacks;
+			LogMotionDrop(Record.Sample, Record.EngineFrame, Record.BattleTime, Record.ShotSequence, *Record.Detail);
+			continue;
+		}
+		if (!Frame.bValid || Frame.Size.X <= 0 || Frame.Size.Y <= 0 ||
+			Frame.Pixels.Num() < int64(Frame.Size.X) * int64(Frame.Size.Y))
 		{
 			Record.Status = TEXT("dropped");
 			Record.Detail = TEXT("invalid_readback");
 			++RunState->DroppedReadbacks;
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("invalid_readback"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("invalid_readback"));
 			continue;
 		}
-		if (Record.EngineFrame != Payload->EngineFrame || Record.BattleTime != Payload->BattleTime ||
-			Record.ShotSequence != Payload->ShotSequence)
+		if (Record.EngineFrame != Frame.Payload.EngineFrame || Record.BattleTime != Frame.Payload.BattleTime ||
+			Record.ShotSequence != Frame.Payload.ShotSequence)
 		{
 			Record.Status = TEXT("dropped");
 			Record.Detail = TEXT("payload_metadata_mismatch");
 			++RunState->DroppedReadbacks;
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("payload_metadata_mismatch"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("payload_metadata_mismatch"));
 			continue;
 		}
 		if (PendingWrites.Num() >= MaxPendingWrites)
@@ -401,16 +547,27 @@ void FSnowfordMotionCapture::DrainFrames()
 			Record.Status = TEXT("dropped");
 			Record.Detail = TEXT("write_backpressure");
 			++RunState->DroppedWrites;
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("write_backpressure"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("write_backpressure"));
 			continue;
 		}
 
-		Record.Width = Frame.BufferSize.X;
-		Record.Height = Frame.BufferSize.Y;
+		if (Frame.Size != MotionCaptureSize)
+		{
+			TArray64<FColor> Scaled;
+			Scaled.SetNumUninitialized(MotionCaptureSize.X * MotionCaptureSize.Y);
+			FImageUtils::ImageResize(Frame.Size.X, Frame.Size.Y,
+				TArrayView<const FColor>(Frame.Pixels.GetData(), int32(Frame.Pixels.Num())),
+				MotionCaptureSize.X, MotionCaptureSize.Y,
+				TArrayView<FColor>(Scaled.GetData(), int32(Scaled.Num())), true);
+			Frame.Pixels = MoveTemp(Scaled);
+			Frame.Size = MotionCaptureSize;
+		}
+		Record.Width = Frame.Size.X;
+		Record.Height = Frame.Size.Y;
 		TUniquePtr<FImageWriteTask> Task = MakeUnique<FImageWriteTask>();
 		Task->PixelData = MakeUnique<TImagePixelData<FColor>>(
-			Frame.BufferSize, TArray64<FColor>(MoveTemp(Frame.ColorBuffer)));
+			Frame.Size, MoveTemp(Frame.Pixels));
 		Task->Filename = Record.Filename;
 		Task->Format = EImageFormat::JPEG;
 		Task->CompressionQuality = MotionJpegQuality;
@@ -421,14 +578,14 @@ void FSnowfordMotionCapture::DrainFrames()
 			Record.Status = TEXT("dropped");
 			Record.Detail = TEXT("image_write_queue_full");
 			++RunState->DroppedWrites;
-			LogMotionDrop(Payload->Sample, Payload->EngineFrame, Payload->BattleTime,
-				Payload->ShotSequence, TEXT("image_write_queue_full"));
+			LogMotionDrop(Frame.Payload.Sample, Frame.Payload.EngineFrame, Frame.Payload.BattleTime,
+				Frame.Payload.ShotSequence, TEXT("image_write_queue_full"));
 			continue;
 		}
 
 		Record.Status = TEXT("writing");
 		FPendingWrite& Pending = PendingWrites.AddDefaulted_GetRef();
-		Pending.Sample = Payload->Sample;
+		Pending.Sample = Frame.Payload.Sample;
 		Pending.Future = MoveTemp(Future);
 	}
 }
@@ -478,20 +635,35 @@ void FSnowfordMotionCapture::PollWrites()
 
 void FSnowfordMotionCapture::StopCapturing(bool bFlushRenderCommands)
 {
-	if (Grabber.IsValid())
+	check(IsInGameThread());
+	// Finish all submitted draws with the callback still bound. The game
+	// thread has stopped submitting requests and owns delegate removal.
+	if (BackBufferReadyHandle.IsValid())
 	{
-		if (Grabber->IsCapturingFrames())
-		{
-			Grabber->StopCapturingFrames();
-		}
-		if (bFlushRenderCommands)
-		{
-			FlushRenderingCommands();
-		}
-		DrainFrames();
-		Grabber.Reset();
+		FlushRenderingCommands();
 	}
+	if (BackBufferReadyHandle.IsValid() && FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().Remove(BackBufferReadyHandle);
+	}
+	BackBufferReadyHandle.Reset();
 
+	if (!Surfaces.IsEmpty())
+	{
+		ENQUEUE_RENDER_COMMAND(SnowfordMotionCaptureDrain)(
+			[this](FRHICommandListImmediate& RHICmdList)
+			{
+				RequestedFrame_RenderThread.Reset();
+				DrainPendingReadback_RenderThread();
+			});
+		// This command runs after any in-flight back-buffer callback. Draining and
+		// fencing here keeps every reader and callback target alive until the
+		// render-thread-only surface index and back-buffer reference are retired.
+		FlushRenderingCommands();
+	}
+	DrainFrames();
+
+	// Any unpresented request remains queued in the manifest.
 	if (RunState.IsValid())
 	{
 		for (FRunState::FSample& Record : RunState->Samples)
@@ -507,8 +679,11 @@ void FSnowfordMotionCapture::StopCapturing(bool bFlushRenderCommands)
 		}
 	}
 	PendingReadbacks = 0;
-
-	RestoreFrameLatency();
+	DrainSurface.Reset();
+	Surfaces.Reset();
+	SurfacePayloads.Reset();
+	SurfaceHasPayload.Reset();
+	TargetWindowPtr = nullptr;
 }
 
 void FSnowfordMotionCapture::Stop(bool bFlushRenderCommands)
@@ -563,7 +738,7 @@ void FSnowfordMotionCapture::SealRun()
 	bSealed = true;
 	FString Csv = TEXT("sample,engine_frame,battle_time,shot_sequence,width,height,file,status,detail\r\n");
 	int32 Dropped = 0;
-		for (const FRunState::FSample& Record : RunState->Samples)
+	for (const FRunState::FSample& Record : RunState->Samples)
 	{
 		if (Record.Status == TEXT("dropped") || Record.Status == TEXT("failed") ||
 				Record.Status == TEXT("missing_readback") || Record.Status == TEXT("pending_at_shutdown"))
