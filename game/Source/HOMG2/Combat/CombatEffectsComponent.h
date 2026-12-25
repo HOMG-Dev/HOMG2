@@ -16,6 +16,7 @@ struct FCombatFireState;
 struct FCombatShot;
 struct FCombatRouteProvider;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UStaticMeshComponent;
 class UPointLightComponent;
 class USoundBase;
@@ -41,11 +42,16 @@ public:
         BlastSmokeShape=FVector2f(FMath::Clamp(Width,.60f,1.f),FMath::Clamp(Rise,.55f,1.f));
         BlastSootDensity=FMath::Clamp(Density,.60f,1.80f);
     }
+    static constexpr float PlumeDuration=4.f;
+    void SetBlastVariation(uint32 Variation) { BlastVariation=Variation; }
+    float BlastDuration(const FCombatBlast& Blast) const { return bUseHighCostBlast?Blast.Lifetime():PlumeDuration; }
     void Gunshot(const FCombatShot& Shot,FVector Muzzle,bool Heavy,bool BodyHit,const FHitResult& Block,
         const FCombatRouteProvider& Routes,const UCombatGroundComponent& Ground);
     void Reset();
+    int32 GetVisiblePlumeCount() const;
     void CollapseDust(const FBox& Bounds,float Now) { StructuralDust.Emplace(Bounds,Now); }
 private:
+    static constexpr int32 MaxVisibleBlasts=16;
     TArray<TPair<FBox,float>> StructuralDust;
     UPROPERTY()
     TObjectPtr<UStaticMesh> Shell;
@@ -69,6 +75,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UTextureRenderTargetVolume> ImpactEddies;
     void RenderImpacts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind);
+    UCombatBlastVolume* CreateImpactVolume();
     void LoadGunEffects();
     void PrimeGunEffects();
     void RenderGunEffects(const ACombatBattleSimulation& Sim,float Now);
@@ -76,8 +83,12 @@ private:
     UPROPERTY()
     TObjectPtr<UTexture2D> GroundColour;
     float GroundSpan=0.f;
-    FVector2f BlastSmokeShape=FVector2f(1.f,1.f);
-    float BlastSootDensity=1.f;
+    FVector2f BlastSmokeShape=FVector2f(1.f,.78f);
+    float BlastSootDensity=1.36f;
+    bool bUseHighCostBlast=false;
+    uint32 BlastVariation=0;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> PlumeMaterial;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> PowderMaterial;
     UPROPERTY()
@@ -116,6 +127,10 @@ private:
     TArray<TObjectPtr<UStaticMeshComponent>> Volumes;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UPointLightComponent>> Flashes;
+    UPROPERTY()
+    TObjectPtr<UMaterialInterface> ImpactFlashMask;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMaterialInstanceDynamic>> FlashMasks;
     TArray<TWeakObjectPtr<UAudioComponent>> Voices;
     UStaticMeshComponent* Acquire(TArray<TObjectPtr<UStaticMeshComponent>>& Pool,int32 Index);
     void PlayReport(int32 Index,FVector Position,float Level,float Pitch=1.f);

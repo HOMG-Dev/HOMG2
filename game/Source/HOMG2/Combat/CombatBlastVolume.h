@@ -9,6 +9,7 @@
 class UTextureRenderTargetVolume;
 struct FImpactEnvironment;
 struct FImpactStep;
+struct FImpactParticles;
 class UInstancedStaticMeshComponent;
 class UDecalComponent;
 
@@ -41,6 +42,13 @@ struct FImpactSpray
     float Obstruction;
 };
 
+struct FSmokeBillow
+{
+    FVector3f Kick, Radial;
+    float Delay, Radius, Lift, Roll, Phase, Density;
+    bool bDust;
+};
+
 /** Persistent GPU fields for a single impact, kept in world space across camera changes. */
 UCLASS()
 class UCombatBlastVolume final : public UStaticMeshComponent
@@ -55,7 +63,7 @@ public:
     bool IsFree() const { return Born<0.f; }
     void Prime(UMaterialInterface* Material,UStaticMesh* Shell,UTextureRenderTargetVolume* Eddies);
     void ActivateBlast(const FCombatBlast& B,FVector Wind,UTexture2D* GroundColour,float GroundSpan,
-        FVector2f SmokeShape,float SootDensity);
+        FVector2f SmokeShape,float SootDensity,uint32 Variation,FIntVector ParticleGrid);
     void Simulate(float Age);
     void ReleaseBlast();
     FIntVector GetGridSize() const {return Grid;}
@@ -109,6 +117,10 @@ private:
     TArray<FImpactSpray> Sprays;
     void LaunchSprays(const FCombatBlast& Blast);
     void SampleSprays(FImpactStep& Step) const;
+    TArray<FSmokeBillow> Billows;
+    bool bParticleBlast=false;
+    void EmitBillows();
+    void DrawParticles(float Age);
     float GritTime=0.f;
     void Scatter(const FCombatBlast& Blast);
     void UpdateChips(float Age);

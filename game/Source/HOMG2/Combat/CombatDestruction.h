@@ -27,10 +27,19 @@ struct FCombatStructureProfile
     uint64 WallMaterials=0;
 };
 
+struct FCombatOpening
+{
+    FVector BuildingOrigin;
+    FVector Position;
+    FVector Normal;
+    int32 RemovedCells;
+};
+
 struct FCombatGeometryChange
 {
     FBox Bounds=FBox(ForceInit);
     TArray<FVector> Access;
+    TArray<FCombatOpening> Openings;
     TArray<FBox> Collapsed;
     bool Changed() const {return Bounds.IsValid!=0;}
 };
@@ -43,6 +52,10 @@ class HOMG2_API UCombatDestructionComponent final : public UActorComponent
     GENERATED_BODY()
 public:
     UCombatDestructionComponent();
+    // Presentation can track permanent changes without polling collision or inferring holes from debris.
+    DECLARE_MULTICAST_DELEGATE_OneParam(FStructureChanged, const FCombatGeometryChange&);
+    FStructureChanged OnStructureChanged;
+    FSimpleMulticastDelegate OnStructuresRestored;
     // Only registered building and masonry components (including their cut
     // replacements) can be designated. Other vertical obstacles still block.
     static FName WallTag() {return TEXT("Combat.Wall");}

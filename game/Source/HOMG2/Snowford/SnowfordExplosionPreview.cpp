@@ -2,6 +2,7 @@
 
 #include "Camera/CameraActor.h"
 #include "Combat/CombatExplosion.h"
+#include "Combat/CombatEffectsComponent.h"
 #include "Components/InputComponent.h"
 #include "EngineUtils.h"
 #if WITH_EDITOR
@@ -12,6 +13,7 @@
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 #include "UnrealClient.h"
 #endif
 
@@ -39,14 +41,55 @@ void ASnowfordExplosionPreviewController::BeginPlay()
         break;
     }
 #if WITH_EDITOR
+    if(Explosion)
+    {
+        FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionSeed="),Explosion->VariationSeed);
+        if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionFixed")))Explosion->bVaryPlayback=false;
+    }
+    // Baseline for a paired GPU profile in the same level, with the same
+    // camera, warmed assets and render settings as the looping measurement.
+    int32 Count=0;
+    if(Explosion && (FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionIdle")) ||
+        FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionCount="),Count)))
+    {
+        Explosion->bAutoPlay=false;
+        Explosion->StopExplosion();
+        Count=FMath::Clamp(Count,0,16);
+        const FVector Right=GetViewTarget()->GetActorRightVector();
+        for(int32 I=0;I<Count;++I)
+        {
+            const double Offset=(I-.5*(Count-1))*FMath::Min(210.,960./FMath::Max(1,Count-1));
+            auto& Blast=ProfileBlasts.AddDefaulted_GetRef();
+            Blast.Origin=Explosion->GetActorLocation()+Right*Offset;
+            Blast.Kind=ECombatPayload::RPG;
+            Blast.Ground=EImpactGround::Soil;
+            Blast.CraterRadius=169.8f;
+        }
+        ProfileFrame=0;
+        UE_LOG(LogExplosionPreview,Display,TEXT("Profiling %d simultaneous impacts at 60 Hz"),Count);
+        return;
+    }
     if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionFrames="),CaptureDirectory))
     {
         CaptureDirectory=FPaths::ConvertRelativePathToFull(CaptureDirectory);
         IFileManager::Get().MakeDirectory(*CaptureDirectory,true);
         FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionFrameCount="),CaptureLength);
-        CaptureLength=FMath::Max(37,CaptureLength);
+        FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionImpactFrame="),ImpactFrame);
+        if(Explosion && FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionOrbit="),OrbitDegrees))
+        {
+            OrbitStart=GetViewTarget()->GetActorLocation();
+            const FVector Look=GetViewTarget()->GetActorForwardVector();
+            const double Distance=FVector::Dist2D(Explosion->GetActorLocation(),OrbitStart)/FMath::Max(.001,Look.Size2D());
+            OrbitCenter=OrbitStart+Look*Distance;
+        }
+        CaptureLength=FMath::Max(1,CaptureLength);
+        ImpactFrame=FMath::Clamp(ImpactFrame,0,CaptureLength-1);
         bAudioOnly=FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionAudioOnly"));
-        if(bAudioOnly)FApp::SetUnfocusedVolumeMultiplier(1.f);
+        if(bAudioOnly)
+        {
+            FApp::SetUnfocusedVolumeMultiplier(1.f);
+            if(Explosion)Explosion->bPlaySound=true;
+        }
     }
 #endif
 }
@@ -92,6 +135,21 @@ bool ASnowfordExplosionPreviewController::SaveCapturedAudio()
 void ASnowfordExplosionPreviewController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if(ProfileFrame!=INDEX_NONE)
+    {
+        if(WarmupFrames<120)
+        {
+            if(!FAssetCompilingManager::Get().GetNumRemainingAssets())++WarmupFrames;
+            return;
+        }
+        auto* Effects=Explosion->FindComponentByClass<UCombatEffectsComponent>();
+        if(ProfileFrame==0)Effects->Reset();
+        Effects->UpdateBlasts(ProfileBlasts,ProfileFrame/60.f,Explosion->Wind);
+        CSV_CUSTOM_STAT_GLOBAL(ExplosionPhase,ProfileFrame+1,ECsvCustomStatOp::Set);
+        CSV_CUSTOM_STAT_GLOBAL(ExplosionPlumes,Effects->GetVisiblePlumeCount(),ECsvCustomStatOp::Set);
+        ProfileFrame=(ProfileFrame+1)%240;
+        return;
+    }
     if(CaptureDirectory.IsEmpty())return;
     if(!Explosion || !GetViewTarget() || !GetViewTarget()->ActorHasTag(TEXT("ExplosionPreviewCamera")))
     {
@@ -110,7 +168,6 @@ void ASnowfordExplosionPreviewController::Tick(float DeltaSeconds)
         return;
     }
     if(!bAudioOnly && FScreenshotRequest::IsScreenshotRequested())return;
-    constexpr int32 ImpactFrame=36;
     if(CaptureFrame==0)
     {
         if(bAudioOnly)
@@ -126,6 +183,12 @@ void ASnowfordExplosionPreviewController::Tick(float DeltaSeconds)
         }
         UE_LOG(LogExplosionPreview,Display,TEXT("Recording %s for %d frames, impact on frame %d"),
             bAudioOnly?TEXT("audio"):TEXT("images"),CaptureLength,ImpactFrame);
+    }
+    if(OrbitDegrees!=0.f)
+    {
+        const double Angle=OrbitDegrees*double(CaptureFrame)/FMath::Max(1,CaptureLength-1);
+        const FVector Offset=(OrbitStart-OrbitCenter).RotateAngleAxis(Angle,FVector::UpVector);
+        GetViewTarget()->SetActorLocationAndRotation(OrbitCenter+Offset,(-Offset).Rotation());
     }
     if(CaptureFrame==ImpactFrame)
     {

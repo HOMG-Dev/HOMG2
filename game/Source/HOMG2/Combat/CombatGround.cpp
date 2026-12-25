@@ -279,6 +279,9 @@ void UCombatGroundComponent::Bind(UCombatGroundData* Source)
             if(!Layer || !Layer->GetStaticMesh())continue;
             const auto& Name=Layer->GetStaticMesh()->GetPathName();
             if(!Name.Contains(TEXT("/HarvestGrass/")))continue;
+            // Older Snowford maps stored these stands as shadow casters.
+            // They still receive light and shadows and react to craters.
+            Layer->SetCastShadow(false);
             for(int32 I=0;I<Layer->GetInstanceCount();++I)
             {
                 FTransform Pose;

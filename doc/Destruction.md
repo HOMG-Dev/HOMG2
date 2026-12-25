@@ -13,7 +13,8 @@
 
 - [CombatGround.cpp](../game/Source/HOMG2/Combat/CombatGround.cpp) 与 [CombatGroundDeform.inl](../game/Source/HOMG2/Combat/CombatGroundDeform.inl) 处理可变形地面、坑沿和碰撞。贴地爆炸才会挖坑，地表分类区分土壤、硬路面和覆盖层。`FCombatBlastProfile` 的伤害半径、峰值及对地作用系数决定基础尺寸，再叠加 ±30% 波动和不规则边界。泥地上手雷基础半径约 0.64 米，RPG 约 1.85 米，硬路面另乘 0.89。
 - [CombatEjecta.cpp](../game/Source/HOMG2/Combat/CombatEjecta.cpp) 等表现代码生成飞溅。土壤飞散更远，硬路面抛出较短程的碎块。白闪折射、火星、火焰、爆炸体积烟和尾迹与伤害计算分离。`-NoImpactRefraction` 可用于画面对照。
-- 改烟尘先查 [CombatBlastVolume.cpp](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp)、[ImpactVolume.cpp](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) 和 [ImpactGas.usf](../game/Shaders/Combat/ImpactGas.usf)。烟雾弹的 AI 遮蔽另查 `FCombatSmoke` 与 `Obscuration`。
+- 贴地喷土与黑烟共用起爆方向。[CombatBlastVolume.cpp](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp) 从喷流生成独立运动的烟团，[ImpactVolume.cpp](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) 和 [ImpactGas.usf](../game/Shaders/Combat/ImpactGas.usf) 计算三维密度和受光，[ProceduralBlast.ush](../game/Shaders/Combat/ProceduralBlast.ush) 合成烟尘。默认烟团在 4 秒内淡出，不影响弹坑和场景破坏的存续时间。烟雾弹的 AI 遮蔽另查 `FCombatSmoke` 与 `Obscuration`。
+- [独立预览蓝图](../game/Scripts/Snowford/README.md#独立爆炸资产)只播放视觉效果与可选音效。验证弹坑时使用[雪渡地面命中](Testing.md#雪渡地面命中)，对照 `GroundFX crater` 行的 `radius` 和 `actual` 核对半径和实际深度，单位为厘米。
 
 ## 砖墙按局部受损
 
@@ -36,6 +37,14 @@
 - [CombatFracture.inl](../game/Source/HOMG2/Combat/CombatFracture.inl) 提供几何切分。整栋倒塌时，垂直墙面按砖行切分，[CombatWallFall.inl](../game/Source/HOMG2/Combat/CombatWallFall.inl) 按材质合批，分别计算碎片的重力、旋转、落地反弹和静止。楼板与屋顶单独分片。采用批量模拟以控制开销，整楼碎砖不逐个建立 Chaos 刚体。
 - 倒塌本身不追加人员伤害。人员和伤员附近留出撤离空间。真正阻挡移动、视线和射击的是残墙、树干及废墟碰撞，这些可以继续被摧毁。木制围栏等软目标可被手雷或 RPG 切碎，RPG 也能放倒树木。
 - [SnowfordRoutes.cpp](../game/Source/HOMG2/Snowford/SnowfordRoutes.cpp) 将 `Combat.Trunk`、`Combat.Rubble`、`Combat.Breach` 分别映射为 `TreeTrunk`、`Rubble`、`BreachedWall`。救援日志检查器也识别这些表面。新增动态掩体类别时一起更新 `rescue_metrics`。
+
+## 破坏后的光照
+
+雪渡默认使用[混合光照](../game/Scripts/Snowford/README.md#混合光照)。太阳光和虚拟阴影继续根据场景几何绘制。房间间接光另从预计算数据读取。只有墙芯实际贯通时，`FCombatGeometryChange::Openings` 才记录建筑原点、洞口、法线及移除砖格数。新通行点也可能来自倒树或废墟，不能据此判断窗洞。
+
+[SnowfordLighting.cpp](../game/Source/HOMG2/Snowford/SnowfordLighting.cpp) 将贯通点变换到建筑本地，在洞口两侧查找所属房间。接近外墙的洞口引入较强天光，内墙之间只做弱补光，顶层上方的洞口使用更长的垂直衰减。补光在 0.32 秒内淡入，限制到对应楼层和相邻房间。房间分区沿用原始隔断，多次贯通不会重新计算整个户型的光线反弹。
+
+整楼倒塌优先于同一击的局部开洞。倒塌时清除本楼的采光点，并在 3 档隐藏属于中央大楼的原有顶灯。重置对局时恢复。图形关闭时不需要数据，视觉更新不参与弹道、命中、碰撞及寻路。见[混合光照与破坏复测](Testing.md#混合光照与破坏复测)。
 
 ## 烘焙和排错
 

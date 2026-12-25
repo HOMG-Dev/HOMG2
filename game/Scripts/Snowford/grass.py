@@ -345,7 +345,7 @@ def create(l):
                 m=Solid()
                 for part in plant.parts:m.sweep(part,lod,species)
                 if lod==0:
-                    l.mesh(key,'HarvestGrass',[MATERIAL],m.p,m.n,m.uv,m.c,m.f,macro=m.wind,shadow=True)
+                    l.mesh(key,'HarvestGrass',[MATERIAL],m.p,m.n,m.uv,m.c,m.f,macro=m.wind,shadow=False)
                     parts.append(len(m.f))
                     l.data['meshes'][-1].update(lods=[],shoots=plant.stems)
                 else:

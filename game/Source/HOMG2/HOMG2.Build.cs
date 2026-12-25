@@ -26,6 +26,7 @@ public class HOMG2 : ModuleRules
 			"Slate"
 		});
 		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore", "HOMG2Volumes", "ProceduralMeshComponent", "RenderCore", "RHI", "Chaos" });
+		RuntimeDependencies.Add("$(ProjectDir)/Content/Maps/Snowford/Lighting/Rooms.bin", StagedFileType.UFS);
 
 		if (Target.bBuildEditor)
 		{

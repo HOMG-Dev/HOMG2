@@ -205,6 +205,7 @@ void UCombatBlastVolume::ReleaseBlast()
     if(Residue)Residue->SetVisibility(false);
     Chips.Reset();
     Sprays.Reset();
+    Billows.Reset();
 }
 
 void UCombatBlastVolume::ReleaseResampleSources()
@@ -284,12 +285,13 @@ void UCombatBlastVolume::Prime(UMaterialInterface* Material,UStaticMesh* Shell,U
 }
 
 void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTexture2D* GroundColour,float GroundSpan,
-    FVector2f SmokeShape,float SootDensity)
+    FVector2f SmokeShape,float SootDensity,uint32 Variation,FIntVector ParticleGrid)
 {
+    bParticleBlast=ParticleGrid.X>0;
     const bool Large=B.Kind==ECombatPayload::RPG;
     const float ViewDistance=DistanceToView(GetWorld(),B.Origin);
     const FImpactGridBudget Budget=GridForViewDistance(Large,ViewDistance);
-    const FIntVector Desired=Budget.Cells;
+    const FIntVector Desired=bParticleBlast?ParticleGrid:Budget.Cells;
     if(bGridResamplePending && Grid!=Desired)GridResampleFence.Wait();
     ReleaseResampleSources();
 #if WITH_EDITOR
@@ -299,19 +301,24 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTextu
     if(Grid!=Desired)
     {
         Grid=Desired;
-        Air=CreateGrid(this,Grid);
+        if(!bParticleBlast)Air=CreateGrid(this,Grid);
         Medium=CreateGrid(this,Grid);
         FlowLight=CreateGrid(this,Grid);
         Display->SetTextureParameterValue(TEXT("FlowLight"),FlowLight);
-        Display->SetTextureParameterValue(TEXT("Velocity"),Air);
+        if(!bParticleBlast)Display->SetTextureParameterValue(TEXT("Velocity"),Air);
         Display->SetTextureParameterValue(TEXT("Gas"),Medium);
     }
     Scene=MakeShared<FImpactEnvironment>();
     Origin=B.Origin;
     Born=B.Born;
     Integrated=0.f;
-    Lifetime=B.Lifetime();
+    Lifetime=bParticleBlast?UCombatEffectsComponent::PlumeDuration:B.Lifetime();
     Scene->Seed=FMath::Fmod(float(Origin.X*.021+Origin.Y*.0073+Born*2.9),157.f);
+    if(Variation!=0 && bParticleBlast)
+    {
+        FRandomStream Random(int32(Variation*0x9e3779b9u));
+        Scene->Seed=FMath::Fmod(Scene->Seed+Random.FRandRange(3.f,152.f),157.f);
+    }
     Scene->Scale=Large?1.f:.58f;
     Scene->SmokeShape=SmokeShape;
     Scene->Wind=FVector3f(Wind*.01);
@@ -333,10 +340,9 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTextu
         Scene->ToSun=FVector3f(-It->GetActorForwardVector());
         break;
     }
-    const double SamplingStart=FPlatformTime::Seconds();
-    SampleTerrain(GetWorld(),*Scene,Origin);
-    UE_LOG(LogCombat,Verbose,TEXT("Impact surfaces %.3f ms"),(FPlatformTime::Seconds()-SamplingStart)*1000.);
+    if(!bParticleBlast)SampleTerrain(GetWorld(),*Scene,Origin);
     LaunchSprays(B);
+    if(bParticleBlast)EmitBillows();
     Scatter(B);
     Ignite(B);
     Display->SetVectorParameterValue(TEXT("Sun"),VectorColor(Scene->ToSun));
@@ -344,17 +350,175 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTextu
     Display->SetScalarParameterValue(TEXT("Seed"),Scene->Seed);
     Display->SetScalarParameterValue(TEXT("SizeFactor"),Scene->Scale);
     SetVisibility(true);
+    if(bParticleBlast)
+    {
+        UE_LOG(LogCombat,Verbose,TEXT("Particle blast seed=%.3f grid=%dx%dx%d jets=%d grit=%d embers=%d billows=%d"),
+            Scene->Seed,Grid.X,Grid.Y,Grid.Z,Sprays.Num(),Chips.Num(),Embers.Num(),Billows.Num());
+        return;
+    }
     const double PersistentMiB=double(Grid.X)*Grid.Y*Grid.Z*3.*8./(1024.*1024.);
     UE_LOG(LogCombat,Display,TEXT("SmokeGrid tier=%s view=%.0fm cells=%dx%dx%d persistent~%.2fMiB life=%.1f origin=%s"),
         Budget.Tier,ViewDistance*.01,Grid.X,Grid.Y,Grid.Z,PersistentMiB,Lifetime,*Origin.ToString());
 }
 
+// Smoke particles inherit a share of the initial impulse. Their trajectories
+// are analytic in elapsed time, so pausing or skipping a frame cannot reseed
+// the silhouette. Each pair stores a centre, support radius and local flow.
+void UCombatBlastVolume::EmitBillows()
+{
+    FRandomStream Rng(FMath::RoundToInt(Scene->Seed*7919.f)+319);
+    const float Scale=Scene->Scale;
+    Billows.Reset(64);
+    for(int32 I=0;I<Sprays.Num() && Billows.Num()<40;++I)
+    {
+        const auto& J=Sprays[I];
+        if(J.Obstruction<.26f)continue;
+        auto& Puff=Billows.AddDefaulted_GetRef();
+        const FVector Launch=J.Kick.GetClampedToMaxSize(J.Obstruction*.92);
+        const float Height=FMath::Clamp(float(Launch.Z)/(8.f*Scale),0.f,1.f);
+        Puff.Kick=FVector3f(Launch)*Rng.FRandRange(.47f,.82f);
+        Puff.Kick.X*=.81f;
+        Puff.Kick.Y*=.81f;
+        Puff.Radial=FVector3f(J.Kick.GetSafeNormal2D());
+        Puff.Delay=J.Delay+Rng.FRandRange(.044f,.162f);
+        Puff.Radius=Scale*Rng.FRandRange(.77f,1.46f)*FMath::Lerp(.84f,1.16f,Height);
+        Puff.Lift=Scale*Rng.FRandRange(.76f,1.14f)*(.62f+Height*1.36f);
+        Puff.Roll=Rng.FRandRange(.54f,1.23f);
+        Puff.Phase=J.Phase;
+        Puff.Density=J.Strength*Rng.FRandRange(.85f,1.58f);
+        Puff.bDust=false;
+    }
+    // A slower feed through the centre prevents the fast tips leaving a gap.
+    // The last group carries snow and dust close to the struck surface.
+    for(int32 I=0;I<24 && Billows.Num()<64;++I)
+    {
+        const bool Dust=I>=11;
+        const float Angle=I*2.399963f+Rng.FRandRange(-.37f,.37f)+Scene->Seed;
+        auto& Puff=Billows.AddDefaulted_GetRef();
+        Puff.bDust=Dust;
+        Puff.Radial=FVector3f(FMath::Cos(Angle),FMath::Sin(Angle),0.f);
+        Puff.Kick=Puff.Radial*(Scale*Rng.FRandRange(Dust?.81f:.12f,Dust?3.24f:.76f));
+        Puff.Kick.Z=Scale*Rng.FRandRange(Dust?.19f:.27f,Dust?.66f:3.24f);
+        Puff.Radius=Scale*Rng.FRandRange(Dust?1.33f:1.04f,Dust?2.37f:1.59f);
+        Puff.Lift=Scale*Rng.FRandRange(.76f,1.36f);
+        Puff.Delay=Dust?Rng.FRandRange(.035f,.166f):.028f+.044f*I;
+        if(I<4)
+        {
+            // Heavy soot near the foot rolls along the surface, then lifts
+            // after the centre has vented. Keep the initial burst uncovered.
+            Puff.Kick.Z=Scale*(.17f+.22f*I);
+            Puff.Lift=Scale*(.10f+.117f*I);
+            Puff.Radius*=1.14f;
+            Puff.Delay=.155f+.076f*I;
+        }
+        Puff.Roll=Rng.FRandRange(.58f,1.05f);
+        Puff.Phase=Angle;
+        Puff.Density=Dust?-Rng.FRandRange(.63f,1.15f):Rng.FRandRange(1.18f,1.8f);
+    }
+}
+
+void UCombatBlastVolume::DrawParticles(float Age)
+{
+    FImpactParticles Frame;
+    const float Scale=Scene->Scale;
+    Frame.Normal=Scene->Normal;
+    Frame.Wind=Scene->Wind;
+    Frame.ToSun=Scene->ToSun;
+    Frame.Seed=Scene->Seed;
+    Frame.Scale=Scale;
+    Frame.Dust=Scene->Dust;
+    Frame.Age=FMath::Max(Age,.0167f);
+    const float T=Frame.Age;
+    const float Span=Scale*(9.25f+3.82f*(1.f-FMath::Exp(-12.f*T))+3.74f*FMath::SmoothStep(.24f,2.94f,T));
+    const float Cell=Span/Grid.X;
+    const FVector3f Half(.5f*Span);
+    FVector3f Center=Scene->Wind*(T*.45f);
+    Center.Z=Half.Z-.68f*Scale;
+    Frame.Domain={Center-Half,Cell};
+    if(T<2.1f)
+    {
+        FImpactStep Step{};
+        Step.Age=T;
+        SampleSprays(Step);
+        Frame.Spray=MoveTemp(Step.Spray);
+    }
+    const float Hot=T<.31f?6.25f*Scale:.01f;
+    FBox3f Occupied(-FVector3f(Hot),FVector3f(Hot));
+    for(int32 Index=0;Index<Frame.Spray.Num();Index+=3)
+    {
+        const FVector3f Root(Frame.Spray[Index]);
+        const FVector3f Tip=Root+FVector3f(Frame.Spray[Index+1])*1.02f;
+        const FVector3f Pad(Frame.Spray[Index].W*1.92f+.77f*Scale);
+        Occupied+=Root-Pad;
+        Occupied+=Root+Pad;
+        Occupied+=Tip-Pad;
+        Occupied+=Tip+Pad;
+    }
+    Frame.Billows.Reserve(Billows.Num()*2);
+    for(const auto& Puff:Billows)
+    {
+        const float U=T-Puff.Delay;
+        if(U<=0.f)continue;
+        const float Launch=1.f-FMath::Exp(-(Puff.bDust?6.13f:3.71f)*U);
+        const float Swell=1.f-FMath::Exp(-2.55f*U);
+        const float Radius=Puff.Radius*(.37f+.60f*Swell+.089f*U);
+        const float Density=Puff.Density*FMath::SmoothStep(0.f,Puff.bDust?.15f:.33f,U);
+        const FVector3f Side(-Puff.Radial.Y,Puff.Radial.X,0.f);
+        FVector3f P=Puff.Kick*Launch,Flow=FVector3f::ZeroVector;
+        float Strength=Density;
+        if(Puff.bDust)
+        {
+            P+=Puff.Radial*(Puff.Lift*.46f*U)+Frame.Wind*(U*.21f);
+            Strength*=Frame.Dust*(1.f-FMath::SmoothStep(.78f,3.31f,U));
+            Flow=Puff.Radial*(Puff.Lift*Swell);
+        }
+        else
+        {
+            const float Climb=1.f-FMath::Exp(-.93f*U);
+            const float Curl=FMath::SmoothStep(.15f,2.68f,U);
+            const float Phase=Puff.Phase+U*Puff.Roll*1.46f;
+            const float Foot=1.f-FMath::SmoothStep(.7f,2.3f,Puff.Kick.Z/Scale);
+            P.Z+=Puff.Lift*(2.23f*Climb+.26f*U);
+            P.Z+=Scale*Foot*1.28f*FMath::SmoothStep(1.24f,3.56f,U);
+            P.Z*=Scene->SmokeShape.Y/.78f;
+            P+=Puff.Radial*(Scale*Curl*(.39f+.91f*FMath::Sin(Phase)));
+            P+=Side*(Scale*Curl*.59f*FMath::Cos(Phase));
+            P.Z+=Scale*Curl*(.78f*FMath::Cos(Phase)-.45f*Puff.Roll)*(1.f-.76f*Foot);
+            P.X*=Scene->SmokeShape.X;
+            P.Y*=Scene->SmokeShape.X;
+            P+=Frame.Wind*(U*(.25f+.49f*FMath::Clamp(P.Z/(9.f*Scale),0.f,1.f)));
+            Strength*=1.f-FMath::SmoothStep(1.23f-Foot*.52f,4.06f-Foot*1.05f,U)*.91f;
+            Flow=Puff.Radial*(Scale*Curl*.77f)+Side*(Scale*Curl*.51f*FMath::Sin(Phase));
+        }
+        if(FMath::Abs(Strength)<.0001f)continue;
+        Occupied+=P-FVector3f(Radius);
+        Occupied+=P+FVector3f(Radius);
+        Frame.Billows.Emplace(P,Radius);
+        Frame.Billows.Emplace(Flow,Strength);
+    }
+    Display->SetVectorParameterValue(TEXT("ParticleMin"),VectorColor(Occupied.Min-FVector3f(Cell)));
+    Display->SetVectorParameterValue(TEXT("ParticleMax"),VectorColor(Occupied.Max+FVector3f(Cell)));
+    ImpactVolume::RenderParticles(Medium,FlowLight,MoveTemp(Frame));
+    SetWorldLocation(Origin+FVector(Center)*100.);
+    SetWorldScale3D(FVector(Half)*2.);
+    Display->SetVectorParameterValue(TEXT("Extent"),VectorColor(Half));
+    Display->SetVectorParameterValue(TEXT("Source"),VectorColor(-Center));
+    Display->SetScalarParameterValue(TEXT("Cell"),Cell);
+    Display->SetScalarParameterValue(TEXT("Age"),Age);
+    Display->SetScalarParameterValue(TEXT("Fade"),1.f-FMath::SmoothStep(2.73f,Lifetime,Age));
+}
+
 void UCombatBlastVolume::Simulate(float Age)
 {
     if(!Scene || IsFree())return;
-    UpdateGridForView(DistanceToView(GetWorld(),Origin));
     UpdateChips(Age);
     UpdateSparks(Age);
+    if(bParticleBlast)
+    {
+        DrawParticles(Age);
+        return;
+    }
+    UpdateGridForView(DistanceToView(GetWorld(),Origin));
     // Resolve early jets at 60 Hz. Cooler, slow gas can take longer steps.
     // Update in simulation time only, including after a round-ending impact.
     const bool Reset=Integrated==0.f;
@@ -416,52 +580,89 @@ void UCombatBlastVolume::Simulate(float Age)
 void UCombatEffectsComponent::BeginPlay()
 {
     Super::BeginPlay();
-    if(!ImpactVolume::Available() || !ImpactMaterial || !ImpactBox)return;
+    const bool Battle=GetOwner()->IsA<ACombatBattleSimulation>();
+    bUseHighCostBlast=FParse::Param(FCommandLine::Get(),TEXT("HOMG2HighCostBlast")) &&
+        ImpactVolume::Available() && ImpactMaterial && ImpactBox;
+    if(Battle && bUseHighCostBlast)SetBlastSmokeAppearance(1.f,1.f,1.f);
 #if WITH_EDITOR
     // The preview and PIE start with all effect meshes hidden. Request the
     // shaders during deployment so a cold first hit still shows its launch.
-    for(auto* Material:{ImpactMaterial.Get(),FlowMaterial.Get(),RefractionMaterial.Get(),CloudMaterial.Get(),
+    for(auto* Material:{bUseHighCostBlast?ImpactMaterial.Get():PlumeMaterial.Get(),FlowMaterial.Get(),
+        RefractionMaterial.Get(),ImpactFlashMask.Get(),CloudMaterial.Get(),
         PowderMaterial.Get(),GlintMaterial.Get(),FleckMaterial.Get(),StrikeMaterial.Get()})
         if(Material && !Material->IsComplete())Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
 #endif
-    ImpactEddies=CreateGrid(this,FIntVector(96,96,96));
-    ImpactVolume::BuildEddies(ImpactEddies);
-    PrimeGunEffects();
+    if(!ImpactVolume::Available())return;
+    // The same immutable velocity/noise tile drives muzzle gas and explosion
+    // detail. It is generated once and never advanced or copied per impact.
+    static TWeakObjectPtr<UTextureRenderTargetVolume> SharedDetail;
+    ImpactEddies=SharedDetail.Get();
+    if(!ImpactEddies)
+    {
+        ImpactEddies=CreateGrid(GetTransientPackage(),FIntVector(96,96,96));
+        ImpactVolume::BuildEddies(ImpactEddies);
+        SharedDetail=ImpactEddies;
+    }
+    if(Battle)PrimeGunEffects();
+    if(!ImpactBox || !(bUseHighCostBlast?ImpactMaterial:PlumeMaterial))return;
 #if WITH_EDITOR
     if(FParse::Param(FCommandLine::Get(),TEXT("BlastInspect")))ImpactVolume::ProbeEddies(ImpactEddies);
 #endif
+    CreateImpactVolume();
+}
+
+UCombatBlastVolume* UCombatEffectsComponent::CreateImpactVolume()
+{
     auto* Volume=NewObject<UCombatBlastVolume>(GetOwner());
-    Volume->Prime(ImpactMaterial,ImpactBox,ImpactEddies);
+    Volume->Prime(bUseHighCostBlast?ImpactMaterial.Get():PlumeMaterial.Get(),ImpactBox,ImpactEddies);
     Volume->RegisterComponent();
     ImpactVolumes.Add(Volume);
+    return Volume;
 }
 
 void UCombatEffectsComponent::RenderImpacts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind)
 {
-    if(!ImpactEddies)return;
-    for(auto& Slot:ImpactVolumes)
-    {
-        if(Slot->IsFree())continue;
-        if(!Blasts.ContainsByPredicate([&](const auto& B){return Slot->Matches(B) && Now-B.Born<B.Lifetime();}))
-            Slot->ReleaseBlast();
-    }
+    if(ImpactVolumes.IsEmpty())return;
+    // Keep allocated slots attached to their original events, even when the
+    // camera changes the order in which two impacts are drawn.
+    constexpr int32 Limit=MaxVisibleBlasts;
+    TArray<const FCombatBlast*,TInlineAllocator<Limit>> Active;
     for(const auto& B:Blasts)
     {
         const float Age=Now-B.Born;
-        if(Age>=B.Lifetime())continue;
-        auto* Current=ImpactVolumes.FindByPredicate([&](const auto& V){return V->Matches(B);});
-        if(!Current)
+        if(Age>=0.f && Age<BlastDuration(B))Active.Add(&B);
+    }
+    if(!bUseHighCostBlast && Active.Num()>Limit)
+    {
+        Active.Sort([this](const FCombatBlast& A,const FCombatBlast& B)
         {
-            Current=ImpactVolumes.FindByPredicate([](const auto& V){return V->IsFree();});
-            if(!Current)
+            return DistanceToView(GetWorld(),A.Origin)<DistanceToView(GetWorld(),B.Origin);
+        });
+        Active.SetNum(Limit,EAllowShrinking::No);
+    }
+    for(auto& Slot:ImpactVolumes)
+    {
+        if(!Slot->IsFree() && !Active.ContainsByPredicate([&](const auto* B){return Slot->Matches(*B);}))
+            Slot->ReleaseBlast();
+    }
+    for(const auto* B:Active)
+    {
+        const auto* Existing=ImpactVolumes.FindByPredicate([&](const auto& V){return V->Matches(*B);});
+        UCombatBlastVolume* Volume=Existing?Existing->Get():nullptr;
+        if(!Volume)
+        {
+            const auto* Free=ImpactVolumes.FindByPredicate([](const auto& V){return V->IsFree();});
+            Volume=Free?Free->Get():CreateImpactVolume();
+            FIntVector Cells=FIntVector::ZeroValue;
+            if(!bUseHighCostBlast)
             {
-                auto* Volume=NewObject<UCombatBlastVolume>(GetOwner());
-                Volume->Prime(ImpactMaterial,ImpactBox,ImpactEddies);
-                Volume->RegisterComponent();
-                Current=&ImpactVolumes.Add_GetRef(Volume);
+                // Choose once at launch. Reordering visible impacts never restarts their motion.
+                const float Range=DistanceToView(GetWorld(),B->Origin)*(B->Kind==ECombatPayload::RPG?1.f:1.5f);
+                Cells=Range>12500.f || Active.Num()>5?FIntVector(40,40,40):
+                    Range>6500.f || Active.Num()>2?FIntVector(56,56,56):FIntVector(80,80,80);
             }
-            (*Current)->ActivateBlast(B,Wind,GroundColour,GroundSpan,BlastSmokeShape,BlastSootDensity);
+            Volume->ActivateBlast(*B,Wind,GroundColour,GroundSpan,BlastSmokeShape,BlastSootDensity,BlastVariation,Cells);
         }
-        (*Current)->Simulate(Age);
+        Volume->Simulate(Now-B->Born);
     }
 }

@@ -1,0 +1,77 @@
+// Snowford room-space diffuse irradiance. The sun, sky and VSMs remain dynamic.
+#include "/Engine/Private/Common.ush"
+
+Texture2D Depth;
+Texture2D Albedo;
+Texture2D Normals;
+StructuredBuffer<uint> Samples;
+StructuredBuffer<uint> Lots;
+StructuredBuffer<float4> Rooms;
+float4 Grid;
+float3 Translation;
+float CellSize;
+
+float3 Visibility(uint Data)
+{
+    return float3(Data & 255u, (Data >> 8) & 255u, (Data >> 16) & 255u) / 255.0;
+}
+
+float4 MainPS(float4 Position : SV_Position) : SV_Target0
+{
+    int3 Pixel = int3(Position.xy,0);
+    float DeviceZ = Depth.Load(Pixel).r;
+    if (DeviceZ <= 0) return 0;
+    float3 World = SvPositionToTranslatedWorld(float4(Position.xy,DeviceZ,1)) - Translation;
+    float2 Tile = floor(World.xy / CellSize) - Grid.xy;
+    [branch] if (any(Tile < 0) || any(Tile >= Grid.zw)) return 0;
+    uint Lot = Lots[uint(Tile.y) * uint(Grid.z) + uint(Tile.x)];
+    [branch] if (Lot == 0) return 0;
+
+    // Four float4s per building. An empty storey count marks a collapsed lot.
+    uint Row = 4 * (Lot - 1);
+    float4 Basis = Rooms[Row];
+    float4 Box = Rooms[Row + 1]; // local width, depth, floor height, ground-floor Z
+    float4 Atlas = Rooms[Row + 2]; // start, columns, rows, floors
+    float2 Delta = World.xy - Basis.xy;
+    float3 Local = float3(dot(Delta,Basis.zw),dot(Delta,float2(-Basis.w,Basis.z)),World.z - Box.w);
+    float2 Inset = Box.xy * .5 - abs(Local.xy);
+    float Edge = min(Inset.x,Inset.y);
+    float Level = floor((Local.z + 5) / Box.z);
+    [branch] if (Edge < 12 || Level < 0 || Level >= Atlas.w) return 0;
+
+    float FloorZ = Local.z - Level * Box.z;
+    float2 UV = Local.xy / Box.xy + .5;
+    float2 Texel = clamp(UV * Atlas.yz - .5, 0, Atlas.yz - 1.001);
+    uint Stride = uint(Atlas.y);
+    uint Base = uint(Atlas.x) + (uint(Level) * uint(Atlas.z) + uint(Texel.y)) * Stride + uint(Texel.x);
+    float2 F = frac(Texel);
+    float3 Access = lerp(
+        lerp(Visibility(Samples[Base]),Visibility(Samples[Base+1]),F.x),
+        lerp(Visibility(Samples[Base+Stride]),Visibility(Samples[Base+Stride+1]),F.x),F.y);
+    float Occlusion = lerp(Access.x,Access.y,smoothstep(10,140,FloorZ));
+    float4 State = Rooms[Row+3];
+    // The central stairwell has open slab cutouts and receives less ceiling bounce.
+    float Stairwell = State.y * (1 - smoothstep(112,170,abs(Local.x)));
+    float3 Tint = lerp(float3(1,.62,.34),float3(1,.86,.68),State.y);
+    float3 Light = Tint * State.x * Occlusion * (.52 + .65 * Access.z) * (1 - .77 * Stairwell);
+    [branch] if (State.w > 0)
+    {
+        uint Zone = Samples[Base + uint(F.x >= .5) + Stride * uint(F.y >= .5)] >> 24;
+        float Daylight = 0;
+        [loop] for (uint I=0; I < uint(State.w); ++I)
+        {
+            float4 Hit = Rooms[uint(State.z) + I*2];
+            float4 Info = Rooms[uint(State.z) + I*2 + 1];
+            if (Level != Info.z || (Zone != uint(Info.x) && Zone != uint(Info.y))) continue;
+            float3 Q = (Local - Hit.xyz) / float3(315,315,Info.w < 0 ? 470 : 265);
+            float Falloff = saturate(1 - dot(Q,Q));
+            Daylight += abs(Info.w) * Falloff * Falloff * smoothstep(0,.32,View.GameTime-Hit.w);
+        }
+        Light += float3(.93,.96,1) * min(Daylight,.55) * lerp(.5,1,Occlusion);
+    }
+
+    float3 Normal = Normals.Load(Pixel).xyz * 2 - 1;
+    float Weight = smoothstep(12,30,Edge) * (1-smoothstep(Box.z-24,Box.z-5,FloorZ));
+    Weight *= lerp(.36,1,saturate(.46 + .54 * Normal.z));
+    return float4(Albedo.Load(Pixel).rgb * Light * (Weight * View.PreExposure),0);
+}

@@ -16,6 +16,8 @@
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/DecalComponent.h"
 #include "Materials/MaterialInterface.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/ConfigUtilities.h"
 #include "UObject/ConstructorHelpers.h"
 #include "InputCoreTypes.h"
 #if WITH_EDITOR
@@ -127,6 +129,23 @@ bool ASnowfordController::GetDirectorDebug(FSnowfordDirectorDebug& Out) const
     return true;
 }
 
+void ASnowfordController::SnowfordFast(int32 Mode)
+{
+    if (Mode<0 || Mode>3 || Mode==FastRenderMode) return;
+    if (Mode && (!IsLocalController() || !FApp::CanEverRender())) return;
+
+    // CVars are process-wide. Remove only this controller's overrides, even in PIE.
+    const FName Tag(TEXT("HOMG2.SnowfordFast"),GetUniqueID()+1);
+    if (FastRenderMode) IConsoleManager::Get().UnsetAllConsoleVariablesWithTag(Tag,ECVF_SetByTemp);
+    FastRenderMode=Mode;
+    if(auto* Encounter=Cast<ASnowfordBattle>(GetBattle()))Encounter->EnableRoomLighting(UsesRoomLighting());
+    if (!Mode) return;
+
+    const TCHAR* Lighting=Mode==1 ? TEXT("SnowfordFast.Lumen") : TEXT("SnowfordFast.Direct");
+    UE::ConfigUtilities::ApplyCVarSettingsFromIni(TEXT("SnowfordFast"),*GScalabilityIni,ECVF_SetByTemp,false,Tag);
+    UE::ConfigUtilities::ApplyCVarSettingsFromIni(Lighting,*GScalabilityIni,ECVF_SetByTemp,false,Tag);
+}
+
 void ASnowfordController::BeginPlay()
 {
     Super::BeginPlay();
@@ -135,6 +154,10 @@ void ASnowfordController::BeginPlay()
     bDirectorEnabled=!FParse::Param(FCommandLine::Get(),TEXT("NoSnowfordDirector"));
     bDirectorDebug=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug"));
     ApplyFrameLimit();
+    int32 StartupMode=0;
+    if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordFast="),StartupMode))SnowfordFast(StartupMode);
+    else if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordFast")))SnowfordFast(1);
+    else SnowfordFast(3);
 #if WITH_EDITOR
     // Order decals are spawned only on demand, so the editor's initial
     // primitive scan misses them. Warm just these two during deployment.
@@ -242,6 +265,7 @@ void ASnowfordController::EndPlay(const EEndPlayReason::Type Reason)
     if(TakeHandle.IsValid())UGameViewportClient::OnScreenshotCaptured().Remove(TakeHandle);
 #endif
     if(GEngine && PriorMaxFPS.IsSet())GEngine->SetMaxFPS(PriorMaxFPS.GetValue());
+    SnowfordFast(0);
     for(UDecalComponent* Decal:OrderDecals)
         if(IsValid(Decal))Decal->DestroyComponent();
     OrderDecals.Reset();

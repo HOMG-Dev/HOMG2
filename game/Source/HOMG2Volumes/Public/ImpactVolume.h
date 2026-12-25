@@ -39,10 +39,23 @@ struct FImpactEnvironment
     TArray<float> Terrain;
 };
 
+// Snapshot for a particle blast. Root/axis/strength triplets describe the
+// leading jets, centre/radius and axis/density pairs describe the billows.
+struct FImpactParticles
+{
+    FImpactDomain Domain;
+    FVector3f Normal, Wind, ToSun;
+    float Scale, Seed, Dust, Age;
+    TArray<FVector4f> Spray;
+    TArray<FVector4f> Billows;
+};
+
 namespace ImpactVolume
 {
     HOMG2VOLUMES_API bool Available();
     HOMG2VOLUMES_API void BuildEddies(UTextureRenderTargetVolume* Detail);
+    HOMG2VOLUMES_API void RenderParticles(UTextureRenderTargetVolume* Medium,
+        UTextureRenderTargetVolume* Lighting,FImpactParticles&& Frame);
 #if WITH_EDITOR
     HOMG2VOLUMES_API void ProbeEddies(UTextureRenderTargetVolume* Detail);
     HOMG2VOLUMES_API void Probe(UTextureRenderTargetVolume* Medium,UTextureRenderTargetVolume* Air,

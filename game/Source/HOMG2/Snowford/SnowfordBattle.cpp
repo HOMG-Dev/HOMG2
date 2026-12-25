@@ -1,5 +1,7 @@
 #include "Snowford/SnowfordBattle.h"
 #include "Snowford/SnowfordInfantry.h"
+#include "Snowford/SnowfordLighting.h"
+#include "Snowford/SnowfordMode.h"
 #include "Combat/CombatGround.h"
 #include "Combat/CombatEffectsComponent.h"
 #include "Combat/CombatDestruction.h"
@@ -135,4 +137,23 @@ void ASnowfordBattle::SetupMap()
            Name==TEXT("Delineator") || Name==TEXT("VillageSign"))return {K::Light};
         return {};
     },Finishes);
+    if(FApp::CanEverRender() && !IsRunningCommandlet() && !IsRunningDedicatedServer())
+    {
+        RoomLighting=MakeShared<FSnowfordLighting>();
+        if(!RoomLighting->Bind(*Destruction))RoomLighting.Reset();
+        if(auto* PC=Cast<ASnowfordController>(GetWorld()->GetFirstPlayerController()))
+            EnableRoomLighting(PC->UsesRoomLighting());
+    }
+}
+
+void ASnowfordBattle::EnableRoomLighting(bool bEnable)
+{
+    if(RoomLighting)RoomLighting->Enable(bEnable);
+}
+
+void ASnowfordBattle::EndPlay(const EEndPlayReason::Type Reason)
+{
+    EnableRoomLighting(false);
+    RoomLighting.Reset();
+    Super::EndPlay(Reason);
 }

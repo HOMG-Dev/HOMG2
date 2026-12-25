@@ -5,8 +5,9 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Combat/CombatExplosion.h"
-#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Engine/Level.h"
@@ -14,7 +15,6 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
-#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -26,10 +26,10 @@ DEFINE_LOG_CATEGORY_STATIC(LogBuildExplosionPreview,Log,All);
 
 namespace
 {
-const TCHAR* const BlueprintPath=TEXT("/Game/Combat/FX/BP_SnowfordExplosion");
+const TCHAR* const LoopBlueprintPath=TEXT("/Game/Combat/FX/BP_ProceduralExplosion");
 const TCHAR* const MapPath=TEXT("/Game/Combat/FX/L_SnowfordExplosionPreview");
-const FVector Impact(4200.,850.,6.2);
-constexpr double StageRadius=9100.;
+const FVector Impact(4400.,1350.,8.);
+constexpr double StageRadius=2600.;
 
 bool SaveNewAsset(UObject* Asset,const FString& Filename)
 {
@@ -55,38 +55,8 @@ bool CloseToImpact(const FBox& Bounds)
     return FVector::DistSquared2D(Nearest,Impact)<FMath::Square(StageRadius);
 }
 
-// The original foliage actors keep all their transforms on a single component.
-// Copy only the instances visible from the review camera into the small map.
-bool CopyFoliage(UWorld& Target,UInstancedStaticMeshComponent& Source,const AActor& SourceActor)
-{
-    TArray<FTransform> Transforms;
-    for(int32 Index=0;Index<Source.GetInstanceCount();++Index)
-    {
-        FTransform Instance;
-        if(Source.GetInstanceTransform(Index,Instance,true) &&
-            FVector::DistSquared2D(Instance.GetLocation(),Impact)<FMath::Square(StageRadius))
-            Transforms.Add(Instance);
-    }
-    if(Transforms.IsEmpty())return false;
-    auto* Actor=Target.SpawnActor<AActor>();
-    auto* Mesh=NewObject<UInstancedStaticMeshComponent>(Actor,TEXT("Stand"),RF_Transactional);
-    Actor->AddInstanceComponent(Mesh);
-    Actor->SetRootComponent(Mesh);
-    Mesh->SetMobility(EComponentMobility::Static);
-    Mesh->SetStaticMesh(Source.GetStaticMesh());
-    Mesh->SetCollisionProfileName(Source.GetCollisionProfileName());
-    Mesh->SetCastShadow(Source.CastShadow);
-    Mesh->SetVisibleInRayTracing(Source.bVisibleInRayTracing);
-    Mesh->SetAffectDistanceFieldLighting(Source.bAffectDistanceFieldLighting);
-    Mesh->SetCullDistances(Source.InstanceStartCullDistance,Source.InstanceEndCullDistance);
-    Mesh->SetWorldPositionOffsetDisableDistance(Source.WorldPositionOffsetDisableDistance);
-    Mesh->AddInstances(Transforms,false,false,false);
-    Mesh->RegisterComponent();
-    Actor->SetActorLabel(SourceActor.GetActorLabel());
-    Actor->SetFolderPath(TEXT("Snowford scenery"));
-    return true;
-}
-
+// The close-up only needs the original terrain and light. Nearby trees,
+// power lines and houses would hide the impact or its crown.
 int32 CopyScenery(UWorld& Target,UWorld& Source)
 {
     int32 Count=0;
@@ -95,16 +65,17 @@ int32 CopyScenery(UWorld& Target,UWorld& Source)
         if(!Actor || Actor->IsHidden() || !Actor->GetRootComponent())continue;
         auto* Root=Actor->GetRootComponent();
         Root->UpdateComponentToWorld();
-        if(auto* Foliage=Cast<UInstancedStaticMeshComponent>(Root))
-        {
-            if(Foliage->GetStaticMesh() && CopyFoliage(Target,*Foliage,*Actor))++Count;
-            continue;
-        }
         const bool bLight=Actor->IsA<ADirectionalLight>() || Actor->IsA<ASkyLight>() ||
             Actor->IsA<ASkyAtmosphere>() || Actor->IsA<AExponentialHeightFog>() || Actor->IsA<APostProcessVolume>();
         const auto* Mesh=Cast<UStaticMeshComponent>(Root);
         if(!bLight && !(Actor->IsA<AStaticMeshActor>() && Mesh && Mesh->GetStaticMesh() &&
             CloseToImpact(Mesh->GetStaticMesh()->GetBoundingBox().TransformBy(Root->GetComponentTransform()))))continue;
+        if(!bLight)
+        {
+            const FString MeshName=Mesh->GetStaticMesh()->GetName();
+            if(!MeshName.StartsWith(TEXT("SM_Valley_")) && !MeshName.StartsWith(TEXT("SM_Lane_")) &&
+                !MeshName.StartsWith(TEXT("SM_Drift_")) && MeshName!=TEXT("SM_County"))continue;
+        }
         FActorSpawnParameters Spawn;
         Spawn.Template=Actor;
         Spawn.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -128,27 +99,36 @@ USnowfordExplosionPreviewCommandlet::USnowfordExplosionPreviewCommandlet()
     ShowErrorCount=true;
 }
 
-int32 USnowfordExplosionPreviewCommandlet::Main(const FString&)
+int32 USnowfordExplosionPreviewCommandlet::Main(const FString& Params)
 {
-    const FString BlueprintFile=FPackageName::LongPackageNameToFilename(BlueprintPath,FPackageName::GetAssetPackageExtension());
     const FString MapFile=FPackageName::LongPackageNameToFilename(MapPath,FPackageName::GetMapPackageExtension());
-    const FString BlueprintName=FPackageName::GetShortName(BlueprintPath);
-    UBlueprint* Blueprint=nullptr;
-    if(IFileManager::Get().FileExists(*BlueprintFile))
-        Blueprint=LoadObject<UBlueprint>(nullptr,*FString::Printf(TEXT("%s.%s"),BlueprintPath,*BlueprintName));
+    const FString LoopBlueprintFile=FPackageName::LongPackageNameToFilename(LoopBlueprintPath,FPackageName::GetAssetPackageExtension());
+    const FString LoopBlueprintName=FPackageName::GetShortName(LoopBlueprintPath);
+    UBlueprint* LoopBlueprint=nullptr;
+    if(IFileManager::Get().FileExists(*LoopBlueprintFile))
+        LoopBlueprint=LoadObject<UBlueprint>(nullptr,*FString::Printf(TEXT("%s.%s"),LoopBlueprintPath,*LoopBlueprintName));
     else
-    {
-        Blueprint=FKismetEditorUtilities::CreateBlueprint(ACombatExplosion::StaticClass(),CreatePackage(BlueprintPath),
-            *BlueprintName,BPTYPE_Normal,UBlueprint::StaticClass(),UBlueprintGeneratedClass::StaticClass());
-        if(!Blueprint || Blueprint->Status==BS_Error || !Blueprint->GeneratedClass)return 1;
-        auto* Defaults=Blueprint->GeneratedClass->GetDefaultObject<ACombatExplosion>();
-        Defaults->SmokeWidthScale=.70f;
-        Defaults->SmokeRiseScale=.74f;
-        Defaults->SmokeDensityScale=1.36f;
-        if(!SaveNewAsset(Blueprint,BlueprintFile))return 1;
-    }
-    if(!Blueprint || !Blueprint->GeneratedClass || !Blueprint->GeneratedClass->IsChildOf(ACombatExplosion::StaticClass()))return 1;
-    if(IFileManager::Get().FileExists(*MapFile))
+        LoopBlueprint=FKismetEditorUtilities::CreateBlueprint(ACombatExplosion::StaticClass(),CreatePackage(LoopBlueprintPath),
+            *LoopBlueprintName,BPTYPE_Normal,UBlueprint::StaticClass(),UBlueprintGeneratedClass::StaticClass());
+    if(!LoopBlueprint || LoopBlueprint->Status==BS_Error || !LoopBlueprint->GeneratedClass ||
+        !LoopBlueprint->GeneratedClass->IsChildOf(ACombatExplosion::StaticClass()))return 1;
+    auto* LoopClass=CastChecked<UBlueprintGeneratedClass>(LoopBlueprint->GeneratedClass);
+    auto* LoopDefaults=LoopClass->GetDefaultObject<ACombatExplosion>();
+    LoopDefaults->bAutoPlay=true;
+    LoopDefaults->bLoopPlayback=true;
+    LoopDefaults->bVaryPlayback=true;
+    LoopDefaults->VariationSeed=0;
+    LoopDefaults->bPlaySound=false;
+    LoopDefaults->AutoPlayDelay=.35f;
+    LoopDefaults->SmokeWidthScale=1.f;
+    LoopDefaults->SmokeRiseScale=.78f;
+    LoopDefaults->SmokeDensityScale=1.36f;
+    // A freshly compiled class cached its native defaults before the edits.
+    // Refresh the copy list before spawning into this same process's world.
+    LoopClass->UpdateCustomPropertyListForPostConstruction();
+    LoopBlueprint->MarkPackageDirty();
+    if(!SaveNewAsset(LoopBlueprint,LoopBlueprintFile))return 1;
+    if(IFileManager::Get().FileExists(*MapFile) && !FParse::Param(*Params,TEXT("RebuildPreview")))
     {
         UE_LOG(LogBuildExplosionPreview,Display,TEXT("Keeping the existing %s"),MapPath);
         return 0;
@@ -157,24 +137,45 @@ int32 USnowfordExplosionPreviewCommandlet::Main(const FString&)
     auto* Source=LoadObject<UWorld>(nullptr,TEXT("/Game/Maps/Snowford/L_Snowford.L_Snowford"));
     if(!Source || !Source->PersistentLevel)return 1;
     const FString Name=FPackageName::GetShortName(MapPath);
-    auto* World=UWorld::CreateWorld(EWorldType::Editor,false,*Name,CreatePackage(MapPath));
+    // Rebuild the entire generated package in memory. Keep the old map on disk
+    // until SavePackage succeeds. Never merge a partial world into this one.
+    if(FindPackage(nullptr,MapPath))
+    {
+        UE_LOG(LogBuildExplosionPreview,Error,TEXT("Preview package is already loaded"));
+        return 1;
+    }
+    auto* PreviewPackage=CreatePackage(MapPath);
+    PreviewPackage->MarkAsFullyLoaded();
+    auto* World=UWorld::CreateWorld(EWorldType::Editor,false,*Name,PreviewPackage);
     World->SetFlags(RF_Public|RF_Standalone);
     World->GetWorldSettings()->DefaultGameMode=ASnowfordExplosionPreviewMode::StaticClass();
     World->GetWorldSettings()->bForceNoPrecomputedLighting=true;
     const int32 Scenery=CopyScenery(*World,*Source);
-    const FRotator Angle(-38.,70.,0.);
-    const FVector Eye=Impact+FVector(170.,-120.,860.)-Angle.Vector()*4050.;
+    const FVector Eye=Impact+FVector(-356.,-2630.,2140.);
+    const FVector Target=Impact+FVector(66.,-28.,568.);
+    const FRotator Angle=FRotationMatrix::MakeFromX(Target-Eye).Rotator();
     auto* Camera=World->SpawnActor<ACameraActor>(Eye,Angle);
-    Camera->GetCameraComponent()->SetFieldOfView(62.f);
+    Camera->GetCameraComponent()->SetFieldOfView(27.2f);
+    Camera->GetCameraComponent()->SetAspectRatio(1.f);
+    Camera->GetCameraComponent()->bOverrideAspectRatioAxisConstraint=true;
+    Camera->GetCameraComponent()->SetAspectRatioAxisConstraint(AspectRatio_MaintainYFOV);
     Camera->GetCameraComponent()->bConstrainAspectRatio=false;
     Camera->Tags.Add(TEXT("ExplosionPreviewCamera"));
     Camera->SetActorLabel(TEXT("Explosion review camera"));
     World->EditorViews[LVT_Perspective]=FLevelViewportInfo(Eye,Angle,DEFAULT_ORTHOZOOM);
-    auto* Explosion=World->SpawnActor<ACombatExplosion>(Blueprint->GeneratedClass,Impact,FRotator::ZeroRotator);
+    auto* Explosion=World->SpawnActor<ACombatExplosion>(LoopBlueprint->GeneratedClass,Impact,FRotator::ZeroRotator);
+    if(!Explosion || !Explosion->bAutoPlay || !Explosion->bLoopPlayback || Explosion->bPlaySound ||
+        Explosion->SmokeWidthScale!=LoopDefaults->SmokeWidthScale || Explosion->SmokeRiseScale!=LoopDefaults->SmokeRiseScale ||
+        Explosion->SmokeDensityScale!=LoopDefaults->SmokeDensityScale)
+    {
+        UE_LOG(LogBuildExplosionPreview,Error,TEXT("Preview did not inherit the loop Blueprint defaults"));
+        World->DestroyWorld(false);
+        return 1;
+    }
+    Explosion->GroundColour=LoadObject<UTexture2D>(nullptr,TEXT("/Game/Maps/Snowford/Surfaces/T_AtlasVillage.T_AtlasVillage"));
     Explosion->Tags.Add(TEXT("ExplosionPreviewSubject"));
     Explosion->SetActorLabel(TEXT("Snowford explosion (Space to replay)"));
-    Explosion->bAutoPlay=true;
-    Explosion->GroundColour=LoadObject<UTexture2D>(nullptr,TEXT("/Game/Maps/Snowford/Surfaces/T_AtlasVillage.T_AtlasVillage"));
+
     FAssetCompilingManager::Get().FinishAllCompilation();
     const bool bSaved=Scenery>0 && Explosion->GroundColour && SaveNewAsset(World,MapFile);
     UE_LOG(LogBuildExplosionPreview,Display,TEXT("Preview contains %d scenery and lighting actors"),Scenery);
