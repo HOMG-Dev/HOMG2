@@ -31,14 +31,21 @@ void ACombatExplosion::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ACombatExplosion::PlayExplosion()
 {
+    StartPlayback(0.);
+}
+
+void ACombatExplosion::StartPlayback(double InitialAge)
+{
     if(!GetWorld() || !GetWorld()->IsGameWorld() || !Effects->HasBegunPlay())return;
     StopExplosion();
     Blast.Origin=GetActorLocation();
     Blast.Normal=GetActorUpVector();
     Blast.Kind=bLargeBlast?ECombatPayload::RPG:ECombatPayload::Frag;
-    // Use the original Snowford review seed at its impact point. Keeping it
-    // fixed lets repeated playback at the same location show the same motion.
+    // The clock and the cosmetic random stream are independent. The first
+    // take uses the authored seed so a new camera can reproduce it exactly.
     Blast.Born=127.f/120.f;
+    const uint32 Variation=uint32(VariationSeed)+(bVaryPlayback?PlaybackNumber++:0u);
+    Effects->SetBlastVariation(Variation);
     switch(Surface)
     {
         case ECombatExplosionSurface::Soil: Blast.Ground=EImpactGround::Soil; break;
@@ -49,11 +56,13 @@ void ACombatExplosion::PlayExplosion()
     // This radius only controls the initial positions of cosmetic fragments.
     Blast.CraterRadius=(bLargeBlast?169.8f:64.f)*(Blast.Ground==EImpactGround::Pavement?.89f:1.f);
     BlastWind=Wind;
+    Age=InitialAge;
+    StartFrame=GFrameCounter;
     Effects->SetGroundColour(GroundColour,GroundColourSpan);
     Effects->SetBlastSmokeAppearance(SmokeWidthScale,SmokeRiseScale,SmokeDensityScale);
     if(bPlaySound)Effects->Report(Blast.Kind,Blast.Origin,true);
     bPlaying=true;
-    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born,BlastWind);
+    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born+float(Age),BlastWind);
     SetActorTickEnabled(true);
 }
 
@@ -71,12 +80,18 @@ void ACombatExplosion::StopExplosion()
 void ACombatExplosion::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    if(!bPlaying)return;
+    if(!bPlaying || StartFrame==GFrameCounter)return;
     Age+=DeltaSeconds;
-    if(Age>=Blast.Lifetime())
+    const double Duration=Effects->BlastDuration(Blast);
+    if(Age>=Duration)
     {
-        StopExplosion();
+        if(!bLoopPlayback)
+        {
+            StopExplosion();
+            return;
+        }
+        StartPlayback(FMath::Fmod(Age,Duration));
         return;
     }
-    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born+Age,BlastWind);
+    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born+float(Age),BlastWind);
 }

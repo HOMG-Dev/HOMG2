@@ -11,6 +11,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "ProfilingDebugging/CsvProfiler.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
@@ -19,16 +20,20 @@ UCombatEffectsComponent::UCombatEffectsComponent()
 {
     PrimaryComponentTick.bCanEverTick=false;
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Sphere(TEXT("/Engine/BasicShapes/Sphere"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Plume(TEXT("/Game/Combat/Support/M_ProceduralBlast"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Material(TEXT("/Game/Combat/Support/M_FieldSmoke"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Flow(TEXT("/Game/Combat/Support/M_OrdnanceFlow"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Impact(TEXT("/Game/Combat/Support/M_ImpactSmoke"));
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Wave(TEXT("/Game/Combat/Support/M_BlastRefraction"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> FlashMask(TEXT("/Game/Combat/Support/M_ImpactFlash"));
+    ImpactFlashMask=FlashMask.Object;
     RefractionMaterial=Wave.Object;
     ImpactMaterial=Impact.Object;
     ImpactBox=Cube.Object;
     FlowMaterial=Flow.Object;
     Shell=Sphere.Object;
+    PlumeMaterial=Plume.Object;
     CloudMaterial=Material.Object;
     LoadGunEffects();
     for(const TCHAR* Key:{TEXT("SM_Frag"),TEXT("SM_ScreenCanister"),TEXT("SM_RPGProjectile")})
@@ -116,6 +121,13 @@ void UCombatEffectsComponent::Volume(int32 Index,FVector Center,FVector Size,flo
     M->SetScalarParameterValue(TEXT("Dust"),bDust?1.f:0.f);
 }
 
+int32 UCombatEffectsComponent::GetVisiblePlumeCount() const
+{
+    int32 Count=0;
+    for(const auto& Volume:ImpactVolumes)if(Volume->IsVisible())++Count;
+    return Count;
+}
+
 void UCombatEffectsComponent::RenderPressureFronts(TConstArrayView<FCombatBlast> Blasts,float Now)
 {
     int32 Count=0;
@@ -131,7 +143,7 @@ void UCombatEffectsComponent::RenderPressureFronts(TConstArrayView<FCombatBlast>
             const bool Heavy=Blast.Kind==ECombatPayload::RPG;
             const float Age=Now-Blast.Born;
             const float Life=Heavy?.168f:.133f;
-            if(Age<0.f || Age>=Life)continue;
+            if(Age<0.f || Age>=Life || Count>=MaxVisibleBlasts)continue;
             const bool NewSlot=Count>=WaveShells.Num();
             auto* Sphere=Acquire(WaveShells,Count++);
             if(NewSlot)
@@ -203,6 +215,7 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
 
 void UCombatEffectsComponent::UpdateBlasts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind)
 {
+    CSV_SCOPED_TIMING_STAT_GLOBAL(ExplosionUpdate);
     RenderPressureFronts(Blasts,Now);
     RenderImpacts(Blasts,Now,Wind);
     RenderImpactLights(Blasts,Now);
@@ -216,30 +229,45 @@ void UCombatEffectsComponent::RenderImpactLights(TConstArrayView<FCombatBlast> B
         const float Age=Now-B.Born;
         const float FlameAge=Age/UCombatBlastVolume::HotPhaseDurationScale;
         constexpr float AmberLifetime=.20f;
-        if(FlameAge>=AmberLifetime)continue;
+        if(Age<0.f || FlameAge>=AmberLifetime || LightCount>=MaxVisibleBlasts)continue;
         if(!Flashes.IsValidIndex(LightCount))
         {
             auto* Light=NewObject<UPointLightComponent>(GetOwner());
+            // A flash must never allocate six shadow views for the whole set of field instances.
             Light->SetCastShadows(false);
+            Light->SetLightFunctionFadeDistance(100000.f);
+            Light->SetLightFunctionDisabledBrightness(0.f);
             Light->SetLightColor(FLinearColor(1.f,.38f,.102f));
             Light->SetAttenuationRadius(850.f);
             Light->RegisterComponent();
             Flashes.Add(Light);
+            FlashMasks.Add(nullptr);
         }
-        auto* Flash=Flashes[LightCount++].Get();
-        Flash->SetVisibility(true);
+        const int32 Slot=LightCount++;
+        auto* Flash=Flashes[Slot].Get();
         const bool Large=B.Kind==ECombatPayload::RPG;
-        // A facade must not light the room on the other side. Only the
-        // short local light of a non-ground contact needs a shadow map.
-        Flash->SetCastShadows(B.Ground==EImpactGround::None);
+        // Keep the front of the struck wall lit. Clip direct light behind the
+        // contact plane, without masking open-air bursts or ground impacts.
+        const bool Wall=B.Ground==EImpactGround::Dressing ||
+            (B.Ground==EImpactGround::None && B.Normal.Z<.47 && !B.Normal.IsNearlyZero());
+        UMaterialInstanceDynamic* Mask=nullptr;
+        if(Wall && ImpactFlashMask)
+        {
+            if(!FlashMasks[Slot])FlashMasks[Slot]=UMaterialInstanceDynamic::Create(ImpactFlashMask,this);
+            Mask=FlashMasks[Slot].Get();
+            Mask->SetVectorParameterValue(TEXT("ContactPoint"),FLinearColor(B.Origin));
+            Mask->SetVectorParameterValue(TEXT("ContactNormal"),FLinearColor(B.Normal.GetSafeNormal()));
+        }
+        Flash->SetLightFunctionMaterial(Mask);
+        Flash->SetVisibility(true);
         Flash->SetSourceRadius(Large?38.f:23.f);
         // The initial flash illuminates the surroundings before cooling to
         // amber. Limit the light in space as well as in time.
         const float Hot=1.f-FMath::SmoothStep(.032f,.096f,Age);
         Flash->SetWorldLocation(B.Origin+B.Normal*(Large?97.:61.));
         Flash->SetLightColor(FMath::Lerp(FLinearColor(1.f,.31f,.059f),FLinearColor(1.f,.875f,.66f),Hot));
-        Flash->SetAttenuationRadius((Large?1050.f:611.f)*(1.f+.74f*Hot));
-        Flash->SetIntensity((Large?1.f:.37f)*(43500000.f*Hot*Hot+
+        Flash->SetAttenuationRadius((Large?1050.f:611.f)*(bUseHighCostBlast?1.f+.74f*Hot:.61f+.17f*Hot));
+        Flash->SetIntensity((bUseHighCostBlast?1.f:.046f)*(Large?1.f:.37f)*(43500000.f*Hot*Hot+
             1630000.f*FMath::Exp(-FlameAge*22.f)*(1.f-FlameAge/AmberLifetime)));
     }
     for(int I=LightCount;I<Flashes.Num();++I)Flashes[I]->SetVisibility(false);

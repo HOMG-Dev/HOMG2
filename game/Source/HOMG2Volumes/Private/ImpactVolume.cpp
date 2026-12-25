@@ -17,7 +17,8 @@ namespace
 {
 enum EGasPass
 {
-    Transport, CurlDivergence, Pressure, Project, Correct, Light, Measure, Eddies, Resample, PassCount
+    Transport, CurlDivergence, Pressure, Project, Correct, Light, Measure, Eddies, Resample,
+    ParticleDensity, ParticleLight, PassCount
 };
 
 class FImpactGasCS : public FGlobalShader
@@ -41,6 +42,8 @@ public:
         SHADER_PARAMETER_SAMPLER(SamplerState, LinearClamp)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float>, Terrain)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Spray)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, Billows)
+        SHADER_PARAMETER(uint32, BillowCount)
         SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<uint>, WriteTotals)
         SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Totals)
         SHADER_PARAMETER_RDG_TEXTURE(Texture3D<float4>, Air)
@@ -263,6 +266,61 @@ void ImpactVolume::BuildEddies(UTextureRenderTargetVolume* Detail)
         Params->InvSize=FVector3f(1.f/(Size.X-1),1.f/(Size.Y-1),1.f/(Size.Z-1));
         FComputeShaderUtils::AddPass(Graph,RDG_EVENT_NAME("Impact.BuildEddies"),Shader,Params,
             FComputeShaderUtils::GetGroupCount(Size,FIntVector(8,8,4)));
+        Graph.Execute();
+    });
+}
+
+void ImpactVolume::RenderParticles(UTextureRenderTargetVolume* Medium,UTextureRenderTargetVolume* Lighting,
+    FImpactParticles&& Frame)
+{
+    if(!Medium || !Lighting || !Available())return;
+    auto* M=Medium->GameThread_GetRenderTargetResource();
+    auto* L=Lighting->GameThread_GetRenderTargetResource();
+    if(!M || !L)return;
+    ENQUEUE_RENDER_COMMAND(RenderImpactParticles)([M,L,Frame=MoveTemp(Frame)](FRHICommandListImmediate& Cmd)
+    {
+        FRDGBuilder Graph(Cmd,RDG_EVENT_NAME("HOMG2 Impact particles"));
+        const auto Gas=RegisterExternalTexture(Graph,M->GetRenderTargetTexture(),TEXT("Impact.Particles"));
+        const auto LightField=RegisterExternalTexture(Graph,L->GetRenderTargetTexture(),TEXT("Impact.Shading"));
+        const FIntVector Size=Gas->Desc.GetSize();
+        const auto Dispatch=FComputeShaderUtils::GetGroupCount(Size,FIntVector(8,8,4));
+        using FParams=FImpactGasCS::FParameters;
+        const auto AddPass=[&](EGasPass Stage,FParams& Params,const TCHAR* Label)
+        {
+            FImpactGasCS::FPermutationDomain Key;
+            Key.Set<FImpactGasCS::FPass>(Stage);
+            TShaderMapRef<FImpactGasCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel),Key);
+            auto* Args=Graph.AllocParameters<FParams>();
+            *Args=Params;
+            FComputeShaderUtils::AddPass(Graph,RDG_EVENT_NAME("Impact.%s",Label),Shader,Args,Dispatch);
+        };
+        FParams Common{};
+        Common.NextBox=FVector4f(Frame.Domain.Low,Frame.Domain.Cell);
+        Common.InvSize=FVector3f(1.f/Size.X,1.f/Size.Y,1.f/Size.Z);
+        Common.SunDust=FVector4f(Frame.ToSun,Frame.Dust);
+        Common.NormalScale=FVector4f(Frame.Normal,Frame.Scale);
+        Common.Clock=FVector4f(Frame.Age,1.f/60.f,0.f,Frame.Spray.Num());
+        FParams Density=Common;
+        Density.WindSeed=FVector4f(Frame.Wind,Frame.Seed);
+        Density.SmokeShape=FVector2f(1.f,1.f);
+        Density.BillowCount=Frame.Billows.Num()/2;
+        check(Density.BillowCount<=64);
+        const FVector4f Empty(0,0,0,0);
+        const auto Upload=[&](const TCHAR* Name,const TArray<FVector4f>& Data)
+        {
+            const TConstArrayView<FVector4f> View=Data.IsEmpty()?MakeArrayView(&Empty,1):MakeArrayView(Data);
+            return Graph.CreateSRV(CreateStructuredBuffer(Graph,Name,View));
+        };
+        Density.Spray=Upload(TEXT("Impact.Jets"),Frame.Spray);
+        Density.Billows=Upload(TEXT("Impact.Billows"),Frame.Billows);
+        Density.WriteMedium=Graph.CreateUAV(Gas);
+        Density.WriteFlowLight=Graph.CreateUAV(LightField);
+        AddPass(ParticleDensity,Density,TEXT("ParticleDensity"));
+        FParams Shadows=Common;
+        Shadows.Medium=Gas;
+        Shadows.LinearClamp=TStaticSamplerState<SF_Bilinear,AM_Clamp,AM_Clamp,AM_Clamp>::GetRHI();
+        Shadows.WriteFlowLight=Graph.CreateUAV(LightField);
+        AddPass(ParticleLight,Shadows,TEXT("ParticleLight"));
         Graph.Execute();
     });
 }

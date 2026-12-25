@@ -36,7 +36,7 @@ def verify():
     worst=Counter()
     tris=0
     for name,p in plants.items():
-        assert p['materials']==[MATERIAL] and p['shadow'] and not p['collision']
+        assert p['materials']==[MATERIAL] and not p['shadow'] and not p['collision']
         assert len(p['lods'])==3
         high,t=examine(p)
         tris+=p['nt']

@@ -10,6 +10,21 @@
 
 胜利条件为对方的可战斗人数降到零。倒地和阵亡都不计入可战斗人数。仍有队友能行动时，倒地者可以在 60 秒内获救并重新参战。最后一人倒地时立即结算，同一模拟步内双方全灭为平局。对局不限时。大楼和广场是可下令清理的地标，留在其中不会得分。
 
+### 本局画质切换
+
+进入雪渡的部署或战斗画面后，按键盘左上角的 `~` 打开游戏控制台。输入 `stat fps` 看实时帧率，输入 `stat unit` 看帧耗时。可在同一局内随时切换下列设置。
+
+| 控制台命令 | 实际变化 |
+| --- | --- |
+| `SnowfordFast 3` | **雪渡默认**。动态太阳和阴影、天空光、预计算房间遮蔽和局部补光。墙洞增加附近采光，整楼倒塌撤掉室内补光 |
+| `SnowfordFast 0` | 移除雪渡的临时覆盖，使用进入游戏前的引擎画质。适合对照 Epic Lumen |
+| `SnowfordFast 1` | 保留 Lumen，减少反射、间接光和环境遮蔽的采样 |
+| `SnowfordFast 2` | 优先帧率。保留太阳光、天空光、室内灯及动态阴影，停用动态全局光照，改用屏幕空间反射。室内和墙角较暗，画面外物体的反射可能缺失 |
+
+[加速设置](../../Config/DefaultScalability.ini)针对 Epic 调整。1～3 档使用 TAA 并减少太阳软阴影采样，细草、屋檐及运动中的远处轮廓可能变软。2、3 档使用屏幕空间反射。保持 Nanite、虚拟阴影、植被密度、输出分辨率、屏幕百分比设置和帧率上限。引擎画质参数会影响同一进程的其他视口，停止播放时自动恢复。房间补光只作用于雪渡游戏视图。独立游戏可用 `-SnowfordFast=0` 至 `-SnowfordFast=3` 指定启动档位，原来的 `-SnowfordFast` 仍选择 1 档。
+
+本机编辑器默认在接近 120 帧处等待。希望在编辑器中测试更高帧率时，可另输入 `t.MaxFPS 150`。这一项独立于画质开关，停止播放后仍会影响当前编辑器进程。若原值是 0，测完用 `t.MaxFPS 0` 恢复。详见[几何缓存与实战帧率](../../../doc/Testing.md#几何缓存与实战帧率)。
+
 ### 战前部署
 
 部署期间士兵保持待机，战斗、计时和弹药消耗暂停。可以自由移动镜头，选择红蓝双方任意士兵。
@@ -144,13 +159,19 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 独立爆炸资产
 
-在内容浏览器打开 `/Game/Combat/FX/L_SnowfordExplosionPreview`，点「播放」。爆炸会自动播放一次，之后按 **空格**可随时从头播放。预览使用雪渡的一小段场景和固定镜头。
+打开 `/Game/Combat/FX/L_SnowfordExplosionPreview`，点「播放」。镜头对准雪地爆点，0.35 秒后自动起爆，每 4 秒重播，按 **空格** 可以随时重来。关卡只取雪渡的地表、道路与灯光，独立运行，不启动部署和交战。
 
-将 `/Game/Combat/FX/BP_SnowfordExplosion` 拖入任意关卡。Actor 的位置为爆点，本地 Z 轴为起爆面的法线。通过蓝图调用 `Play Explosion` 和 `Stop Explosion`，也可以勾选 `Auto Play` 让它开场播放。蓝图沿用项目的烟尘、爆闪、折射、火星、碎屑和爆音，需要工程的体积渲染模块和素材。独立播放没有战斗伤害或地形变形。测试和重新生成方法见[编译与回归](../../../doc/Testing.md#独立爆炸资产)。
+将 [BP_ProceduralExplosion](../../Content/Combat/FX/BP_ProceduralExplosion.uasset) 拖进本项目的其他关卡也可直接播放。Actor 原点是爆点，本地 Z 轴是接触面法线。蓝图只负责表现，不结算伤害或改变地形。下面的默认值适用于这个蓝图。
 
-在蓝图的 **Explosion → Smoke** 中可调整 `Smoke Width Scale`、`Smoke Rise Scale` 和 `Smoke Density Scale`。默认分别为 0.70、0.74 和 1.36，控制后续黑烟的横向展开、上升推力和不透明度。浓度变化主要落在烟芯，贴地白尘和飞散颗粒保留各自的浓淡。三项设为 1 即可恢复原烟柱。雪渡对战仍沿用因子 1。
+| 在详情面板中操作 | 效果 |
+| --- | --- |
+| `Auto Play`、`Auto Play Delay`、`Loop Playback` | 默认自动循环，延迟仅作用于首次播放。若由事件触发单次爆炸，关闭自动播放和循环，调用 `Play Explosion`。`Stop Explosion` 会取消等待并清除正在播放的效果 |
+| `Vary Playback`、`Variation Seed` | 默认开启变化，从 0 开始，每次起爆换一组喷土、碎块和烟团参数。关闭变化后，同一位置和环境下可以重现指定种子。相机移动不改变本轮种子 |
+| `Large Blast`、`Surface`、`Wind` | 默认是泥地 RPG。关闭大爆炸可查看手雷。表面可选土壤、硬路面、其他实体表面和空气。风速使用世界坐标，单位为厘米每秒 |
+| `Smoke Width Scale`、`Smoke Rise Scale`、`Smoke Density Scale` | 默认依次为 1.00、0.78、1.36，分别调节烟柱的横向展开、抬升和烟芯浓度 |
+| `Play Sound`、`Ground Colour` | 独立蓝图默认静音。预览关卡里的实例另绑定雪渡地表颜色图，供雪粉取色 |
 
-爆炸烟的近景三维模拟网格保留完整精度。镜头拉远到 300 米或 600 米后，烟场切换到中档或远档网格，减少体素数量和显存占用。镜头重新靠近会将已有烟场重采样到较高精度，保留当前形态和速度。分档边界留有回差区间，减少相机停在边界时的来回切换。每团活动烟场各自使用一个网格。档位估算和运行时 GPU 检查命令见[GPU 与显存](../../../doc/Testing.md#gpu-与显存)。
+[自动化测试与录制](../../../doc/Testing.md#独立爆炸资产)包含固定镜头、绕拍、连续起爆、雪渡实弹命中和重新生成资产的方法。正常播放直接使用工程里的蓝图和材质。
 
 ### 场景破坏与动态掩体
 
@@ -169,13 +190,21 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 爆炸烟尘
 
-碰撞法线决定灼热气流和低位粉尘的喷射方向。雪地会掀起浅色雪粉，硬路面以灰尘为主。起爆最初保留少量锐利的烟土尖锋，中央热烟随后沿连续的上升烟柱穿过爆点。烟柱到达上段后向两侧翻开，外围较重的烟土沿外缘回落，低位粉尘仍贴着地面扩散。非地面碰撞启用短时局部灯光阴影。火箭弹命中后，冲击会逐段打散靠近爆点的尾烟，飞行中的部分保持连续。
+雪渡 RPG、手雷与独立蓝图默认共用 4 秒的粒子和体积烟效果。碰撞位置、法线、地表和风决定运动方向。起爆时短促白闪照亮周围，空气折射与喷土同时出现，火星遇到实体熄灭，碎块会在地面或墙面弹跳。低位尘土和雪粉向外铺开，黑烟沿喷土的分叉抬升、回卷、随风漂移。约 2.73 秒开始整体淡出。战术烟雾弹的视线遮蔽和爆炸伤害另行计算。
 
-RPG 命中和手雷引爆都从实际碰撞位置生成三维气体。爆点先有一次约 0.07 秒的局部白闪，暖色余光会照亮地面、建筑和烟层。随后火星沿不同方向飞散，遇到实体表面熄灭，碎石继续弹跳。中央黑烟在头两秒继续向上翻卷，外侧浅尘和雪粉沿地面分股滚开。余烟寿命上限分别为 42 秒和 23 秒。卷入新的尘土结束后，烟场总量随沉降与扩散下降。回合结束后烟场继续演化，重新部署时清空。碎石与路面、墙体发生碰撞，使用独立的随机序列，不参与伤害计算。
+- [CombatEffectsComponent.cpp](../../Source/HOMG2/Combat/CombatEffectsComponent.cpp) 的 `RenderImpactLights` 复用短时点光源，所有爆炸闪光均关闭动态投影。命中陡峭接触面或蓝图的 `Solid Surface` 时，[M_ImpactFlash](../../Content/Combat/Support/M_ImpactFlash.uasset) 按爆点和法线保留正面直射光，在爆点后方 6 至 15 厘米内衰减到零。这个平面近似不处理墙角、孔洞和其他独立遮挡物。地面命中复用同一盏灯时清除遮光材质。
+- [CombatEjecta.cpp](../../Source/HOMG2/Combat/CombatEjecta.cpp) 生成喷流、碎块和火星。[CombatBlastVolume.cpp](../../Source/HOMG2/Combat/CombatBlastVolume.cpp) 根据喷流方向布置烟团，并补充贴地灰尘和较慢抬升的烟根。随机数只用于初始化运动参数。近景泥地 RPG 的一次录制中有 42 股喷流、186 个碎块、112 个火星和 64 个烟尘粒子。
+- [ImpactVolume.cpp](../../Source/HOMG2Volumes/Private/ImpactVolume.cpp) 调度 [ImpactGas.usf](../../Shaders/Combat/ImpactGas.usf)，将粒子写入三维密度场并计算向阳面和天空方向的遮光。每次起爆沿用选定的网格。爆点共享 96³ 涡流场，[显存与耗时](../../../doc/Testing.md#gpu-与显存)列出选档规则和测试条件。
+- [ProceduralBlast.ush](../../Shaders/Combat/ProceduralBlast.ush) 在粒子占据的空间内沿视线采样，按场景深度截断，合成烟尘、泥土与火光。修改后运行 [procedural_blast.py](../Combat/procedural_blast.py) 重新生成 `/Game/Combat/Support/M_ProceduralBlast`，步骤见[维护生成资产](../../../doc/Testing.md#维护生成资产)。
+- 视觉验收需要启用渲染。`-nullrhi` 仅用于不依赖画面的逻辑检查。观察实际挖坑、积雪和碎块碰撞时请用[雪渡地面命中](../../../doc/Testing.md#雪渡地面命中)的专项镜头。
+
+#### 完整流体诊断
+
+`-HOMG2HighCostBlast` 启用保留的完整流体求解器。下列参数、长尾烟寿命和读回检查只用于这个模式。RPG 和手雷的余烟上限分别为 42 秒和 23 秒。回合结束后余烟继续演化，重新部署时清空。详细网格见[完整体积流体诊断](../../../doc/Testing.md#完整体积流体诊断)。
 
 - `CombatBlastVolume.h` 中的 `HotPhaseDurationScale` 统一控制黄色火焰、火星和周围的暖光，持续时间为原来的 1.5 倍。火星遇到实体后仍会熄灭，浓烟也能遮住火焰。白闪、碎石和烟尘按原来的速度变化。
 - `Source/HOMG2Volumes` 在 PostConfigInit 注册计算着色器。主游戏模块保持原有加载顺序。`Shaders/Combat/ImpactGas.usf` 在起爆后的前 0.31 秒注入热烟，随后卷入的低位尘土最迟在 1.62 秒停止注入。中央烟气随浮力向上运动，较重的尘土相对气流下沉并沿地面向外铺开。停止注入后，GPU 归约抑制重采样造成的烟量增长。
-- `CombatBlastVolume.cpp` 从关卡获取太阳方向和局部表面高度，使用战斗风向移动计算域。RPG 的采样分辨率为 96 × 96 × 80，手雷为 64 × 64 × 56。高度场是爆点周围 31.2 米见方的静态采样，仅存每列一处表面。多层室内、房檐和移动遮挡物仍会有近似误差。
+- `CombatBlastVolume.cpp` 从关卡获取太阳方向和局部表面高度，使用战斗风向移动计算域。近档 RPG 的采样分辨率为 96 × 96 × 80，手雷为 64 × 64 × 56。高度场是爆点周围 31.2 米见方的静态采样，仅存每列一处表面。多层室内、房檐和移动遮挡物仍会有近似误差。
 - 每场战斗共享一份 96 × 96 × 96 的三维涡流细节。三个方向的首尾采样面逐点相同。各个爆点独立输送局部位移，四个尺度的细节随烟体变形。远处或时间较长时，细小烟丝逐步混入空气。
 - `M_ImpactSmoke` 沿视线积分，分别使用朝太阳和朝天空的光学厚度计算受光。场景深度只截断视线，不重新分配整条射线上的采样点。二维噪声只负责错开相邻像素的采样起点。投影贴花仅用于爆点表面的灼痕。
 - 体积速度场在起爆后的前段注入两个时序错开的回卷层。中心上升流负责把热烟从内部顶出，上部回卷负责把烟团向外翻开，边缘回流和重力碎块负责形成回落层。诊断日志中的 column、rise、outward 和 return 分别记录中心烟量占比、中心上升速度、外侧向外速度和外侧回流速度。
@@ -183,14 +212,14 @@ RPG 命中和手雷引爆都从实际碰撞位置生成三维气体。爆点先�
 - 使用编辑器 Python 脚本 `Scripts/Combat/impact_detail.py`、`impact_sparks.py`、`impact_smoke.py` 和 `ordnance_flow.py` 生成细节、火星、爆炸烟和尾烟材质。正常游玩使用已导入的资源。调整材质脚本后需重新生成对应资源。
 - 视觉计算需要 GPU。使用 `-nullrhi` 的测试仍可检查武器与伤害判定。只有显式传入 `-BlastInspect` 时才读回体素数据，检查三轴接缝、黑烟与尘土的重心、冷却、风向和衰减。
 
-从仓库根目录运行下面的编辑器测试可复核翻卷、扩散方向、衰减、手雷及回合结束后的余烟。每次在 `game/Saved/Support/SupportUse` 下生成新的结果目录。视角 9 用于绕拍，11 用于近景，13 测试墙面碰撞，14 测试三团烟重叠。17、18、19 分别为路面俯视、火星近景和楼前雪地。加上 `-SparkClip` 可加密起爆阶段的采样。视角 8、9、18 和 19 可用 `-PlumeYaw=112` 指定跟拍起始方位，光照、弹道和随机种子保持不变。楼前建议用 `-PlumeYaw=-42` 避开屋顶。预览使用预设接敌条件和镜头，正常游戏不触发。
+从仓库根目录运行下面的编辑器测试可复核完整流体模式的翻卷、扩散方向、衰减、手雷及回合结束后的余烟。每次在 `game/Saved/Support/SupportUse` 下生成新的结果目录。视角 9 用于绕拍，11 用于近景，13 测试墙面碰撞，14 测试三团烟重叠。17、18、19 分别为路面俯视、火星近景和楼前雪地。加上 `-SparkClip` 可加密起爆阶段的采样。视角 8、9、18 和 19 可用 `-PlumeYaw=112` 指定跟拍起始方位，光照、弹道和随机种子保持不变。楼前建议用 `-PlumeYaw=-42` 避开屋顶。预览使用预设接敌条件和镜头，正常游戏不触发。
 
 ```powershell
 $Editor = 'F:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Out = (New-Item -Path "game\Saved\Support\SupportUse\$Stamp" -ItemType Directory -Force).FullName
-$Render = @('-game','-RenderOffscreen','-windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-nop4','-nosound','-UseFixedTimeStep','-FPS=60','-CombatDeploymentCheck','-CombatTrace','-ProjectileQuick','-BlastInspect')
+$Render = @('-game','-RenderOffscreen','-windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-nop4','-nosound','-UseFixedTimeStep','-FPS=60','-CombatDeploymentCheck','-CombatTrace','-ProjectileQuick','-HOMG2HighCostBlast','-BlastInspect')
 foreach ($i in 8,12,14,15,16,20,21,22,23) {
     & $Editor $Project @Render "-ProjectileView=$i" "-ProjectileFramesDir=$Out\frames\$i" "-abslog=$Out\plume_$i.log"
     if ($LASTEXITCODE) { throw "View $i failed" }
@@ -207,7 +236,21 @@ if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 
 ### 虚拟阴影贴图
 
+[项目渲染配置](../../Config/DefaultEngine.ini)将 Nanite 的流送页池设为 96 MiB，根页单独分配。这一项影响所有关卡。扩建地图、换用高密度资产或测试其他地图时，请按[几何缓存与实战帧率](../../../doc/Testing.md#几何缓存与实战帧率)复测。
+
+[DefaultScalability.ini](../../Config/DefaultScalability.ini) 为项目的 High 和 Epic 阴影档各预留 1,024 个虚拟阴影物理页。建筑、人物和树木继续投影。方向光阴影细节偏移、过滤采样与引擎自动调节保持各档原值。大范围改灯、加密植被或调整镜头后，按[阴影与光照显存复测](../../../doc/Testing.md#阴影与光照显存复测)检查快速缩放时的请求量和空闲页数。
+
+雪渡的 `HarvestGrass` 实例接受场景光照和其他物体的阴影，自身不投影。[grass.py](grass.py) 在生成时关闭草丛投影，[CombatGround.cpp](../../Source/HOMG2/Combat/CombatGround.cpp) 在加载已有地图、登记弹坑影响范围内的植被时应用相同设置。直接播放即可生效，无需重建地图。
+
+爆炸点光源的六向投影会放大大量田草实例的显存开销。排查时应在雪渡主地图中对比 [RPG 命中前后的显存](../../../doc/Testing.md#雪渡主地图的爆炸显存)，独立预览关卡没有这些田草。
+
 雪村的建筑、地形、道路和其他静态投影网格使用 Nanite，碰撞回退网格保留原始三角形。田草保留四档 LOD 和原有风摆，树冠沿用遮罩材质。导入器会设置参与 Nanite 渲染的材质。已有生成数据时，可用 `-run=SnowfordBuild -UpgradeShadows` 单独升级静态资产，保留关卡布局和材质节点。
+
+### 混合光照
+
+[预计算脚本](bake_indirect.py)按原始楼层网格切片，在两个高度估计环境遮蔽，沿 24 个水平方向采样门窗可见度，用门楣上方的墙区分房间。材质为 Window 的窗玻璃允许漫射光进入。每个样本占四字节，间隔约 15 厘米。12 种民房与中央大楼的结果保存在 [Rooms.bin](../../Content/Maps/Snowford/Lighting/Rooms.bin)，同一户型的不同朝向共用数据。只在改动建筑、门窗、家具布局或预计算方式后运行 `python -B game/Scripts/Snowford/bake_indirect.py`。移动已有房屋无需重烘焙。新增户型时同步检查 [SnowfordLighting.cpp](../../Source/HOMG2/Snowford/SnowfordLighting.cpp) 的户型编号、楼面高度和楼层数。
+
+[渲染扩展](../../Source/HOMG2Volumes/Private/SnowfordIndirect.cpp)在不透明材质绘制后、雾和透明烟尘之前，按像素的世界位置、法线、表面颜色查表增加漫反射亮度。只有房屋内部使用这部分近似。场景中真实投影继续由动态阴影负责。3 档没有 Lumen 的多次反弹及离屏反射，室内明暗、木材颜色和废墟细节可能与 0 档不同。画面临时隐藏屋顶不触发结构破坏。参见[破坏响应](../../../doc/Destruction.md#破坏后的光照)和[验证步骤](../../../doc/Testing.md#混合光照与破坏复测)。
 
 ### 如何摆放掩体
 
@@ -276,6 +319,8 @@ python game\Scripts\Snowford\check_animation.py $Checks
 
 关卡使用斜向冬日阳光、天空漫射和固定曝光。中央大楼一层的房间与走廊用 12 盏短距离矩形光模拟天花板反射，不额外投射动态阴影。地表保留积雪、露出的土壤、路肩雪带和轮迹，彩钢屋面按坡面和波纹分布积雪。烘焙参数在 `geo.py`、`surfaces.py` 和 `valley.py`，灯光设置由 `SnowfordBuildCommandlet.cpp` 统一维护。
 
+[项目画质配置](../../Config/DefaultScalability.ini) 在 0、1 档可使用 Lumen，雪渡默认 3 档使用[混合光照](#混合光照)。High、Epic 的 Lumen 表面缓存图集边长为 2,048 像素。Epic 的屏幕探针辐射缓存每个探针使用 16 × 16 的方向采样，与 High 相同。原有卡片密度、探针数量和光源设置保持不变。Cinematic 档保留引擎预算。修改档位配置后重启编辑器即可验证，不用重新烘焙灯光或地表。
+
 执行下方的 `build.py` 会同时生成 `Saved/Snowford/winter.json`。已有雪渡地图只需刷新灯光与这 22 张地表相关贴图时，可在 `-run=SnowfordBuild` 后加上 `-RefreshWinter`。同时传入 `-LightOnly` 只更新光照。两种方式都保留原有建筑、道路网格和相机书签。
 
 ## 编辑
@@ -297,6 +342,7 @@ $Project = (Resolve-Path game\HOMG2.uproject).Path
 python -m pip install -r game\Scripts\Snowford\requirements.txt
 python game\Scripts\Snowford\scans.py
 python game\Scripts\Snowford\build.py
+python game\Scripts\Snowford\bake_indirect.py
 python game\Scripts\Snowford\verify.py
 python game\Scripts\Snowford\check_grass.py
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -run=SnowfordBuild -nullrhi -nosound -unattended -nop4 -NoShaderCompile

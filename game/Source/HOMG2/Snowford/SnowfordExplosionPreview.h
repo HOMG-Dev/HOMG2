@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/CombatOrdnance.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameFramework/PlayerController.h"
 #include "SnowfordExplosionPreview.generated.h"
@@ -27,11 +28,17 @@ private:
 
 #if WITH_EDITOR
     bool SaveCapturedAudio();
+    TArray<FCombatBlast> ProfileBlasts;
+    int32 ProfileFrame=INDEX_NONE;
 
     FString CaptureDirectory;
     int32 WarmupFrames=0;
     int32 CaptureFrame=0;
-    int32 CaptureLength=420;
+    int32 CaptureLength=120;
+    int32 ImpactFrame=0;
+    FVector OrbitCenter=FVector::ZeroVector;
+    FVector OrbitStart=FVector::ZeroVector;
+    float OrbitDegrees=0.f;
     bool bAudioOnly=false;
 #endif
 };

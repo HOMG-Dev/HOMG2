@@ -4,7 +4,7 @@
 #include "Commandlets/Commandlet.h"
 #include "SnowfordExplosionPreviewCommandlet.generated.h"
 
-/** Builds only the reusable blast Blueprint and its isolated preview map, if missing. */
+/** Builds the loop asset. Pass -RebuildPreview to replace the isolated review map. */
 UCLASS()
 class USnowfordExplosionPreviewCommandlet : public UCommandlet
 {

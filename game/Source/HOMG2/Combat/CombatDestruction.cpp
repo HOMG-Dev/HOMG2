@@ -854,6 +854,7 @@ FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,
                 if(Building)
                 {
                     auto& H=S.Houses[P.Building];
+                    if(Open)Change.Openings.Add({H.Pose.GetLocation(),Impact,Site->Normal,Removed});
                     const double Span=H.Local.GetSize().X+H.Local.GetSize().Y;
                     const double Capacity=FMath::Max(2.35,Span/840.)*P.Profile.Size;
                     const double Height=Impact.Z-Base.Z;
@@ -987,6 +988,7 @@ FCombatGeometryChange UCombatDestructionComponent::Strike(const FCombatBlast& B,
         }
     }
     for(int Id:Unstable)S.Collapse(Id,B,R,People,Change);
+    if(!Change.Openings.IsEmpty() || !Change.Collapsed.IsEmpty())OnStructureChanged.Broadcast(Change);
     return Change;
 }
 
@@ -1057,6 +1059,7 @@ bool UCombatDestructionComponent::Restore()
     for(auto& Log:S.Logs)if(Log.IsValid())Log->DestroyComponent();
     S.Logs.Reset();
     S.Crumbling.Reset();S.Motion.Reset();S.Remains.Reset();S.Ruins.Reset();S.Falls.Reset();S.Modified.Reset();S.Felled.Reset();
+    OnStructuresRestored.Broadcast();
     return true;
 }
 

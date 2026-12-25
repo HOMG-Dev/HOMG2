@@ -46,6 +46,10 @@ public:
     virtual void UpdateCameraManager(float DeltaSeconds) override;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
     virtual void FlushPressedKeys() override;
+    /** 0 restores user settings, 1 keeps Lumen, 2 uses direct light, 3 adds room bounce. */
+    UFUNCTION(Exec)
+    void SnowfordFast(int32 Mode);
+    bool UsesRoomLighting() const {return FastRenderMode==3;}
     ACombatBattleSimulation* GetBattle() const;
     bool bDrawStatus=true;
     bool bDrawBattleStatus=true;
@@ -55,6 +59,7 @@ public:
     const FSnowfordOrderInput& OrderState() const { return Orders; }
     bool InSelectionBox(int32 Id) const;
 private:
+    int32 FastRenderMode=0;
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
     TMap<int32, TWeakObjectPtr<ACameraActor>> Locations;
