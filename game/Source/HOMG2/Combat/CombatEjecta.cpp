@@ -77,6 +77,12 @@ void UCombatBlastVolume::LaunchSprays(const FCombatBlast& Blast)
             J.Phase=Rng.FRandRange(0.f,2.f*PI);
             J.Resistance=Rng.FRandRange(11.1f,18.6f);
             J.Delay=Rng.FRandRange(.001f,K?.042f:.025f);
+            if(bParticleBlast)
+            {
+                J.Resistance*=.77f;
+                J.Kick.Z*=.87;
+                J.Width*=1.07f;
+            }
             J.Obstruction=1.e4f;
             FHitResult Hit;
             if(GetWorld()->LineTraceSingleByChannel(Hit,Start,Start+(J.Kick+J.Coasting*.54)*100.,ECC_Visibility,Query))
@@ -210,7 +216,8 @@ void UCombatBlastVolume::Scatter(const FCombatBlast& Blast)
     Grit->SetVisibility(true);
     GritTime=0.f;
     FRandomStream Stream(FMath::RoundToInt(Scene->Seed*5173.f));
-    const int32 Count=Blast.Kind==ECombatPayload::RPG?284:121;
+    const int32 Count=bParticleBlast?(Grid.X>=80?186:Grid.X>=56?85:38):
+        (Blast.Kind==ECombatPayload::RPG?284:121);
     const int32 Leaders=WakeCount(Sprays.Num());
     const FQuat Orient=FQuat::FindBetweenNormals(FVector::UpVector,N);
     Chips.Reset(Count);
@@ -271,7 +278,7 @@ void UCombatBlastVolume::UpdateChips(float Age)
         Stain->SetScalarParameterValue(TEXT("Strength"),Mark);
     }
     if(!Grit || Chips.IsEmpty())return;
-    if(Age>=6.f)
+    if(Age>=(bParticleBlast?3.95f:6.f))
     {
         Grit->SetVisibility(false);
         Chips.Reset();
@@ -321,13 +328,14 @@ void UCombatBlastVolume::UpdateChips(float Age)
             Chip.Resting=++Chip.Bounces>=3 || Chip.V.SizeSquared()<FMath::Square(51.);
         }
     }
-    if(Changed || Age>3.5f)
+    if(Changed || Age>(bParticleBlast?3.f:3.5f))
     {
         TArray<FTransform> Poses;
         Poses.Reserve(Chips.Num());
         for(const auto& Chip:Chips)
         {
-            const float Settle=1.f-FMath::SmoothStep(3.5f+FMath::Min(1.8f,float(Chip.Size.X)),6.f,Age);
+            const float Settle=bParticleBlast?1.f-FMath::SmoothStep(3.f,3.95f,Age):
+                1.f-FMath::SmoothStep(3.5f+FMath::Min(1.8f,float(Chip.Size.X)),6.f,Age);
             Poses.Emplace(Chip.Rotation,Chip.P,Chip.Size*double(Settle));
         }
         Grit->BatchUpdateInstancesTransforms(0,Poses,true,true,false);
@@ -367,7 +375,7 @@ void UCombatBlastVolume::Ignite(const FCombatBlast& Blast)
     const FQuat Orient=FQuat::FindBetweenNormals(FVector::UpVector,N);
     const float Scale=Large?1.f:.66f;
     FRandomStream Rng(FMath::RoundToInt(Scene->Seed*8431.f)+139);
-    const int32 Count=Large?192:98;
+    const int32 Count=bParticleBlast?(Grid.X>=80?112:Grid.X>=56?54:24):(Large?192:98);
     Embers.Reset(Count);
     FCollisionQueryParams Query(SCENE_QUERY_STAT(ImpactSparks),true);
     // Group neighbouring grains into irregular jets, with loose flecks between.

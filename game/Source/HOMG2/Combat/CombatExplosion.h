@@ -43,6 +43,17 @@ public:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
     bool bAutoPlay=false;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Playback")
+    bool bLoopPlayback=false;
+
+    /** Change the launch, debris and smoke together once per play. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Playback")
+    bool bVaryPlayback=true;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Playback", meta=(ClampMin="0"))
+    int32 VariationSeed=0;
+
+    float GetPlaybackAge() const {return float(Age);}
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion", meta=(ClampMin="0", Units="s", EditCondition="bAutoPlay"))
     float AutoPlayDelay=.6f;
@@ -60,15 +71,15 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
     FVector Wind=FVector(117.,-57.,0.);
 
-    /** Width of the rolling smoke column. 1 keeps the original spread. */
+    /** Lateral expansion of the plume and ground dust. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.60", ClampMax="1.0"))
     float SmokeWidthScale=1.f;
 
-    /** Upward motion after the hot launch. 1 keeps the original rise. */
+    /** Vertical expansion of the updraft. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.55", ClampMax="1.0"))
     float SmokeRiseScale=1.f;
 
-    /** Opacity of the dark smoke after the flash. The lighter ground dust is separate. */
+    /** Optical density of the central soot column. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.60", ClampMax="1.80"))
     float SmokeDensityScale=1.f;
 
@@ -80,12 +91,16 @@ public:
     float GroundColourSpan=50000.f;
 
 private:
+    void StartPlayback(double InitialAge);
+
     UPROPERTY(VisibleAnywhere, Category="Explosion")
     TObjectPtr<UCombatEffectsComponent> Effects;
 
     FCombatBlast Blast;
     FVector BlastWind=FVector::ZeroVector;
     FTimerHandle AutoPlayTimer;
-    float Age=0.f;
+    double Age=0.;
+    uint64 StartFrame=0;
+    uint32 PlaybackNumber=0;
     bool bPlaying=false;
 };

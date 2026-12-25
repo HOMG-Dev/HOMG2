@@ -13,7 +13,8 @@
 
 - [CombatGround.cpp](../game/Source/HOMG2/Combat/CombatGround.cpp) 与 [CombatGroundDeform.inl](../game/Source/HOMG2/Combat/CombatGroundDeform.inl) 处理可变形地面、坑沿和碰撞。贴地爆炸才会挖坑，地表分类区分土壤、硬路面和覆盖层。`FCombatBlastProfile` 的伤害半径、峰值及对地作用系数决定基础尺寸，再叠加 ±30% 波动和不规则边界。泥地上手雷基础半径约 0.64 米，RPG 约 1.85 米，硬路面另乘 0.89。
 - [CombatEjecta.cpp](../game/Source/HOMG2/Combat/CombatEjecta.cpp) 等表现代码生成飞溅。土壤飞散更远，硬路面抛出较短程的碎块。白闪折射、火星、火焰、爆炸体积烟和尾迹与伤害计算分离。`-NoImpactRefraction` 可用于画面对照。
-- 改烟尘先查 [CombatBlastVolume.cpp](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp)、[ImpactVolume.cpp](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) 和 [ImpactGas.usf](../game/Shaders/Combat/ImpactGas.usf)。烟雾弹的 AI 遮蔽另查 `FCombatSmoke` 与 `Obscuration`。
+- 贴地喷土与黑烟共用起爆方向。[CombatBlastVolume.cpp](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp) 从喷流生成独立运动的烟团，[ImpactVolume.cpp](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) 和 [ImpactGas.usf](../game/Shaders/Combat/ImpactGas.usf) 计算三维密度和受光，[ProceduralBlast.ush](../game/Shaders/Combat/ProceduralBlast.ush) 合成烟尘。默认烟团在 4 秒内淡出，不影响弹坑和场景破坏的存续时间。烟雾弹的 AI 遮蔽另查 `FCombatSmoke` 与 `Obscuration`。
+- [独立预览蓝图](../game/Scripts/Snowford/README.md#独立爆炸资产)只播放视觉效果与可选音效。验证弹坑时使用[雪渡地面命中](Testing.md#雪渡地面命中)，对照 `GroundFX crater` 行的 `radius` 和 `actual` 核对半径和实际深度，单位为厘米。
 
 ## 砖墙按局部受损
 

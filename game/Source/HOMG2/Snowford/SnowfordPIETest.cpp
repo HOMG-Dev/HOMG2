@@ -3,6 +3,9 @@
 #include "Editor.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Slate/SceneViewport.h"
 #include "Widgets/SViewport.h"
 #include "Snowford/SnowfordMode.h"
@@ -53,6 +56,18 @@ public:
         };
         if(Step==0)
         {
+            int32 FieldInstances=0,FieldCasters=0;
+            for(TActorIterator<AActor> It(World);It;++It)
+            {
+                const auto* Stand=Cast<UInstancedStaticMeshComponent>(It->GetRootComponent());
+                if(!Stand || !Stand->GetStaticMesh() ||
+                    !Stand->GetStaticMesh()->GetPathName().Contains(TEXT("/HarvestGrass/")))continue;
+                FieldInstances+=Stand->GetInstanceCount();
+                if(Stand->CastShadow)FieldCasters+=Stand->GetInstanceCount();
+            }
+            Test.TestTrue(TEXT("The field stands are present"),FieldInstances>0);
+            Test.TestEqual(TEXT("Field grass does not cast dynamic shadows"),FieldCasters,0);
+            Test.AddInfo(FString::Printf(TEXT("Field grass instances=%d casters=%d"),FieldInstances,FieldCasters));
             Test.TestEqual(TEXT("Both squads ready"),B->Units.Num(),FCombatRoster::Total);
             Test.TestFalse(TEXT("No scripted cursor"),PC->HasTestPointer());
             Test.TestTrue(TEXT("Start button receives its own clicks"),HUDView->Pick(Start).Control==EDeploymentControl::Start);

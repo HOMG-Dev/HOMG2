@@ -15,6 +15,8 @@ float2 SmokeShape;
 SamplerState LinearClamp;
 StructuredBuffer<float> Terrain;
 StructuredBuffer<float4> Spray;
+StructuredBuffer<float4> Billows;
+uint BillowCount;
 RWStructuredBuffer<uint> WriteTotals;
 StructuredBuffer<uint> Totals;
 #if GAS_PASS == 6
@@ -77,7 +79,7 @@ float3 DustSlip(float3 pos,float age,float scale)
         -.32-(2.20+.74*wrinkles)*skirt*(1.-smoothstep(2.7,6.7,height))*surge*scale);
 }
 #endif
-#if GAS_PASS == 0
+#if GAS_PASS == 0 || GAS_PASS == 9
 static const float SpraySheddingEnd=.48;
 float PlumeWidth(float age) { return lerp(1.,SmokeShape.x,smoothstep(.10,.52,age)); }
 float PlumeRise(float age) { return lerp(1.,SmokeShape.y,smoothstep(.18,.55,age)); }
@@ -338,6 +340,26 @@ void Overturn(float3 pos,float h,inout float3 v)
 }
 #endif
 
+#if GAS_PASS == 9
+// A 64-bit occupancy mask per tile removes particles that cannot contribute.
+// Never randomise at sample time. All asymmetry comes from the launch.
+groupshared uint BillowMask[2];
+uint2 CullBillows(uint3 tid,uint lane)
+{
+    if(lane<2)BillowMask[lane]=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(lane<BillowCount)
+    {
+        float3 centre=NextBox.xyz+NextBox.w*(float3(tid & uint3(~7u,~7u,~3u))+float3(4.,4.,2.));
+        float4 p=Billows[lane*2];
+        float support=p.w+6.1*NextBox.w;
+        if(LenSq(centre-p.xyz)<support*support)InterlockedOr(BillowMask[lane/32],1u<<(lane%32));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return uint2(BillowMask[0],BillowMask[1]);
+}
+#endif
+
 static const int3 DX=int3(1,0,0), DY=int3(0,1,0), DZ=int3(0,0,1);
 float3 Vel(int3 i) {return Air.Load(int4(i,0)).xyz;}
 float3 Omega(int3 i) {return CurlDiv.Load(int4(i,0)).xyz;}
@@ -576,5 +598,72 @@ void MainCS(uint3 tid:SV_DispatchThreadID, uint lane:SV_GroupIndex)
         WriteMedium[tid]=Medium.SampleLevel(LinearClamp,uv,0);
         WriteFlowLight[tid]=FlowLight.SampleLevel(LinearClamp,uv,0);
     }
+#elif GAS_PASS == 9
+    uint2 mask=0;
+    [branch] if(Clock.w>0.)mask=CullSpray(tid,lane);
+    uint2 activePuffs=CullBillows(tid,lane);
+    float3 gas=0.,vel=0.;
+    float grit=0.;
+    // These are the actual pressure-driven jets and fragments used by the
+    // original effect. Only the airborne fraction is evaluated here.
+    [branch] if(any(mask) || Clock.w>192.)grit=Eject(pos,mask,vel,gas);
+    if(age<=.31 && LenSq(pos)<38.*scale*scale)
+    {
+        Source(pos,pos.z,vel,gas);
+        gas*=float3(5.5,4.2,6.8)*(1.-smoothstep(.17,.31,age));
+    }
+    float3 localFlow=0.;
+    float total=0.;
+    [loop] while(any(activePuffs))
+    {
+        uint j;
+        if(activePuffs.x){j=firstbitlow(activePuffs.x);activePuffs.x&=activePuffs.x-1;}
+        else {j=32+firstbitlow(activePuffs.y);activePuffs.y&=activePuffs.y-1;}
+        float4 centre=Billows[2*j],carried=Billows[2*j+1];
+        float3 v=(pos-centre.xyz)/centre.w;
+        bool ground=carried.w<0.;
+        if(ground)v.z*=1.69;
+        float w=saturate(1.-LenSq(v));
+        w=w*w*abs(carried.w);
+        if(ground)gas.y+=w;
+        else gas.x+=w;
+        localFlow+=w*carried.xyz;
+        total+=w;
+    }
+    // One volume for extinction and one for local advection and shadows.
+    // Reconstructing from the particle state avoids projection iterations.
+    float3 edge=min(uv,1.-uv)/InvSize;
+    float border=smoothstep(.45,2.,min(edge.x,min(edge.y,edge.z)));
+    WriteMedium[tid]=float4(gas,grit)*border;
+    WriteFlowLight[tid]=float4(localFlow/max(.07,total),0.);
+#elif GAS_PASS == 10
+    float4 local=Medium[tid];
+    float od=0.,sky=0.;
+    bool active=local.x+local.y+local.w>.00015;
+    if(active || pos.z<.85*scale)
+    {
+        float distance=0.;
+        [unroll] for(int j=0;j<10;j++)
+        {
+            float delta=.75+.45*j;
+            float3 at=uv+SunDust.xyz*((distance+.5*delta)*InvSize);
+            float4 next=Medium.SampleLevel(LinearClamp,at,0);
+            od+=dot(next,float4(1.66,.53,0.,1.53))*delta*dx;
+            distance+=delta;
+        }
+    }
+    if(active)
+    {
+        float distance=0.;
+        [unroll] for(int k=0;k<6;k++)
+        {
+            float delta=.92+.68*k;
+            float3 at=uv+float3(.25*cos(k*2.4),.25*sin(k*2.4),1.)*((distance+.5*delta)*InvSize);
+            sky+=dot(Medium.SampleLevel(LinearClamp,at,0),float4(1.35,.47,0.,1.19))*delta*dx;
+            distance+=delta;
+        }
+    }
+    float3 flow=WriteFlowLight[tid].xyz;
+    WriteFlowLight[tid]=float4(flow.xy,min(od,20.),min(sky,20.));
 #endif
 }
