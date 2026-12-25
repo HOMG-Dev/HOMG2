@@ -16,11 +16,12 @@
 
 | 控制台命令 | 实际变化 |
 | --- | --- |
-| `SnowfordFast 0` | 还原当前画质。默认使用这一档 |
+| `SnowfordFast 3` | **雪渡默认**。动态太阳和阴影、天空光、预计算房间遮蔽和局部补光。墙洞增加附近采光，整楼倒塌撤掉室内补光 |
+| `SnowfordFast 0` | 移除雪渡的临时覆盖，使用进入游戏前的引擎画质。适合对照 Epic Lumen |
 | `SnowfordFast 1` | 保留 Lumen，减少反射、间接光和环境遮蔽的采样 |
 | `SnowfordFast 2` | 优先帧率。保留太阳光、天空光、室内灯及动态阴影，停用动态全局光照，改用屏幕空间反射。室内和墙角较暗，画面外物体的反射可能缺失 |
 
-[两档加速设置](../../Config/DefaultScalability.ini)均针对 Epic 调整。使用 TAA 并减少太阳软阴影采样，细草、屋檐及运动中的远处轮廓可能变软。保持 Nanite、虚拟阴影、植被密度、输出分辨率、屏幕百分比设置和帧率上限。设置会影响同一进程的其他视口，停止播放时自动恢复。独立游戏模式可用启动参数 `-SnowfordFast=1` 或 `-SnowfordFast=2` 从部署开始启用。
+[加速设置](../../Config/DefaultScalability.ini)针对 Epic 调整。1～3 档使用 TAA 并减少太阳软阴影采样，细草、屋檐及运动中的远处轮廓可能变软。2、3 档使用屏幕空间反射。保持 Nanite、虚拟阴影、植被密度、输出分辨率、屏幕百分比设置和帧率上限。引擎画质参数会影响同一进程的其他视口，停止播放时自动恢复。房间补光只作用于雪渡游戏视图。独立游戏可用 `-SnowfordFast=0` 至 `-SnowfordFast=3` 指定启动档位，原来的 `-SnowfordFast` 仍选择 1 档。
 
 本机编辑器默认在接近 120 帧处等待。希望在编辑器中测试更高帧率时，可另输入 `t.MaxFPS 150`。这一项独立于画质开关，停止播放后仍会影响当前编辑器进程。若原值是 0，测完用 `t.MaxFPS 0` 恢复。详见[几何缓存与实战帧率](../../../doc/Testing.md#几何缓存与实战帧率)。
 
@@ -245,6 +246,12 @@ if ($LASTEXITCODE) { throw 'Smoke checks failed' }
 
 雪村的建筑、地形、道路和其他静态投影网格使用 Nanite，碰撞回退网格保留原始三角形。田草保留四档 LOD 和原有风摆，树冠沿用遮罩材质。导入器会设置参与 Nanite 渲染的材质。已有生成数据时，可用 `-run=SnowfordBuild -UpgradeShadows` 单独升级静态资产，保留关卡布局和材质节点。
 
+### 混合光照
+
+[预计算脚本](bake_indirect.py)按原始楼层网格切片，在两个高度估计环境遮蔽，沿 24 个水平方向采样门窗可见度，用门楣上方的墙区分房间。材质为 Window 的窗玻璃允许漫射光进入。每个样本占四字节，间隔约 15 厘米。12 种民房与中央大楼的结果保存在 [Rooms.bin](../../Content/Maps/Snowford/Lighting/Rooms.bin)，同一户型的不同朝向共用数据。只在改动建筑、门窗、家具布局或预计算方式后运行 `python -B game/Scripts/Snowford/bake_indirect.py`。移动已有房屋无需重烘焙。新增户型时同步检查 [SnowfordLighting.cpp](../../Source/HOMG2/Snowford/SnowfordLighting.cpp) 的户型编号、楼面高度和楼层数。
+
+[渲染扩展](../../Source/HOMG2Volumes/Private/SnowfordIndirect.cpp)在不透明材质绘制后、雾和透明烟尘之前，按像素的世界位置、法线、表面颜色查表增加漫反射亮度。只有房屋内部使用这部分近似。场景中真实投影继续由动态阴影负责。3 档没有 Lumen 的多次反弹及离屏反射，室内明暗、木材颜色和废墟细节可能与 0 档不同。画面临时隐藏屋顶不触发结构破坏。参见[破坏响应](../../../doc/Destruction.md#破坏后的光照)和[验证步骤](../../../doc/Testing.md#混合光照与破坏复测)。
+
 ### 如何摆放掩体
 
 开局时 `ASnowfordBattle::SetupMap` 用村庄现有模型补上两侧田界、木柴堆、停靠车辆和广场的矮石墙。它们只出现在游戏世界，编辑原地图时不会多出永久物件。之后 `SurveyCover` 从可达位置向四周检测几何体。添加新掩体时让网格体启用查询碰撞并阻挡 Visibility，在背后留出步兵活动空间，再重新播放。无需标记掩体点。只作装饰的植被、细柱和有较大空隙的栏杆不能稳定遮住身体。扫描范围是交战的村心和东西两侧进场区。爆炸破坏会局部复查穿过受损区域的通路，增加破口和出口节点，撤销失效的掩体预留，并为残墙重新采样射界。
@@ -312,7 +319,7 @@ python game\Scripts\Snowford\check_animation.py $Checks
 
 关卡使用斜向冬日阳光、天空漫射和固定曝光。中央大楼一层的房间与走廊用 12 盏短距离矩形光模拟天花板反射，不额外投射动态阴影。地表保留积雪、露出的土壤、路肩雪带和轮迹，彩钢屋面按坡面和波纹分布积雪。烘焙参数在 `geo.py`、`surfaces.py` 和 `valley.py`，灯光设置由 `SnowfordBuildCommandlet.cpp` 统一维护。
 
-[项目画质配置](../../Config/DefaultScalability.ini) 保留动态全局光照和反射。High、Epic 的 Lumen 表面缓存图集边长为 2,048 像素。Epic 的屏幕探针辐射缓存每个探针使用 16 × 16 的方向采样，与 High 相同。原有卡片密度、探针数量和光源设置保持不变。Cinematic 档保留引擎预算。修改档位配置后重启编辑器即可验证，不用重新烘焙灯光或地表。
+[项目画质配置](../../Config/DefaultScalability.ini) 在 0、1 档可使用 Lumen，雪渡默认 3 档使用[混合光照](#混合光照)。High、Epic 的 Lumen 表面缓存图集边长为 2,048 像素。Epic 的屏幕探针辐射缓存每个探针使用 16 × 16 的方向采样，与 High 相同。原有卡片密度、探针数量和光源设置保持不变。Cinematic 档保留引擎预算。修改档位配置后重启编辑器即可验证，不用重新烘焙灯光或地表。
 
 执行下方的 `build.py` 会同时生成 `Saved/Snowford/winter.json`。已有雪渡地图只需刷新灯光与这 22 张地表相关贴图时，可在 `-run=SnowfordBuild` 后加上 `-RefreshWinter`。同时传入 `-LightOnly` 只更新光照。两种方式都保留原有建筑、道路网格和相机书签。
 
@@ -335,6 +342,7 @@ $Project = (Resolve-Path game\HOMG2.uproject).Path
 python -m pip install -r game\Scripts\Snowford\requirements.txt
 python game\Scripts\Snowford\scans.py
 python game\Scripts\Snowford\build.py
+python game\Scripts\Snowford\bake_indirect.py
 python game\Scripts\Snowford\verify.py
 python game\Scripts\Snowford\check_grass.py
 & "$Engine\Binaries\Win64\UnrealEditor-Cmd.exe" $Project -run=SnowfordBuild -nullrhi -nosound -unattended -nop4 -NoShaderCompile

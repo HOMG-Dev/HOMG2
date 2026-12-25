@@ -20,7 +20,7 @@
 
 复用[阴影与光照显存复测](#阴影与光照显存复测)的 4K 运镜命令，改用 `"-csvCategories=NaniteStreamingDetail,VSM"`。分别检查 `NaniteStreamingDetail/` 下的 `VisibleStreamingDataSizeMB` 峰值、`NewStreamingDataSizeMB` 和 `IORequestSizeMB` 累计值。根页见 `NaniteStreaming/RootAllocationMB`。本次 4K 运镜可见峰值 25.375 MiB，读取请求总量 20.32 MiB，调整前后相同。可见量只统计当帧所需细节。若持续接近流送池的 85%，或反复回到相同机位时重复读取、细节延迟出现，应复核容量。
 
-以下对照使用[构建](#构建)一节的变量。保持同一视角和开局，按 0、1、2、1、2、0、2、0、1 档各采 840 帧。每段去掉头 180 帧和末 5 帧，每档保留 1965 帧。按总帧数除以实际耗时算平均帧率。每组战况不同，爆炸、系统负载和频率会影响结果。不要用固定时间步、录制模式或限帧结果推算真实帧率。
+以下对照使用[构建](#构建)一节的变量。保持同一视角和开局，按 0、3、2、1、2、0、1、3、1、2、3、0 档轮换，每段 680 帧。每段去掉头 180 帧和末 5 帧，每档保留 1485 帧。按总帧数除以实际耗时算平均帧率。检查器同时验证 3 档执行补光、其他档不执行。每组战况不同，爆炸、系统负载和频率会影响结果。不要用固定时间步、录制模式或限帧结果推算真实帧率。
 
 ```powershell
 $Name = 'SnowFrames-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -34,14 +34,18 @@ if ($LASTEXITCODE) { throw '画质切换或采样检查失败' }
 
 UE 5.8.4、RTX 3060 Ti、D3D12 SM6、Epic、开局 323、不限帧。下表为开发环境 `-game` 的输出尺寸，屏幕百分比沿用引擎默认。编辑器内播放和打包版本应单独测量。
 
-| 输出尺寸 | 平均帧率，0 / 1 / 2 档 | 整帧 P95，毫秒 | GPU 中位数，毫秒 |
+| 输出尺寸 | 平均帧率，0 / 1 / 2 / 3 档 | 整帧 P95，毫秒 | GPU 中位数，毫秒 |
 | --- | ---: | ---: | ---: |
-| 1558 × 697 | 97.1 / 121.8 / 140.4 | 12.45 / 10.11 / 8.83 | 9.08 / 7.09 / 6.04 |
-| 2048 × 1152 | 81.2 / 107.3 / 132.5 | 15.13 / 11.65 / 9.38 | 10.93 / 7.98 / 6.55 |
+| 1558 × 697 | 101.3 / 121.7 / 150.4 / 145.9 | 11.22 / 10.27 / 7.80 / 8.49 | 8.88 / 7.04 / 5.73 / 5.85 |
+| 2048 × 1152 | 88.9 / 117.9 / 141.6 / 142.1 | 12.89 / 9.90 / 8.41 / 8.28 | 10.21 / 7.39 / 6.17 / 6.19 |
+
+0 档还原引擎设置，1 档降低 Lumen 采样，2 档用直接光和天空光，3 档在 2 档上增加房间补光。2048 × 1152 的 3 档补光中位数为 0.0246 毫秒。2、3 档帧率差异很小且顺序会随战况变化。0 与 3 档的差额还包括抗锯齿、阴影和反射的不同。
+
+另以 0 档和默认 3 档分别启动两局，不切换设置。相同开局 323、2048 × 1152，按单位日志对齐模拟第 6～55 秒。平均帧率 85.9 → 143.5，整帧 P95 为 13.97 → 8.08 毫秒，GPU 中位数为 10.40 → 6.17 毫秒。进程本地显存峰值 2208 → 1607 MiB。第 38.425、43.450、52.325 秒三次 RPG 命中后各约一秒，3 档分别为 133.1、134.8、138.1 帧。整段最慢帧仍有 27.19 毫秒。切档时显存可能保留此前资源，两组读数分开使用。
 
 在编辑器中也可用[本局画质切换](../game/Scripts/Snowford/README.md#本局画质切换)复查。检查各档切换前后及从 2 档退出播放后的抗锯齿、阴影、反射与全局光照参数。退出后应还原原值及其设置来源。另看田草、奔跑人物、屋檐和室内的画面稳定性。2 档用天空光和直接光，室内少了间接反弹光，尤其注意墙角和走廊。
 
-编辑器默认 `t.MaxFPS 0` 仍可能触发编辑器自身的帧率范围限制。本机 1558 × 697 编辑器视口三档轮换，每段 9 秒，每档 3 段，平均为 92.7 / 110.7 / 118.1 帧。另固定 2 档，交替将 `t.MaxFPS` 设为 0、150、0、150，每段 11 秒，依次为 118.7、140.7、117.6、135.7 帧。此时 GPU 中位数均在 6.0～6.2 毫秒左右。只在独立测试进程中临时改上限，测完恢复原值。
+编辑器默认 `t.MaxFPS 0` 仍可能触发编辑器自身的帧率范围限制。本机 1558 × 697 编辑器视口四档轮换，每段 6 秒，每档 3 段，按 0～3 档依次为 88.0 / 104.8 / 117.5 / 115.3 帧。历史 2 档专项交替将 `t.MaxFPS` 设为 0、150、0、150，每段 11 秒，依次为 118.7、140.7、117.6、135.7 帧。只在独立测试进程中临时改上限，测完恢复原值。
 
 显存对照使用 0 档、1558 × 697、开局 323 和固定模拟步长 1/60 秒。以日志中第 43.450 秒同一发 RPG 命中为准，取命中前 60 帧的中位数和从命中起 90 帧内峰值。两次编辑器长对战的峰值均另取全程最大值。调整前的基线已经包含下节的阴影与光照优化。
 
@@ -50,9 +54,39 @@ UE 5.8.4、RTX 3060 Ti、D3D12 SM6、Epic、开局 323、不限帧。下表为�
 | 编辑器内播放 152 秒 | 3201 → 2767 | 3436 → 3003 | 3483 → 3050 |
 | 独立游戏模式 59 秒 | 2527 → 2078 | 2536 → 2086 | 2617 → 2202 |
 
+### 混合光照与破坏复测
+
+使用上文的路径变量。先校验已入库的房间预计算数据，再运行带图形渲染的结构测试。`-nullrhi` 可用于纯破坏逻辑，但无法验证房间和灯光。确认在原有 55 项通过的同时，民房头两次损伤不启用洞口补光，第三发贯通才启用。中央大楼倒塌时室内灯应从 12 盏降到 0，重置后恢复到 12 盏。
+
+```powershell
+python -B -X utf8 game/Scripts/Snowford/bake_indirect.py --check
+if ($LASTEXITCODE) { throw '房间预计算数据未同步' }
+& $Editor $Project /Game/Maps/Snowford/L_Snowford -game -RenderOffscreen -windowed -ForceRes -ResX=1558 -ResY=697 -unattended -nop4 -NoSplash -NoSound -DisablePython -CombatTrace -CombatAutoStart -CombatFractureTest -CombatSeed=323 "-abslog=$Out\RoomDamage.log"
+if ($LASTEXITCODE) { throw '破坏专项失败' }
+python -B -X utf8 game/Scripts/Snowford/check_room_lighting.py "$Out\RoomDamage.log"
+if ($LASTEXITCODE) { throw '房间补光或重置检查失败' }
+```
+
+画面对照单独使用固定模拟步长，只计算截图差异。下例保存 13 个一致机位。另可用[破坏手册](Destruction.md#破坏后的光照)中的演示核对局部洞口和废墟。对照结果的 RGB 平均绝对差使用 0～255 范围，SSIM 对亮度通道使用 11 × 11 高斯窗口。两者衡量静态图片差异，不能推导主观画质损失的百分比或运动闪烁。
+
+实测以存档版的 0 档为参照。13 个机位等权平均，2 档与 3 档的亮度 SSIM 分别为 0.9086 和 0.9126，RGB 平均绝对差分别为 7.89 和 7.36。单独统计大楼内 7、26 号机位，平均绝对差为 13.26 和 10.31。民房贯通后的 SSIM 从 0.9340 到 0.9395，完整民房从 0.8085 到 0.7877，倒塌后从 0.9300 到 0.9244。完整民房门内比参照更亮，倒塌后按设计撤掉原有顶灯。
+
+```powershell
+$Pair = Join-Path $Out ('Rooms-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $Pair | Out-Null
+foreach ($Mode in 0,2,3) {
+    & $Editor $Project /Game/Maps/Snowford/L_Snowford -game -RenderOffscreen -windowed -ForceRes -ResX=2048 -ResY=1152 -unattended -nop4 -NoSplash -NoSound -DisablePython -CombatTrace -CombatSeed=323 -UseFixedTimeStep -FPS=60 -CombatSeries -CombatScene=27 -CombatX=18900 -CombatY=-11200 -CombatHeight=870 -CombatYaw=38 -CombatAtMs=600 -SnowfordWarmup=110 "-SnowfordFast=$Mode" "-CombatRecord=$Pair/$Mode" "-abslog=$Pair/$Mode.log"
+    if ($LASTEXITCODE -or @(Get-ChildItem "$Pair/$Mode" -Filter 'View_*.png').Count -ne 13) { throw '机位采集失败' }
+}
+foreach ($Mode in 2,3) {
+    python -B -X utf8 game/Scripts/Snowford/compare_lighting.py "$Pair/0" "$Pair/$Mode" "$Pair/Compare-$Mode.csv"
+    if ($LASTEXITCODE) { throw '画面对照失败' }
+}
+```
+
 ### 阴影与光照显存复测
 
-[DefaultScalability.ini](../game/Config/DefaultScalability.ini) 的常规分档只覆盖 High、Epic 的部分参数。阴影档控制虚拟阴影页池，全局光照档控制 Lumen 表面图集和探针分辨率。下表记录调整 Nanite 缓存前的历史结果。复测常规档时保持 `SnowfordFast` 关闭。电影级仍可用于对照。
+[DefaultScalability.ini](../game/Config/DefaultScalability.ini) 的常规分档只覆盖 High、Epic 的部分参数。阴影档控制虚拟阴影页池，全局光照档控制 Lumen 表面图集和探针分辨率。下表记录调整 Nanite 缓存前的历史结果。复测常规档时使用 `-SnowfordFast=0`。电影级仍可用于对照。
 
 | 配置项 | Epic 引擎值 | 项目 Epic | 项目 High |
 | --- | ---: | ---: | ---: |
@@ -72,7 +106,7 @@ UE 5.8.4、RTX 3060 Ti、D3D12 SM6、Epic、开局 323、不限帧。下表为�
 ```powershell
 $Name = 'SnowLight-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 $Dumps = (34,61,86,128,158,184,220,263,340,370 | ForEach-Object { "$($_):r.LumenScene.DumpStats 1" }) -join ','
-& $Editor $Project /Game/Maps/Snowford/L_Snowford -game -RenderOffscreen -windowed -ForceRes -ResX=3840 -ResY=2160 -unattended -nop4 -NoSplash -DisablePython -NoSound -UseFixedTimeStep -FPS=60 -CombatCameraCheck -CombatTrace -CombatSeed=323 -csvGpuStats -csvCompression=0 -csvCategories=VSM "-csvExecCmds=$Dumps" "-ExecCmds=csvprofile STARTFILE=$Name.csv,csvprofile FRAMES=388" "-abslog=$Out\$Name.log"
+& $Editor $Project /Game/Maps/Snowford/L_Snowford -game -RenderOffscreen -windowed -ForceRes -ResX=3840 -ResY=2160 -unattended -nop4 -NoSplash -DisablePython -NoSound -UseFixedTimeStep -FPS=60 -CombatCameraCheck -CombatTrace -CombatSeed=323 -SnowfordFast=0 -csvGpuStats -csvCompression=0 -csvCategories=VSM "-csvExecCmds=$Dumps" "-ExecCmds=csvprofile STARTFILE=$Name.csv,csvprofile FRAMES=388" "-abslog=$Out\$Name.log"
 if ($LASTEXITCODE -or !(Test-Path "game/Saved/Profiling/CSV/$Name.csv")) { throw '光照采样失败' }
 python -B -X utf8 -c "from pathlib import Path; import sys; sys.path.insert(0,'game/Scripts/Snowford'); import check_battle as c; p=Path(sys.argv[1]); print(c.camera(p),c.shadow_probe(p))" "$Out\$Name.log"
 if ($LASTEXITCODE) { throw '相机或阴影验证失败' }

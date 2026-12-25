@@ -38,6 +38,14 @@
 - 倒塌本身不追加人员伤害。人员和伤员附近留出撤离空间。真正阻挡移动、视线和射击的是残墙、树干及废墟碰撞，这些可以继续被摧毁。木制围栏等软目标可被手雷或 RPG 切碎，RPG 也能放倒树木。
 - [SnowfordRoutes.cpp](../game/Source/HOMG2/Snowford/SnowfordRoutes.cpp) 将 `Combat.Trunk`、`Combat.Rubble`、`Combat.Breach` 分别映射为 `TreeTrunk`、`Rubble`、`BreachedWall`。救援日志检查器也识别这些表面。新增动态掩体类别时一起更新 `rescue_metrics`。
 
+## 破坏后的光照
+
+雪渡默认使用[混合光照](../game/Scripts/Snowford/README.md#混合光照)。太阳光和虚拟阴影继续根据场景几何绘制。房间间接光另从预计算数据读取。只有墙芯实际贯通时，`FCombatGeometryChange::Openings` 才记录建筑原点、洞口、法线及移除砖格数。新通行点也可能来自倒树或废墟，不能据此判断窗洞。
+
+[SnowfordLighting.cpp](../game/Source/HOMG2/Snowford/SnowfordLighting.cpp) 将贯通点变换到建筑本地，在洞口两侧查找所属房间。接近外墙的洞口引入较强天光，内墙之间只做弱补光，顶层上方的洞口使用更长的垂直衰减。补光在 0.32 秒内淡入，限制到对应楼层和相邻房间。房间分区沿用原始隔断，多次贯通不会重新计算整个户型的光线反弹。
+
+整楼倒塌优先于同一击的局部开洞。倒塌时清除本楼的采光点，并在 3 档隐藏属于中央大楼的原有顶灯。重置对局时恢复。图形关闭时不需要数据，视觉更新不参与弹道、命中、碰撞及寻路。见[混合光照与破坏复测](Testing.md#混合光照与破坏复测)。
+
 ## 烘焙和排错
 
 [Geometry](../game/Content/Maps/Snowford/Geometry/) 中的 `DA_ImpactGround.uasset` 与 `DA_Fracture.uasset` 分别提供地面分区和可切源网格。只改指令、UI 或伤害逻辑不要求重烘焙。修改相应源网格后，从根目录初始化 [编译与回归](Testing.md) 的 `$Editor` 和 `$Project`，按需执行下列一条。它们会写回对应资产。

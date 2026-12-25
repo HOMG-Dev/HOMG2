@@ -46,9 +46,10 @@ public:
     virtual void UpdateCameraManager(float DeltaSeconds) override;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
     virtual void FlushPressedKeys() override;
-    /** Match rendering: 0 restores the user's settings, 1 keeps Lumen, 2 uses direct light and sky. */
+    /** 0 restores user settings, 1 keeps Lumen, 2 uses direct light, 3 adds room bounce. */
     UFUNCTION(Exec)
     void SnowfordFast(int32 Mode);
+    bool UsesRoomLighting() const {return FastRenderMode==3;}
     ACombatBattleSimulation* GetBattle() const;
     bool bDrawStatus=true;
     bool bDrawBattleStatus=true;

@@ -5,15 +5,15 @@ import re
 from statistics import mean, median, quantiles
 import sys
 
-MODES = (0, 1, 2, 1, 2, 0, 2, 0, 1)
-INTERVAL = 840
+MODES = (0, 3, 2, 1, 2, 0, 1, 3, 1, 2, 3, 0)
+INTERVAL = 680
 # None means the setting and its priority must match the beginning of the run.
 OVERRIDES = {
-    "r.AntiAliasingMethod": (None, "2", "2"),
-    "r.Shadow.Virtual.SMRT.RayCountDirectional": (None, "4", "4"),
-    "r.DynamicGlobalIlluminationMethod": (None, None, "0"),
-    "r.ReflectionMethod": (None, None, "2"),
-    "r.Lumen.ScreenProbeGather.DownsampleFactor": (None, "32", None),
+    "r.AntiAliasingMethod": (None, "2", "2", "2"),
+    "r.Shadow.Virtual.SMRT.RayCountDirectional": (None, "4", "4", "4"),
+    "r.DynamicGlobalIlluminationMethod": (None, None, "0", "0"),
+    "r.ReflectionMethod": (None, None, "2", "2"),
+    "r.Lumen.ScreenProbeGather.DownsampleFactor": (None, "32", None, None),
 }
 
 
@@ -21,9 +21,8 @@ def capture_args(name):
     commands = []
     for index, mode in enumerate(MODES):
         start = INTERVAL * index
-        if index:
-            commands.append(f"{start}:SnowfordFast {mode}")
-        commands.extend(f"{start+2}:{key}" for key in OVERRIDES)
+        commands.append(f"{start+1}:SnowfordFast {mode}")
+        commands.extend(f"{start+5}:{key}" for key in OVERRIDES)
     print("-csvExecCmds=" + ",".join(commands))
     print("-ExecCmds=t.MaxFPS,r.VSync,r.ScreenPercentage,r.Nanite.Streaming.StreamingPoolSize,"
           f"csvprofile STARTFILE={name}.csv,csvprofile FRAMES={INTERVAL*len(MODES)}")
@@ -38,6 +37,8 @@ def compare(log_path):
     ):
         raise ValueError("Check the render log for an incomplete capture or memory pressure")
     # Check both enable and restore. A missed console command would corrupt the comparison.
+    if "SnowLight bind buildings=" not in log or log.count("SnowLight submit") < MODES.count(3):
+        raise ValueError("Missing hybrid lighting data or activation. Include -CombatTrace.")
     for key, values in OVERRIDES.items():
         samples = re.findall(re.escape(key) + r' = "([^"]+)"\s+LastSetBy: (\w+)', log)
         if len(samples) != len(MODES) or samples != [
@@ -59,15 +60,19 @@ def compare(log_path):
     ))
     print(f"{profile.name}  visible peak {max(float(r[visible]) for r in frames):.3f} MiB"
           f" / {max(float(r[pool]) for r in frames):.0f} MiB")
-    print("mode        frames     fps   frame P95 ms   GPU median ms   local median MiB")
-    for mode, name in enumerate(("Original", "Lumen", "Direct")):
+    lighting = header.index("GPU/SnowfordRoomBounce")
+    print("mode        frames     fps   frame P95 ms   GPU median ms   local median MiB   room ms")
+    for mode, name in enumerate(("Original", "Lumen", "Direct", "Hybrid")):
         # Skip warmup, history resets and the command boundary in each interval.
         sample = [r for i, m in enumerate(MODES) if m == mode
                   for r in frames[i*INTERVAL+180:(i+1)*INTERVAL-5]]
         times = [float(r[ft]) for r in sample]
+        bounce = [float(r[lighting]) if lighting < len(r) and r[lighting] else 0 for r in sample]
+        if (mode == 3 and median(bounce) <= 0) or (mode != 3 and any(bounce)):
+            raise ValueError(f"Unexpected room lighting GPU pass in {name}")
         print(f"{name:10} {len(times):7d} {1000/mean(times):7.2f}"
               f" {quantiles(times, n=100)[94]:14.2f} {median(float(r[gpu]) for r in sample):15.2f}"
-              f" {median(float(r[local]) for r in sample):18.1f}")
+              f" {median(float(r[local]) for r in sample):18.1f} {median(bounce):9.4f}")
 
 
 if __name__ == "__main__":

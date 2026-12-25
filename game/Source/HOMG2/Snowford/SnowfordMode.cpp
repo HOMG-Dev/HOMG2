@@ -100,13 +100,14 @@ ASnowfordController::ASnowfordController()
 
 void ASnowfordController::SnowfordFast(int32 Mode)
 {
-    if (Mode<0 || Mode>2 || Mode==FastRenderMode) return;
+    if (Mode<0 || Mode>3 || Mode==FastRenderMode) return;
     if (Mode && (!IsLocalController() || !FApp::CanEverRender())) return;
 
     // CVars are process-wide. Remove only this controller's overrides, even in PIE.
     const FName Tag(TEXT("HOMG2.SnowfordFast"),GetUniqueID()+1);
     if (FastRenderMode) IConsoleManager::Get().UnsetAllConsoleVariablesWithTag(Tag,ECVF_SetByTemp);
     FastRenderMode=Mode;
+    if(auto* Encounter=Cast<ASnowfordBattle>(GetBattle()))Encounter->EnableRoomLighting(UsesRoomLighting());
     if (!Mode) return;
 
     const TCHAR* Lighting=Mode==1 ? TEXT("SnowfordFast.Lumen") : TEXT("SnowfordFast.Direct");
@@ -121,6 +122,7 @@ void ASnowfordController::BeginPlay()
     int32 StartupMode=0;
     if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordFast="),StartupMode))SnowfordFast(StartupMode);
     else if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordFast")))SnowfordFast(1);
+    else SnowfordFast(3);
 #if WITH_EDITOR
     // Order decals are spawned only on demand, so the editor's initial
     // primitive scan misses them. Warm just these two during deployment.

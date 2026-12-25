@@ -6,6 +6,6 @@ public class HOMG2Volumes : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.Add("Core");
-        PrivateDependencyModuleNames.AddRange(new string[] { "CoreUObject", "Engine", "RHI", "RenderCore" });
+        PrivateDependencyModuleNames.AddRange(new string[] { "CoreUObject", "Engine", "RHI", "RenderCore", "Renderer" });
     }
 }

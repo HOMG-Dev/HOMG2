@@ -19,6 +19,7 @@
 | 调整喷土、火星、烟团和雪粉 | [爆炸烟尘](../game/Scripts/Snowford/README.md#爆炸烟尘) · [雪渡地面命中](Testing.md#雪渡地面命中) | [喷土和碎块](../game/Source/HOMG2/Combat/CombatEjecta.cpp) · [烟团运动](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp) · [体积材质](../game/Shaders/Combat/ProceduralBlast.ush) |
 | 调整虚拟阴影和 Lumen 显存 | [阴影与光照显存复测](Testing.md#阴影与光照显存复测) · [投影策略](../game/Scripts/Snowford/README.md#虚拟阴影贴图) | [项目画质分档](../game/Config/DefaultScalability.ini) |
 | 试用高帧率模式、定位 GPU 满载或检查 Nanite 几何缓存 | [本局画质切换](../game/Scripts/Snowford/README.md#本局画质切换) · [几何缓存与实战帧率](Testing.md#几何缓存与实战帧率) | [渲染参数](../game/Config/DefaultScalability.ini) · [对照检查](../game/Scripts/Snowford/check_render.py) |
+| 雪渡默认补光、房屋采光与倒塌后光照 | [混合光照](../game/Scripts/Snowford/README.md#混合光照) · [复测](Testing.md#混合光照与破坏复测) | [楼层预计算](../game/Scripts/Snowford/bake_indirect.py) · [房屋状态](../game/Source/HOMG2/Snowford/SnowfordLighting.cpp) · [着色器](../game/Shaders/Snowford/Indirect.usf) |
 | 核对爆炸网格精度和并发开销 | [GPU 与显存](Testing.md#gpu-与显存) · [流体诊断](Testing.md#完整体积流体诊断) | [GPU 调度](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) · [密度与光照](../game/Shaders/Combat/ImpactGas.usf) |
 | 道路炸坑、碎砖、房屋倒塌、树干掩体和路线更新 | [破坏与动态掩体](Destruction.md) | [破坏组件](../game/Source/HOMG2/Combat/CombatDestruction.cpp) · [路线更新](../game/Source/HOMG2/Snowford/SnowfordRoutes.cpp) |
 | 改道路、楼层、植被、冬季光照或来源授权 | [场景编辑](../game/Scripts/Snowford/README.md#编辑) · [素材出处](../game/Scripts/Snowford/SCANS.md) | [地图生成器](../game/Scripts/Snowford/) · [编辑器导入](../game/Source/SnowfordEditor/SnowfordBuildCommandlet.cpp) |
