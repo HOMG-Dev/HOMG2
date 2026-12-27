@@ -20,7 +20,10 @@ private:
     UPROPERTY()
     TObjectPtr<class UTexture2D> DeploymentArt;
     TArray<FDeploymentRegion> Regions;
+    TArray<int32> LastShownSelection;
+    float SelectionChangedAt=-1.f;
     void DrawCommandPanel(float X,float Y,float Width,float Height,float Scale);
+    void DrawResult(const class ACombatBattleSimulation& Battle,float Scale);
     void DrawDeployment(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
     struct FRocketSector
     {

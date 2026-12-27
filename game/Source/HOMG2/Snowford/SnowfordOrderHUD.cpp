@@ -1,4 +1,5 @@
 #include "Snowford/SnowfordHUD.h"
+#include "Snowford/SnowfordUIStyle.h"
 #include "Snowford/SnowfordMode.h"
 #include "Combat/CombatBattle.h"
 #include "CanvasItem.h"
@@ -16,10 +17,9 @@ const FLinearColor Fire=FLinearColor::FromSRGBColor(FColor(255,141,88));
 const FLinearColor Rocket=FLinearColor::FromSRGBColor(FColor(255,207,123));
 const FLinearColor Reach=FLinearColor::FromSRGBColor(FColor(92,237,200));
 const FLinearColor Shadow=FLinearColor(.003f,.009f,.015f,.79f);
-float BarWidth(bool Heavy) {return Heavy?514.f:392.f;}
 float Scale(const UCanvas& C)
 {
-    return FMath::Min(C.SizeX/548.f,FMath::Clamp(FMath::Min(C.SizeX/1536.f,C.SizeY/864.f),.83f,2.5f));
+    return SnowfordUI::Scale(C.SizeX,C.SizeY);
 }
 }
 
@@ -138,12 +138,12 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
     if(!DeploymentArt || (Input.Selected.IsEmpty() && !Input.IsBox()))return;
     const float S=Scale(*Canvas);
     const float W=Canvas->SizeX,H=Canvas->SizeY;
-    // Register the action bar before soldier labels are packed. A heavy's
-    // two-line inventory otherwise obscures the wall/ground hint at low zoom.
+    // Reserve exactly the same edge rectangles drawn and picked below.
     if(!Input.Selected.IsEmpty())
     {
-        const float Half=BarWidth(Input.Rockets(B.Units).Heavies>0)*.5f*S;
-        Reserved.Emplace(FVector2D(W*.5f-Half-3*S,H-98*S),FVector2D(W*.5f+Half+3*S,H-14*S));
+        const auto Dock=SnowfordUI::OrderDock(W,H,S,Input.Rockets(B.Units).Heavies>0);
+        for(const auto& R:{Dock.identity,Dock.actions,Dock.tip})
+            Reserved.Add(SnowfordUI::Bounds(R).ExpandBy(3.*S));
     }
     if(Input.TargetingRocket())DrawRocketReach(PC,B,S);
     auto Stroke=[&](FVector2D A,FVector2D Z,FLinearColor C,float Thickness)
@@ -256,11 +256,13 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     using namespace SnowfordOrders;
     const auto& Input=PC.OrderState();
     const float S=Scale(*Canvas),W=Canvas->SizeX,H=Canvas->SizeY;
-    auto Text=[this,S](const FString& Str,float X,float Y,float Pt,FLinearColor Color)
+    if(S<=0 || H<=0)return;
+    auto Text=[this,S,W](const FString& Str,float X,float Y,float Pt,FLinearColor Color,bool Bold=false)
     {
-        FSlateFontInfo Font(GEngine->GetLargeFont(),FMath::Max(8,FMath::RoundToInt(Pt*S)),FName(TEXT("Regular")));
-        FCanvasTextItem T(FVector2D(FMath::RoundToInt(X),FMath::RoundToInt(Y)),FText::FromString(Str),Font,Color);
+        FCanvasTextItem T(FVector2D(FMath::RoundToInt(X),FMath::RoundToInt(Y)),FText::FromString(Str),
+            SnowfordUI::Font(Pt*S,Bold),Color);
         T.bCentreX=T.bCentreY=true;
+        T.Scale.X=1.f+.035f*SnowfordUI::Periphery(X,W);
         Canvas->DrawItem(T);
     };
     if(Input.IsBox())
@@ -279,20 +281,56 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
             DrawLine(End.X,Start.Y,End.X,End.Y,Color,Line);
         }
     }
+    if(LastShownSelection!=Input.Selected)
+    {
+        LastShownSelection=Input.Selected;
+        SelectionChangedAt=B.Time;
+    }
     if(Input.Selected.IsEmpty())return;
     using Ctrl=EDeploymentControl;
     const auto Info=Input.Rockets(B.Units);
     const bool HasHeavy=Info.Heavies>0;
-    const float Width=BarWidth(HasHeavy)*S;
-    const float X=(W-Width)*.5f,Y=H-60*S;
+    const auto Dock=SnowfordUI::OrderDock(W,H,S,HasHeavy);
+    const float X=Dock.actions.x,Y=Dock.actions.y,Width=Dock.actions.w;
     auto Area=[&](float Left,float Top,float Width,float Height,EDeploymentControl Control)
     {
         Regions.Add({FBox2D(FVector2D(Left,Top),FVector2D(Left+Width,Top+Height)),{Control}});
     };
-    DrawCommandPanel(X,Y,Width,42*S,S);
-    Area(X,Y,Width,42*S,Ctrl::Panel);
-    DrawTexture(DeploymentArt,X+10*S,Y+11*S,19*S,19*S,0,.5f,.0625f,.125f,Ice);
-    Text(FString::Printf(TEXT("选中 %d 人"),Input.Selected.Num()),X+63*S,Y+20*S,11,Ice);
+    const auto& ID=Dock.identity;
+    DrawCommandPanel(ID.x,ID.y,ID.w,ID.h,S);
+    Area(ID.x,ID.y,ID.w,ID.h,Ctrl::Panel);
+    DrawRect(SnowfordUI::Amber(),ID.x+8*S,ID.y+10*S,2*S,22*S);
+    const float Lock=FMath::Clamp(1.f-(B.Time-SelectionChangedAt)/.16f,0.f,1.f);
+    if(Lock>0)DrawRect(SnowfordUI::Amber().CopyWithNewOpacity(Lock),
+        ID.x+8*S,ID.y+ID.h-2*S,ID.w-16*S,2*S);
+    const int32 First=Input.Selected[0];
+    const bool Single=Input.Selected.Num()==1 && B.Units.IsValidIndex(First);
+    const FString Identity=Single?FString::Printf(TEXT("蓝方 %02d"),B.Units[First].Number+1):
+        FString::Printf(TEXT("选中 %d 人"),Input.Selected.Num());
+    Text(Identity,ID.x+57*S,ID.y+20*S,14,SnowfordUI::Paper(),true);
+    Text(TEXT("已选"),ID.x+111*S,ID.y+20*S,10.5f,SnowfordUI::Amber());
+    for(int32 Slot=0;Slot<FCombatRoster::SquadSize;++Slot)
+    {
+        const float Tick=ID.x+(136+Slot*11)*S;
+        const bool On=Input.Selected.Contains(FCombatRoster::SoldierId(0,Slot));
+        DrawRect(On?SnowfordUI::Amber():SnowfordUI::Muted().CopyWithNewOpacity(.44f),
+            Tick,ID.y+(On?16:19)*S,7*S,(On?8:3)*S);
+        if(On)DrawRect(SnowfordUI::Panel(),Tick+2*S,ID.y+18*S,3*S,4*S);
+    }
+
+    // A hairline rises at the outer ends by at most two logical pixels.
+    // Text, world points and hit targets are not projected through this curve.
+    const auto RailY=[W,H,S](float PX){return H-(8.f+2.f*SnowfordUI::Periphery(PX,W))*S;};
+    const float RailX=SnowfordUI::Edge*S;
+    for(int32 I=0;I<8;++I)
+    {
+        const float L=RailX+(W-2*RailX)*I/8, R=RailX+(W-2*RailX)*(I+1)/8;
+        DrawLine(L,RailY(L),R,RailY(R),SnowfordUI::Amber().CopyWithNewOpacity(.55f),FMath::Max(1.f,S));
+    }
+    DrawCommandPanel(X,Y,Width,Dock.actions.h,S);
+    Area(X,Y,Width,Dock.actions.h,Ctrl::Panel);
+    DrawTexture(DeploymentArt,X+10*S,Y+11*S,19*S,19*S,0,.5f,.0625f,.125f,SnowfordUI::Muted());
+    Text(TEXT("行动指令"),X+63*S,Y+20*S,11,SnowfordUI::Paper());
     float L=X+101*S;
     auto Button=[&](Ctrl Control,int32 Icon,const TCHAR* Title,FLinearColor Tint,float Span=96.f,bool Enabled=true)
     {
@@ -300,8 +338,16 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
         const bool Armed=Input.Tool==Control;
         const bool Hover=Input.bValidPointer && FBox2D(FVector2D(L,Y),FVector2D(L+BW,Y+42*S)).IsInsideOrOn(Input.Pointer);
         if(Enabled && (Hover || Armed))DrawRect(Tint.CopyWithNewOpacity(Armed?.26f:.16f),L+1,Y+1,BW-2,42*S-2);
-        DrawRect(FLinearColor(1,1,1,.22f),L,Y+9*S,1,24*S);
-        if(Armed)DrawRect(Tint,L+5*S,Y+39*S,BW-10*S,2*S);
+        DrawRect(SnowfordUI::Divider(),L,Y+9*S,FMath::Max(1.f,S),24*S);
+        if(Armed)
+        {
+            DrawRect(SnowfordUI::Amber(),L+5*S,Y+38*S,BW-10*S,2*S);
+            DrawRect(SnowfordUI::Amber(),L+5*S,Y+33*S,2*S,7*S);
+        }
+        else if(!Enabled)
+            DrawLine(L+9*S,Y+31*S,L+29*S,Y+9*S,SnowfordUI::Muted(),1.5f*S);
+        else if(Hover)
+            DrawRect(SnowfordUI::Paper(),L+6*S,Y+38*S,14*S,2*S);
         if(Control==Ctrl::MoveOrder)
         {
             for(int32 I=0;I<2;++I)
@@ -404,8 +450,9 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     }
     if(!Tip.IsEmpty())
     {
-        DrawCommandPanel(W*.5f-156*S,Y-34*S,312*S,29*S,S);
-        Text(Tip,W*.5f,Y-20*S,10.5f,Tint);
-        Area(W*.5f-156*S,Y-34*S,312*S,29*S,EDeploymentControl::Panel);
+        const auto& R=Dock.tip;
+        DrawCommandPanel(R.x,R.y,R.w,R.h,S);
+        Text(Tip,R.x+R.w*.5f,R.y+R.h*.5f,10.5f,Tint);
+        Area(R.x,R.y,R.w,R.h,EDeploymentControl::Panel);
     }
 }

@@ -1,5 +1,6 @@
 #include "Snowford/SnowfordHUD.h"
 #include "Snowford/SnowfordMode.h"
+#include "Snowford/SnowfordUIStyle.h"
 #include "Combat/CombatBattle.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
@@ -11,16 +12,10 @@
 namespace
 {
 using ECtl=EDeploymentControl;
-FLinearColor Paint(int R,int G,int B,float A=1.f)
-{
-    FLinearColor C=FLinearColor::FromSRGBColor(FColor(R,G,B));
-    C.A=A;
-    return C;
-}
-const FLinearColor Ivory=Paint(241,229,200),Parchment=Paint(248,248,244),Dim=Paint(205,210,212);
-const FLinearColor BlackWash=Paint(5,10,16,.6f),DeploymentDivider=Paint(220,228,232,.27f);
-const FLinearColor Signal[]={Paint(111,194,251),Paint(255,123,102)};
-const FLinearColor Denied=Paint(255,128,100);
+const FLinearColor Ivory=SnowfordUI::Amber(),Parchment=SnowfordUI::Paper(),Dim=SnowfordUI::Muted();
+const FLinearColor BlackWash=SnowfordUI::Ink(5,10,16,.80f),DeploymentDivider=SnowfordUI::Divider();
+const FLinearColor Signal[]={SnowfordUI::Team(0),SnowfordUI::Team(1)};
+const FLinearColor Denied=SnowfordUI::Warning();
 const TCHAR* SideName(int Team){return Team?TEXT("红方"):TEXT("蓝方");}
 
 // Indices into the two glyph strips in T_Deployment.
@@ -65,10 +60,9 @@ struct FFieldPanel
     }
     void Label(const FString& Text,float X,float Y,float Size,FLinearColor Color,bool Bold=false) const
     {
-        const int32 Pt=FMath::Max(6,FMath::RoundToInt(Size*S));
-        FSlateFontInfo Font(GEngine->GetLargeFont(),Pt,Bold?FName(TEXT("Bold")):FName(TEXT("Regular")));
+        const float Pt=FMath::Max(6.f,Size*S);
         FCanvasTextItem T(FVector2D(FMath::RoundToInt(X*S),FMath::RoundToInt(Y*S)),
-            FText::FromString(Text),Font,Color);
+            FText::FromString(Text),SnowfordUI::Font(Pt,Bold),Color);
         T.bCentreX=T.bCentreY=true;
         Screen.DrawItem(T);
     }
@@ -88,17 +82,46 @@ struct FFieldPanel
     {
         Stamp(X-W*.5,Y-W*.1875,W,W*.375,Heavy?768:512,0,256,96,C);
     }
-    // Flat smoked glass with square corners. A one-pixel rule stays crisp at any scale.
+    // A compact graphite backing and crisp bracketed edges. The active state
+    // has a physically longer accent, not merely a different tint.
     void Panel(float X,float Y,float W,float H,int Style=0,float Alpha=1.f) const
     {
-        const auto C=Style==2?Paint(34,41,46,.79f):Style==1?Paint(10,13,16,.76f):Paint(13,17,21,.64f);
-        Fill(X,Y,W,H,C.CopyWithNewOpacity(C.A*Alpha));
+        if(W<=0 || H<=0)return;
         const float Line=1.f/S;
-        const auto Edge=Parchment.CopyWithNewOpacity(Alpha*(Style==3?.64f:Style==2?.44f:.20f));
+        const auto C=Style==2?SnowfordUI::Ink(29,45,53,.94f):Style==1?SnowfordUI::Ink(10,20,26,.92f):SnowfordUI::Panel();
+        Fill(X,Y,W,H,C.CopyWithNewOpacity(C.A*Alpha));
+        const auto Edge=DeploymentDivider.CopyWithNewOpacity(Alpha*(Style==3?.75f:Style==2?.65f:.38f));
         Fill(X,Y,W,Line,Edge);
         Fill(X,Y+H-Line,W,Line,Edge);
-        Fill(X,Y+Line,Line,H-2*Line,Edge);
-        Fill(X+W-Line,Y+Line,Line,H-2*Line,Edge);
+        const float Bracket=FMath::Min(6.f,H*.20f);
+        Fill(X,Y,Line,Bracket,Edge);
+        Fill(X+W-Line,Y,Line,Bracket,Edge);
+        Fill(X,Y+H-Bracket,Line,Bracket,Edge);
+        Fill(X+W-Line,Y+H-Bracket,Line,Bracket,Edge);
+        if(Style==3)
+        {
+            Fill(X,Y,W,2*Line,Ivory.CopyWithNewOpacity(Alpha));
+            Fill(X,Y,2*Line,Bracket*1.6f,Ivory.CopyWithNewOpacity(Alpha));
+            Fill(X+W-2*Line,Y,2*Line,Bracket*1.6f,Ivory.CopyWithNewOpacity(Alpha));
+        }
+        else if(Style==2)
+            Fill(X,Y,W*.40f,2*Line,Parchment.CopyWithNewOpacity(Alpha));
+    }
+
+    // The peripheral helmet rim is only a few pixels at either end. Rectangles
+    // containing data and hit targets remain flat, upright and readable.
+    void VisorEdge(float W,float H) const
+    {
+        const float Gutter=6.f;
+        for(float Side:{-1.f,1.f})
+        {
+            const float X=Side<0?Gutter:W-Gutter;
+            Stroke(FVector2D(X,H*.19f),FVector2D(X+Side*4.f,H*.11f),BlackWash,2.f);
+            Stroke(FVector2D(X,H*.19f),FVector2D(X+Side*4.f,H*.11f),Ivory.CopyWithNewOpacity(.30f),.9f);
+            Stroke(FVector2D(X,H*.81f),FVector2D(X+Side*4.f,H*.89f),BlackWash,2.f);
+            Stroke(FVector2D(X,H*.81f),FVector2D(X+Side*4.f,H*.89f),Ivory.CopyWithNewOpacity(.30f),.9f);
+        }
+        Fill(18,H-8,W-36,1.f/S,Ivory.CopyWithNewOpacity(.46f));
     }
     bool Over(float X,float Y,float W,float H) const
     {
@@ -114,17 +137,18 @@ struct FFieldPanel
         Panel(X,Y,W,H,Picked?3:Hot?2:1,Picked || Hot?1.f:.93f);
         if(Picked)
         {
-            Fill(X+2,Y+4,2,H-8,Team);
-            Fill(X+5,Y+1,W-10,1,Ivory.CopyWithNewOpacity(.83f));
+            Fill(X+2,Y+4,2,H-8,Ivory);
+            Fill(X+W-4,Y+4,2,H-8,Ivory);
         }
         Label(FString::FromInt(F.Number+1),X+8,Y+H*.376f,8.8f,Picked?Team:Parchment,true);
         Weapon(Heavy,X+W*.5f+5.f,Y+H*.48f,W-17,Picked?Ivory:Parchment);
         Fill(X+14,Y+H-5,W-19,2,Team);
         Area(X-1.5f,Y-1.5f,W+3,H+3,Kind,F.Id);
     }
-    void Tip(const FString& Text,float X,float Y,float W) const
+    void Tip(const FString& Text,float X,float Y,float W)
     {
         Panel(X-W*.5f,Y-14,W,28,1);
+        Area(X-W*.5f,Y-14,W,28);
         Label(Text,X,Y-.8f,10.5f,Parchment);
     }
     void Button(ECtl Control,EMark Icon,float X,float Y,float W,float H,bool Enabled=true)
@@ -137,11 +161,18 @@ struct FFieldPanel
         Panel(X,Y,W,H,Start?3:Hot?2:0,Down?.86f:Enabled?1.f:.8f);
         if(Start)
         {
-            if(Hot)Fill(X+5,Y+H-3,W-10,1.2f,Parchment);
+            if(Hot)Fill(X+5,Y+H-3,W-10,2.f/S,Parchment);
             Mark(Icon,X+27,Mid,15,Color);
             Label(TEXT("开始游戏"),X+W*.5f+12,Mid-1,13.5f,Color);
         }
-        else Mark(Icon,X+W*.5f,Mid,19,Color);
+        else
+        {
+            Mark(Icon,X+W*.5f,Mid-1.f,19,Color);
+            if(!Enabled)
+                Fill(X+W*.42f,Y+H-7.f,W*.16f,2.f/S,Dim.CopyWithNewOpacity(.72f));
+            else if(Hot)
+                Fill(X+6,Y+H-3.f,W-12,2.f/S,Parchment);
+        }
         Area(X,Y,W,H,Enabled?Control:ECtl::Panel);
     }
 };
@@ -179,13 +210,23 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     };
     const bool IsHeavy=Unit.Kit.IsHeavy();
     const float CardY=H-Margin-111,MenuX=W-Margin-282;
+    const float Base=H-Margin-42;
+    constexpr float RosterSpan=FCombatRoster::SquadSize*47-3;
+    const bool HelpHot=P.Over(MenuX,Base,42,42);
+    const bool UndoHot=P.Over(MenuX+45,Base,42,42);
+    const bool ResetHot=P.Over(MenuX+90,Base,42,42);
+    P.VisorEdge(W,H);
     TArray<FBox2D> Used;
-    Used.Add(P.Rect(Margin-3,Margin-3,332,62));
-    Used.Add(P.Rect(W-Margin-329,Margin-3,332,62));
+    Used.Add(P.Rect(Margin-3,Margin-3,RosterSpan+6,62));
+    Used.Add(P.Rect(W-Margin-RosterSpan-3,Margin-3,RosterSpan+6,62));
     Used.Add(P.Rect(CX-128,Margin-3,256,37));
     Used.Add(P.Rect(0,CardY-5,315,136));
     Used.Add(P.Rect(MenuX-5,H-68,304,68));
-    if(D.NoticeLeft>0)Used.Add(P.Rect(CX-116,H-53,232,55));
+    if(HelpHot)Used.Add(P.Rect(MenuX-2,Base-93,286,91));
+    else if(UndoHot || ResetHot)Used.Add(P.Rect(MenuX,Base-36,194,32));
+    if(D.NoticeLeft>0 || D.bDragging)Used.Add(P.Rect(CX-124,Base,248,42));
+    // The card tooltip is painted above the card; reserve it only while hovered.
+    if(P.Over(Margin,CardY,290,111))Used.Add(P.Rect(Margin-2,CardY-34,294,30));
     const auto Ring=[&](FVector2D Center,float Radius,FLinearColor C)
     {
         const float X=Center.X-Radius,Y=Center.Y-Radius*.68f;
@@ -221,7 +262,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         if(F.Id==D.Selected || (D.Hover.IsUnit() && D.Hover.Id==F.Id))
         {
             const float R=FMath::Clamp(82000./PC.GetEyeHeight(),16.,72.);
-            Ring(Foot,R,F.Id==D.Selected?Parchment:Signal[F.Team]);
+            Ring(Foot,R,F.Id==D.Selected?Ivory:Signal[F.Team]);
         }
         else if(PC.GetEyeHeight()>5500.f)
         {
@@ -259,18 +300,18 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         const float X=Center.X-TW*.5f,Y=Center.Y-TH*.5f;
         const FVector2D Stem(Center.X,Y+TH);
         P.Stroke(Stem,Tag.Head,BlackWash,2.4f);
-        P.Stroke(Stem,Tag.Head,Picked?Parchment:Color,1.1f);
+        P.Stroke(Stem,Tag.Head,Picked?Ivory:Color,1.1f);
         P.Badge(F,X,Y,TW,TH,ECtl::Soldier);
     }
 
     // Independent card silhouettes leave a clear strip of landscape between troops.
     for(int32 Team=0;Team<2;++Team)
     {
-        constexpr float Span=FCombatRoster::SquadSize*47-3;
-        const float X=Team?W-Margin-Span:Margin;
-        const float TabX=Team?X+Span-87:X;
+        const float X=Team?W-Margin-RosterSpan:Margin;
+        const float TabX=Team?X+RosterSpan-87:X;
         P.Panel(TabX,Margin,87,23);
         P.Area(TabX,Margin,87,23);
+        P.Fill(TabX+1,Margin+21,85,1.f/S,Signal[Team]);
         P.Mark(EMark::Flag,TabX+12,Margin+11,13,Signal[Team]);
         P.Label(SideName(Team),TabX+36,Margin+10.8f,10,Parchment);
         P.Fill(TabX+54,Margin+6,1,11,DeploymentDivider);
@@ -280,7 +321,8 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     }
 
     // The top strip is informational. Camera shortcuts stay on the keyboard.
-    P.Panel(CX-125,Margin,250,31);
+    P.Panel(CX-125,Margin,250,31,0);
+    P.Fill(CX-125,Margin+30,250,1.f/S,Ivory.CopyWithNewOpacity(.65f));
     P.Area(CX-125,Margin,250,31);
     P.Mark(EMark::Pause,CX-110,Margin+15.5,13,Dim);
     P.Label(TEXT("歼灭战"),CX-78,Margin+15,11.5f,Parchment,true);
@@ -293,6 +335,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     // Short icon strip. The exact labels and squad assignment appear on hover.
     const float L=Margin,T=CardY;
     P.Panel(L,T,290,111,0);
+    P.Fill(L+1,T+1,2.f/S,34,Ivory);
     P.Area(L,T,290,111);
     P.Stamp(L+7,T+6,68,68,IsHeavy?256:0,0,256,256);
     const auto TeamColor=Signal[Unit.Team];
@@ -301,6 +344,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     P.Fill(L+128,T+12,1,16,DeploymentDivider);
     P.Label(IsHeavy?TEXT("重装兵"):TEXT("步兵"),L+167,T+19,12.2f,Parchment);
     const bool Locating=P.Over(L+250,T+4,34,31);
+    if(Locating)P.Panel(L+250,T+4,34,31,2);
     P.Mark(EMark::Locate,L+267,T+20,19,Locating?Parchment:Dim);
     P.Area(L+250,T+4,34,31,ECtl::Locate);
     FString Tip;
@@ -346,21 +390,21 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
 
     // Only the start action needs a permanent caption. Unavailable tools keep
     // their hit area to prevent a click reaching a soldier behind the panel.
-    const float Base=H-Margin-42;
     P.Button(ECtl::Panel,EMark::Help,MenuX,Base,42,42);
     P.Button(ECtl::Undo,EMark::Undo,MenuX+45,Base,42,42,B.CanUndoDeployment());
     P.Button(ECtl::Restore,EMark::Reset,MenuX+90,Base,42,42,B.HasCustomDeployment());
     P.Button(ECtl::Start,EMark::Play,MenuX+140,Base,142,42);
-    if(P.Over(MenuX,Base,42,42))
+    if(HelpHot)
     {
         P.Panel(MenuX,Base-91,282,87,1);
+        P.Area(MenuX,Base-91,282,87);
         P.Label(TEXT("0 全景    1 村心    3 广场    4 大楼一层"),MenuX+141,Base-73,10.3f,Parchment);
         P.Label(TEXT("左键点选或拖动士兵    右键取消拖动"),MenuX+141,Base-48,10.6f,Parchment);
         P.Label(TEXT("按住右键转向    滚轮缩放    退格键重开"),MenuX+141,Base-24,10,Dim);
     }
-    else if(P.Over(MenuX+45,Base,42,42))
+    else if(UndoHot)
         P.Tip(B.CanUndoDeployment()?TEXT("撤销上一步"):TEXT("暂无可撤销的操作"),MenuX+75,Base-18,144);
-    else if(P.Over(MenuX+90,Base,42,42))
+    else if(ResetHot)
         P.Tip(B.HasCustomDeployment()?TEXT("恢复默认阵型"):TEXT("已是默认阵型"),MenuX+111,Base-18,130);
     if(!D.bDragging && D.NoticeLeft>0)
     {
@@ -391,17 +435,18 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
             }
         }
         Ring(Cursor,17,Tint);
-        const float TX=FMath::Clamp(float(Cursor.X),119.f,W-119.f);
-        const float TY=Cursor.Y<90?Cursor.Y+48:Cursor.Y-48;
-        P.Panel(TX-114,TY-17,228,34);
+        // Keep drag status in the free footer bay, away from roster and controls.
+        const float TX=CX,TY=Base+21.f;
+        P.Panel(TX-124,TY-17,248,34,1);
+        P.Fill(TX-124,TY+16,248,1.f/S,Tint);
+        P.Mark(Allowed?EMark::Check:EMark::Warning,TX-109,TY,15,Tint);
         if(Allowed)
         {
             P.Label(FString::Printf(TEXT("%.1f 米    松开部署"),FVector::Dist2D(Unit.Foot,D.Origin)*.01),
-                TX,TY-1,11.6f,Tint);
+                TX+7,TY-1,11.6f,Tint);
         }
         else
         {
-            P.Mark(EMark::Warning,TX-99,TY,17,Tint);
             P.Label(FSnowfordDeployment::Reason(D.Placement),TX+6,TY-1,11.5f,Tint);
         }
     }

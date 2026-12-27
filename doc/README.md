@@ -9,6 +9,7 @@
 | 想解决的问题 | 先读 | 直接看实现 |
 | --- | --- | --- |
 | 第一次打开、部署、开始游戏、镜头按键 | [雪渡操作手册](../game/Scripts/Snowford/README.md) | [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) |
+| 雪渡三阶段 HUD、配色、两档分辨率验收 | [HUD 视觉与验收](SnowfordUI.md) | [SnowfordHUD.cpp](../game/Source/HOMG2/Snowford/SnowfordHUD.cpp) |
 | AI 在哪里判断开火、隐蔽、撤退、救援或胜负 | [通用战斗与地图边界](CombatSystemArchitecture.md) | [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) |
 | 枪口白烟、曳光、雪粉和硬表面弹着 | [表现与材质](../game/Scripts/Snowford/README.md#枪口曳光与弹着) · [实机检查](Testing.md#枪口和弹着实机检查) | [CombatGunEffects.cpp](../game/Source/HOMG2/Combat/CombatGunEffects.cpp) · [SmallArms.ush](../game/Shaders/Combat/SmallArms.ush) |
 | 如何框选、改变移动或攻击意图、指定一发 RPG | [玩家指令](PlayerOrders.md) | [输入](../game/Source/HOMG2/Snowford/SnowfordOrders.cpp) · [指定打击](../game/Source/HOMG2/Combat/CombatRocketOrders.cpp) |
