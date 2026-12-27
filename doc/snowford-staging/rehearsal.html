@@ -1,0 +1,732 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雪渡镇 · 调度试映室</title>
+<style>
+:root{color-scheme:dark;--snow:#eef2ee;--muted:#b3c2c5;--line:#354449;--gold:#f1cc8e;--ice:#9ed6ce;--panel:#152329}
+*{box-sizing:border-box}
+body{background:#0b151a;color:var(--snow);font:15px/1.65 "Microsoft YaHei","PingFang SC",sans-serif;margin:0}
+main{max-width:1500px;padding:clamp(12px,2vw,32px);margin:auto}
+header,.row,nav,.track,.chapters,.controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,.row{justify-content:space-between}
+header{border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:17px}
+h1,h2,p,figure{margin:0}
+h1{font:500 clamp(24px,2.5vw,36px)/1.42 SimSun,serif;letter-spacing:.11em}
+h2{font-size:19px;line-height:1.45;font-weight:600}
+.small,footer,.description,#reason{color:var(--muted);font-size:14px}
+.accent,output{font:14px/1.8 Consolas,monospace;color:var(--ice);letter-spacing:.05em}
+nav{gap:7px}
+button,select{font:inherit;border:1px solid var(--line);padding:7px 14px;background:transparent;color:var(--muted);border-radius:4px;cursor:pointer}
+button:hover,button:focus-visible,select:hover{color:var(--snow);border-color:var(--ice)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+#films button{padding:9px 17px}
+#films button[aria-pressed=true],#play{background:var(--ice);color:#0d2224;border-color:var(--ice)}
+#looks button[aria-pressed=true]{color:var(--gold);border-color:var(--gold);background:#2c2b26}
+#looks button{padding:6px 13px}
+#variant[aria-pressed=true]{border-color:var(--gold);color:var(--gold)}
+.description{margin:13px 0}
+#stage{display:grid;grid-template-columns:minmax(0,1fr) clamp(264px,24vw,325px);border:1px solid var(--line);border-radius:5px;overflow:hidden;background:#060b0d}
+figure{position:relative;align-self:center;cursor:pointer;user-select:none}
+canvas{display:block;width:100%;height:auto}
+#image{aspect-ratio:2/1}
+figure:after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse farthest-corner at center,transparent 47%,#13232c19 79%,#091b2a4a 100%)}
+#unavailable{position:absolute;top:12%;left:8%;width:84%;color:var(--snow);background:#14272c;padding:16px;z-index:1}
+aside{padding:16px 19px;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;justify-content:center;gap:10px}
+#plan{max-height:188px;object-fit:contain;background:#101d22;border-radius:4px}
+#note{min-height:4.95em}
+#reason{border-top:1px solid var(--line);padding-top:9px}
+#stage.clean{display:block}
+#stage.clean aside{display:none}
+.track{margin:12px 0;flex-wrap:nowrap;gap:14px}
+#scrub{margin:0;flex:1;min-width:50px;accent-color:var(--ice);cursor:pointer}
+output{color:#d7e4e6;letter-spacing:0;white-space:nowrap}
+#play{min-width:86px}
+.chapters{margin:12px 0 14px;gap:8px;align-items:stretch}
+.chapters button{flex:1 1 130px;text-align:left}
+.chapters button[aria-pressed=true]{border-color:#7caea8;color:var(--snow);background:#142a2d}
+.chapters span{color:var(--ice);margin-right:11px;font:13px/1.6 Consolas,monospace}
+details{border:1px solid var(--line);border-radius:5px;background:#111e23}
+summary{cursor:pointer;padding:9px 14px;color:var(--ice)}
+summary:focus-visible{outline:2px solid var(--gold)}
+.readout{padding:5px 15px 15px}
+#chart{border:1px solid #354449;touch-action:none;cursor:crosshair;margin:8px 0;background:#0b151a}
+#scale,#traces{display:flex;gap:6px 19px;flex-wrap:wrap;font-size:14px}
+#traces{margin-top:7px}
+#traces span,#scale span{white-space:nowrap}
+#scale .accent{display:inline}
+#cursor{font-variant-numeric:tabular-nums}
+footer{margin-top:18px;padding:14px 0;border-top:1px solid var(--line);display:flex;gap:8px 20px;flex-wrap:wrap}
+footer a{color:var(--ice)}
+#legend{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:#bcd0d2}
+#legend b{color:var(--gold);font-weight:normal}
+button[hidden],p[hidden],.chapters[hidden]{display:none}
+@media(max-width:980px){#stage{grid-template-columns:1fr}aside{border:0;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 220px;gap:7px 14px}#plan{grid-column:2;grid-row:1/5}#legend{grid-column:2;grid-row:5}#note{min-height:auto}#reason{grid-column:1;grid-row:4/6}aside .accent,h2,#note{grid-column:1}}
+@media(max-width:640px){button,#films button,#looks button,select{padding:6px 9px;font-size:14px}
+main{padding:12px}nav{gap:5px}#films,#looks{width:100%}#films button,#looks button{flex:1}
+aside{display:flex;gap:6px;padding:13px}#plan{max-height:142px}#legend{justify-content:center}#play{min-width:63px}
+.track{gap:8px}output{font-size:12px}.chapters button{flex-basis:42%}.controls{gap:7px}.small{font-size:13px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><div class="accent">SNOWFORD　 /　CAMERA STUDIES</div><h1>雪渡镇 · 调度试映室</h1></div>
+  <p class="small">动态分镜草模　/　静音　/　不含 UE 实机画面</p>
+</header>
+<div class="row">
+  <nav id="films" aria-label="选择片段"></nav>
+  <nav id="looks" aria-label="选择拍法"></nav>
+</div>
+<p id="description" class="description"></p>
+<div id="stage">
+  <figure>
+    <canvas id="image" width="1280" height="640" aria-label="雪渡镇调度动态草模，可点击播放或暂停"></canvas>
+    <p id="unavailable" hidden>浏览器未能创建 WebGL 画面。仍可拖动时间轴查看右侧俯视分镜和讲解。请用支持 WebGL 的浏览器打开本地文件，确保同目录有 winter-stage.js。</p>
+  </figure>
+  <aside>
+    <div class="accent" id="marker"></div>
+    <h2 id="title"></h2>
+    <p id="note"></p>
+    <canvas id="plan" width="552" height="312" aria-label="当前机位、视野和人物的俯视图"></canvas>
+    <div id="legend"><span><b>●</b> 机位和视野</span><span>虚线 · 已走轨迹</span><span>红蓝 · 人物</span></div>
+    <p id="reason"></p>
+  </aside>
+</div>
+<div class="track">
+  <button id="play" type="button">播放</button>
+  <input id="scrub" type="range" min="0" max="9" step="0.01" value="0" aria-label="片段时间">
+  <output id="clock" for="scrub"></output>
+</div>
+<div class="row">
+  <div class="controls">
+    <button id="restart" type="button">从头看</button>
+    <select aria-label="播放速度" id="speed"><option value="1">正常速度</option><option value="0.5">半速</option><option value="0.25">四分之一速</option></select>
+    <button id="clean" type="button" aria-pressed="false">只看画面</button>
+  </div>
+  <button id="variant" type="button" aria-pressed="false"></button>
+</div>
+<div id="beats" class="chapters" aria-label="跳到这一拍"></div>
+<details id="scope">
+  <summary>拆开看运动 · 机身、视线和人物</summary>
+  <div class="readout">
+    <div id="scale"></div>
+    <canvas id="chart" width="1280" height="260" aria-label="运动曲线。上半部为速度，下半部为人物水平投影。点击可跳至该时刻，键盘可用上方时间轴。"></canvas>
+    <p id="cursor"></p>
+    <div id="traces"></div>
+    <p class="small">上栏：两条速度曲线分别按本版峰值归一化。下栏：人物胸口的水平投影，越高越靠画面右侧；出框时断线，未判遮挡。金色竖线是切点，白线是当前时刻。可点按或拖动图表。</p>
+  </div>
+</details>
+<footer>
+  <span>切拍法保留同一时刻。空格暂停，← → 前后 0.1 秒，数字 1–3 换拍法。</span>
+  <span>这是预编排的比较实验，不是自动选镜算法或性能测试。</span>
+  <a href="04-镜内调度.md">阅读拍法</a><a href="README.md">返回总案</a>
+</footer>
+<noscript>本地分镜需要 JavaScript。也可以直接阅读同目录下的《镜内调度》。</noscript>
+</main>
+<script src="winter-stage.js"></script>
+<script>
+"use strict";
+const element = name => document.getElementById(name);
+const cinema = element("image"), diagram = element("plan");
+let renderer;
+try {
+  renderer = WinterStage.create(cinema);
+} catch (error) {
+  renderer = null;
+}
+element("unavailable").hidden = Boolean(renderer);
+const clamp = value => Math.min(1, Math.max(0, value));
+const ease = (time, start, end) => {
+  const value = clamp((time - start) / (end - start));
+  return value ** 3 * (10 + value * (-15 + 6 * value));
+};
+const blend = (start, end, fraction) => start.map((value, index) => value + (end[index] - value) * fraction);
+const windowed = (time, start, end, fade = 0.32) => ease(time, start, start + fade) - ease(time, end - fade, end);
+function stop(time, start, end) {
+  if (time < start) return time;
+  const fraction = clamp((time - start) / (end - start));
+  return start + (end - start) * (fraction - fraction ** 3 + fraction ** 4 * 0.5);
+}
+const shot = (eye, aim, fov, take = 1) => ({eye, aim, fov, take});
+const soldier = (east, north, heading, step, extra = {}) => ({east, north, heading, step, ...extra});
+
+const samples2027 = [
+  [[-55.42, 10.57], [-55.42, 10.57], [-55.30, 9.58], [-54.78, 5.48], [-53.90, 4.99], [-53.90, 4.99], [-53.90, 4.99]],
+  [[-54.53, 4.23], [-54.53, 4.23], [-54.53, 4.23], [-54.53, 4.23], [-55.93, 5.38], [-56.80, 9], [-55.42, 10.57]]
+];
+function position2027(track, time) {
+  const second = Math.min(5, Math.floor(time));
+  const fraction = time - second;
+  const slope = (point, axis) => {
+    if (point === 0 || point === 6) return 0;
+    const left = track[point][axis] - track[point - 1][axis];
+    const right = track[point + 1][axis] - track[point][axis];
+    return left * right <= 0 ? 0 : 2 * left * right / (left + right);
+  };
+  const [east, north] = track[second].map((value, axis) =>
+    value + (track[second + 1][axis] - value) * fraction ** 2 * (3 - 2 * fraction) +
+    slope(second, axis) * fraction * (1 - fraction) ** 2 -
+    slope(second + 1, axis) * fraction ** 2 * (1 - fraction));
+  return [7.4 - north, east + 55.42];
+}
+
+const pieces = [
+  {
+    name:"01　分流", looks:["跟随对照","停下来目送","把距离拍出来"], duration:9,
+    intro:"三个人往同一个方向走。先看前面的人，再试着不跟他走。",
+    alternate:"这一次三人都继续向前。原先留下的人不存在了，镜头还应不应该停？",
+    change:"让中间的人继续走",
+    beats:[[0,"同行"],[2.25,"有人减速"],[4.25,"前景越过"],[6.55,"队形拉开"]],
+    altBeats:[[0,"同行"],[2.25,"继续前进"],[4.25,"队形保持"],[6.55,"一起离开"]],
+    scene(time, changed) {
+      const travel = changed ? time : stop(time, 2.25, 3.15);
+      const middle = -5.18 + travel * 1.92;
+      const stride = (clock, offset) => Math.sin(10 * clock + offset);
+      return [
+        soldier(-3 + time * 1.92, 1.75, 0, stride(time, 0)),
+        soldier(middle, 0.1, changed ? 0 : -0.6 * ease(time, 4.8, 6.4), stride(time, 1) * (changed ? 1 : 1 - ease(time, 2.25, 3.15))),
+        soldier(-8.2 + time * 1.95, -1.28 + 1.8 * ease(time, 5.1, 8.65), 0.37 * windowed(time, 5.1, 8.65, 1.4), stride(time, 2.1))
+      ];
+    },
+    camera(time, mode, changed, cast) {
+      const lead = cast[0].east;
+      if (!mode) return shot([lead + 0.8, 1.39, -2.45], [lead + 0.95, 1.11, 1.75], 56);
+      if (mode === 1) {
+        const drift = -5.18 + 1.92 * (changed ? time : stop(time, 2.38, 3.62));
+        const leadRoom = 0.35 + (changed ? 0.15 : 0.58) * ease(time, 3.14, 5.4);
+        return shot([drift - 0.32, 1.46, -5.45], [drift + leadRoom, 1.04, 0.1], 61);
+      }
+      const rise = ease(time, 0.12, 8.52);
+      const continuation = changed ? 1.92 * (time - stop(time, 2.25, 4.85)) : 0;
+      const broaden = changed ? ease(time, 2.4, 8.35) : 0;
+      const carriage = -7.58 + 1.08 * stop(time, 0.4, 4.41) + continuation + 3.9 * broaden;
+      const gaze = -4.3 + 1.75 * stop(time, 0.92, 5.08) + 2.64 * ease(time, 2.52, 8.8) + continuation - 2.45 * broaden;
+      return shot([carriage, 1.32 + 2.85 * rise, -3.82 - 2.4 * rise], [gaze, 1.05, 0.75], 62);
+    },
+    note(index, mode, changed) {
+      if (!mode) return ["他一直很清楚","注意力一直在队首。其他人是否还和他一起走，能从画面里回答吗？","对照版锁定同一人的距离和方向。"];
+      if (changed) return ["没有人留下","中间的人没有减速。继续让队伍占据画面，不再单独目送一个不存在的掉队者。","改变的是人的行动，不是靠随机换个机位营造新鲜感。"];
+      if (mode === 1) return [
+        ["借队首起步","先让人停下","让后来者擦过去","他没有跟上"][index],
+        ["近处与远处的人一起向右走。","人的速度先变，相机把余下的一点惯性走完。","相机没有再出发。后来者经过，画面重新属于原处的人。","给他面前留一点距离，观众会记得刚才是谁从这里走过。"][index],
+        "目送版只换注意力。前后都不必切，也不把经过的人拉回中央。"
+      ];
+      return ["把一人当成尺","同样的三个人，从身边的一层展开到路的纵深。站住的人越来越近似一个路标，走远的人把距离带了出来。","不同高度不是目的。要读到前后两组相隔多远，而不是看清整座镇。"];
+    },
+    bounds:[-10,17,-8,7]
+  },
+  {
+    name:"02　换弹", looks:["跟随对照","交换主动权","同框等待"], duration:8.6,
+    intro:"两名对手隔着两段矮墙，先后放低武器。借用实战中的时间差重排走位，不复现具体战果。",
+    alternate:"红方退回墙后，没有再回应。第二次反打取消，看看场面是否仍然成立。",
+    change:"让红方不再回应",
+    beats:[[0,"双方仍在"],[1.32,"红方换弹"],[2.42,"看另一端"],[4.18,"回应"],[5.84,"轮到蓝方"]],
+    altBeats:[[0,"双方仍在"],[1.32,"红方缩回"],[2.42,"看另一端"],[4.18,"没有回应"],[5.84,"仍须等待"]],
+    scene(time, changed) {
+      const firing = points => points.some(at => time >= at && time < at + 0.09);
+      return [
+        soldier(-5.85, 0, 0.105, 0, {duck:0.84 * windowed(time, 0.96, 2.95) + 0.78 * ease(time, 6.62, 7.3),
+          reload:windowed(time, 5.53, 7.81, 0.54), flash:firing([0.63, 0.81, 3.36, 3.53, 4.91])}),
+        soldier(5.85, 1.23, Math.PI + 0.105, 0, {red:true, duck:changed ? ease(time, 1.1, 1.71) : 0.45 * windowed(time, 1.22, 3.68),
+          reload:changed ? 0 : windowed(time, 1.28, 3.65, 0.55), flash:firing(changed ? [0.75] : [0.75, 3.98, 4.11, 6.54, 6.69])})
+      ];
+    },
+    camera(time, mode, changed) {
+      if (!mode) return shot([-8.35, 1.63, -1.82], [-3.9, 1.26, 0.16], 56);
+      if (mode === 2) return shot([0, 1.65, -17.1], [0, 1.05, 0.61], 44);
+      if (time < 2.42) {
+        const slide = ease(time, 0, 2.36);
+        return shot([7.08 - 0.71 * slide, 1.3, -2.86], [5.28, 1.1 - 0.19 * slide, 1.13], 54);
+      }
+      if (time < 4.18 || changed) {
+        const slide = ease(time, 2.42, 4.1);
+        return shot([-6.97 + 0.48 * slide, 1.34, -3.83], [-5.14, 0.95 + 0.15 * slide, 0.12], 55, 2);
+      }
+      const arc = ease(time, 4.18, 7.61);
+      return shot([8.69 + 0.4 * arc, 1.68, -0.99 + 0.51 * arc], [3.5, 1.23, 1.08 + 0.02 * arc], 58, 3);
+    },
+    note(index, mode, changed) {
+      if (!mode) return ["都在一条线上","始终站在蓝方肩后。你能辨认近处的人正在做什么，另一端呢？","不开额外镜头的好处是方位清楚；代价是远端的手部动作不易辨认。"];
+      if (mode === 2) return ["在一个画框里等","不换角度。矮墙是固定的，两人的动作一前一后。在同一块空间里，谁抬枪、谁缩回就成为节拍。","这一版故意完全固定。比较两人关系和动作细节，哪种比较容易读？"];
+      if (changed && index >= 1) return ["取消下一次反打","红方没有再次探出。改看蓝方的等待和后续动作，不切一面没人回应的墙。","对照原版看第 4.18 秒。先前准备好的下一拍可以不兑现。"];
+      return [
+        ["红方在右","红方暂时停火","让蓝方接住","两端重新接上","机会换了方向"][index],
+        ["红方朝左开火，先给他一个能认出动作的尺度。","红方抬高枪口处理武器，近处的手和枪是此刻的主角。","蓝方从另一侧起来，身体动作和枪口带着注意力向右。","红方重新开火以后才切到这一端，两人的方向在同一幅画里重新成立。","远处的蓝方也放低武器。能否仅凭这幅画理解动作？这正是需要审片的地方。"][index],
+        "同一行动内两刀。镜头先分开讲动作，再在一幅画里讲位置。"
+      ];
+    },
+    bounds:[-10,10,-18.5,3]
+  },
+  {
+    name:"03　两重院落", looks:["跟随对照","留在墙外","穿过开口"], duration:9.4,
+    intro:"一道木障倒下，后院的行动刚好经过。分别试试把人放在前面、把空隙留出来、让相机穿进去。",
+    alternate:"残留门板之间只剩一条缝。相机不再穿过，改在可辨认的时刻切到后院。",
+    change:"把开口收窄",
+    beats:[[0,"前院"],[1.66,"木障变化"],[3.05,"看见里面"],[5.54,"交给后院"],[7.94,"落幅"]],
+    altBeats:[[0,"前院"],[1.66,"木障变化"],[3.05,"只能看见"],[4.68,"改用剪接"],[7.94,"后院"]],
+    scene(time) {
+      const travel = stop(time, 6.27, 7.45);
+      const settle = ease(time, 6.27, 7.45);
+      return [
+        soldier(-1.04 - 0.53 * ease(time, 2.4, 4.37), 0.17, Math.PI * 0.445, 0, {duck:0.55 * ease(time, 2.36, 3.34)}),
+        soldier(-4.61 + travel * 0.98, 11.22, -1.73 * ease(time, 6.68, 8.28), Math.sin(travel * 9.6) * (1 - settle), {red:true}),
+        soldier(5.1 - 0.974 * travel, 8.22, Math.PI + 1.69 * ease(time, 6.37, 7.79), Math.sin(travel * 10.2) * (1 - settle), {red:true, duck:0.68 * ease(time, 7.38, 8.46)})
+      ];
+    },
+    camera(time, mode, changed, cast) {
+      if (!mode) return shot([cast[0].east - 0.84, 1.6, -2.77], [cast[0].east + 0.48, 1.28, 0.82], 55);
+      if (mode === 1) return shot([0.07, 1.43, -3.78], [0.05, 1.16, 2.46], 58);
+      if (changed && time >= 4.68) {
+        const drift = ease(time, 4.68, 8.2);
+        return shot([0.13 + 0.31 * drift, 1.39, 3.28], [-0.27, 1.06, 9], 64, 2);
+      }
+      const advance = changed ? 0.16 * ease(time, 2.51, 4.6) : ease(time, 2.22, 8.48);
+      return shot(blend([-0.28, 1.49, -3.92], [0.18, 1.35, 3.57], advance),
+                  blend([-0.59, 1.19, 2.83], [0.02, 0.87, 10.54], ease(time, 1.93, 6.86)), 64);
+    },
+    note(index, mode, changed) {
+      if (!mode) return ["看身边的人","镜头始终和第一人保持相对距离。后院发生了什么，在这个位置能看出多少？","注意木板让开后，近侧人的体量是否仍然占得太多。"];
+      if (mode === 1) return ["让场地自己变化","保留木障两侧的边界，不随残片移动。开口改变了画面的深度，远处的人自己进入了它。","这一版只改变场面，不动机身。身体让开和障碍倒下也能像一次剪辑。"];
+      if (changed) return ["看得见，不等于过得去","这里不能通行。先从缝里看见横向运动，4.68 秒后直接切到同方向的后院。","这一刀是明切，不是隐藏的穿模；第二层和时钟没有为相机改变。"];
+      return [
+        ["还只有一层","木板让开","视线先到","人留在画外","停在新行动上"][index],
+        ["先认清近处的人与门框。这还不是一个值得穿的开口。","木障改变，后院变得可见。相机不用跟着木板往下点头。","里面已有两个人在动。先把注意力放到他们身上，机身稍晚到达。","让近侧人退出。门柱从两边掠过，换的是观看位置，不是时间。","后院两人先分开，又转向前院。镜头停下，由他们把动作做完。"][index],
+        "穿越必须有入口、沿途参照和落脚处。试试收窄开口，比较明切版本。"
+      ];
+    },
+    bounds:[-7,7,-5,13]
+  },
+  {
+    name:"04　错身", looks:["只跟一人","同时看两人","回到原位"], duration:6,
+    intro:"来自第 2027 局 100–106 秒。蓝 4 和蓝 6（白带）每秒位置取自日志。栏柱、造型、朝向和两次采样之间的动作是示意。",
+    alternate:"把场地、走位和视点左右镜像。人物的行进方向翻转，谁到了谁的旧位置这一关系不变。",
+    change:"把场地左右镜像",
+    beats:[[0,"两处位置"],[1.93,"一人离开"],[3,"相距 1.27 米"],[4.62,"反向接近"],[6,"回到原位"]],
+    get altBeats() {return this.beats;},
+    scene(time, changed) {
+      return samples2027.map((track, index) => {
+        const [east, north] = position2027(track, time);
+        const magnitude = index ? windowed(time, 3, 6, 0.4) : windowed(time, 1, 4, 0.4);
+        const heading = index ? Math.PI - 0.38 * ease(time, 4.61, 5.94) : 0.13;
+        return soldier(changed ? -east : east, north, changed ? Math.PI - heading : heading,
+                       Math.sin(7.39 * east) * magnitude, {band:index === 1, carry:true});
+      });
+    },
+    camera(time, mode, changed) {
+      const direction = changed ? -1 : 1;
+      if (!mode) {
+        const along = direction * (-3.17 + 5.58 * ease(time, 0.93, 4.18));
+        return shot([along, 1.46, -4.94], [along + direction * 0.56, 1.08, 0.32], 57);
+      }
+      if (mode === 1) return shot([-0.2 * direction, 3.85, -8.67], [0, 0.91, 0], 56);
+      if (time >= 1.93 && time < 4.62) return shot([direction * 1.05, 4.77, -6.55], [direction * 0.66, 1.06, 0.2], 59, 2);
+      return shot([direction * -2.52, 1.45, -5.8], [direction * -2.04, 1, 0.25], 61, time < 1.93 ? 1 : 3);
+    },
+    note(index, mode, changed) {
+      if (!mode) return ["跟住蓝 4","看清了出发和停下，却可能丢掉蓝 6 的后半程。","仅靠两条位置轨迹还原空间，不假设两人刻意接替。"];
+      if (mode === 1) return ["距离先缩短，再拉开","两个人在画面同处一侧的时间很短。先停住，等他们交换左右位置。","逐秒采样距离从 6.40 米缩到 1.27 米，最后回到 5.78 米。不等于两人全程的最近距离。"];
+      return [
+        ["先记住一根柱子","离开原来的位置","看清错身","切回原构图","柱边换了人"][index],
+        ["蓝 4 在柱边。先把这处位置交代清楚。","视角换到两人之间，蓝 6 还没有离开。","接下来蓝 6 反向移动，蓝 4 则在另一头停下。","与开头完全相同的机位。让白带进入原来那个人站的区域。","106 秒，蓝 6 到达蓝 4 在 100 秒时的采样坐标。"][index],
+        changed ? "镜像不是新一局，只是检验相对关系是否保持。" : "同一个角度值得再用一次。改了的是站在这里的人，而非摄影机。"
+      ];
+    },
+    bounds:[-6,6,-10,4]
+  }
+];
+
+let current = 0, mode = 1, clock = 0, changed = false, clean = false, playing = false;
+let lastFrame = 0, activeBeat = -1, request = 0;
+const piece = () => pieces[current];
+const beats = () => changed ? piece().altBeats : piece().beats;
+
+function prepare() {
+  if (!renderer) return;
+  const town = new WinterStage.Model();
+  town.town();
+  if (current === 0) {
+    town.house(0.87, 6.32, 7.3, 3.42, 0x758f87);
+    town.fence(-5.13, 2.36, 4.71, 1.01);
+  }
+  if (current === 1) {
+    town.house(-1.26, 11.5, 6.14, 3.53, 0x99806c);
+    for (const sign of [-1, 1]) {
+      const edge = 4.95 * sign, depth = 0.61 + sign * 0.54;
+      town.box([edge, 0.48, depth], [0.52, 0.96, 2.72], 0x6e7877);
+      town.box([edge, 0.97, depth], [0.6, 0.069, 2.76], 0xf0f0e8);
+      town.box([edge, 0.52, depth], [0.54, 0.046, 2.734], 0x495251);
+    }
+  }
+  if (current === 2) {
+    const half = changed ? 0.48 : 2.14;
+    town.fence(-11, -half, 2.52, 2.64);
+    town.fence(half, 11, 2.52, 2.64);
+    town.fence(-7.4, -3.98, 11.96, 1.15);
+  }
+  if (current === 3) {
+    town.box([-4.28, 1.13, 0.29], [0.32, 2.26, 0.33], 0x6d5345);
+    town.box([-4.28, 2.28, 0.29], [0.4, 0.08, 0.39], 0xe9f0ee);
+    town.box([-4.28, 1.51, 0.29], [0.34, 0.13, 0.35], 0xe7c374);
+    town.fence(-12, -4.38, 0.3, 0.98);
+    if (changed) {
+      for (let index = 0; index < town.data.length; index += 6) town.data[index] *= -1;
+    }
+  }
+  renderer.prepare(town);
+}
+
+function panel(model) {
+  const angle = Math.PI * 0.5 * ease(clock, 1.66, 2.91);
+  const upright = [0, Math.cos(angle), Math.sin(angle)];
+  const normal = [0, -Math.sin(angle), Math.cos(angle)];
+  const width = changed ? 0.78 : 4.08;
+  const position = (side, height, front) => [side, 0.12 + upright[1] * height + normal[1] * front,
+                                            2.52 + upright[2] * height + normal[2] * front];
+  const axes = [[1, 0, 0], upright, normal];
+  const count = changed ? 3 : 13;
+  for (let index = 0; index < count; index++) {
+    model.box(position(width * ((index + 0.5) / count - 0.5), 1.22, 0),
+              [width * 0.983 / count, 2.44, 0.126], index % 2 ? 0x816553 : 0x906d56, axes);
+  }
+  for (const height of [0.54, 2.06]) {
+    model.box(position(0, height, -0.104), [width, 0.14, 0.1], 0x665342, axes);
+  }
+  model.bar(position(-width * 0.45, 0.59, -0.097), position(width * 0.45, 2.03, -0.097), 0.12, 0x674e3e);
+}
+
+function cameraAt(time) {
+  const cast = piece().scene(time, changed);
+  return piece().camera(time, mode, changed, cast);
+}
+
+function plot(cast, view) {
+  const context = diagram.getContext("2d");
+  const [left, right, back, front] = piece().bounds;
+  const factor = Math.min(500 / (right - left), 268 / (front - back));
+  const project = (east, north) => [276 + (east - (left + right) / 2) * factor, 156 - (north - (front + back) / 2) * factor];
+  const drawLine = (start, end, color, width) => {
+    context.strokeStyle = color;
+    context.lineWidth = width;
+    context.beginPath();
+    context.moveTo(...start);
+    context.lineTo(...end);
+    context.stroke();
+  };
+  const marker = (position, radius, color) => {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(...position, radius, 0, 2 * Math.PI);
+    context.fill();
+  };
+  const at = camera => project(camera.eye[0], camera.eye[2]);
+  context.clearRect(0, 0, diagram.width, diagram.height);
+  for (let grid = -20; grid < 20; grid += 2) {
+    drawLine(project(grid, -20), project(grid, 20), "#203238", 1.25);
+    drawLine(project(-20, grid), project(20, grid), "#203238", 1.25);
+  }
+  if (current === 0) drawLine(project(-5.13, 4.71), project(2.36, 4.71), "#829397", 6);
+  if (current === 3) marker(project(changed ? 4.28 : -4.28, 0.29), 6, "#dabc85");
+  if (current === 1) {
+    for (const sign of [-1, 1]) {
+      const depth = 0.61 + sign * 0.54;
+      drawLine(project(4.95 * sign, depth - 1.36), project(4.95 * sign, depth + 1.36), "#8fa1a6", 8);
+    }
+  }
+  if (current === 2) {
+    const half = changed ? 0.48 : 2.14;
+    drawLine(project(-7, 2.52), project(-half, 2.52), "#879696", 7);
+    drawLine(project(half, 2.52), project(7, 2.52), "#879696", 7);
+    if (clock < 2.91) drawLine(project(-half, 2.52), project(half, 2.52), "#97826b", 6);
+  }
+  const angle = Math.atan2(view.eye[2] - view.aim[2], view.aim[0] - view.eye[0]);
+  const origin = at(view);
+  context.beginPath();
+  context.moveTo(...origin);
+  context.arc(...origin, 0.65 * diagram.width, angle - view.fov * Math.PI / 360, angle + view.fov * Math.PI / 360);
+  context.fillStyle = "#edc6891c";
+  context.fill();
+  context.setLineDash([7, 5]);
+  let last = cameraAt(0);
+  context.strokeStyle = "#e9bd7b";
+  context.lineWidth = 3.2;
+  context.beginPath();
+  context.moveTo(...at(last));
+  for (let index = 1; index <= 48; index++) {
+    const next = cameraAt(clock * index / 48);
+    if (last.take === next.take) context.lineTo(...at(next));
+    else context.moveTo(...at(next));
+    last = next;
+  }
+  context.stroke();
+  context.setLineDash([]);
+  for (const person of cast) {
+    const centre = project(person.east, person.north);
+    const direction = project(person.east + Math.cos(person.heading) * 0.86, person.north + Math.sin(person.heading) * 0.86);
+    const color = person.red ? "#ff9477" : "#72bffd";
+    drawLine(centre, direction, color, 4);
+    marker(centre, 8, color);
+  }
+  marker(origin, 9, "#edc689");
+  drawLine(origin, [origin[0] + 24 * Math.cos(angle), origin[1] + 24 * Math.sin(angle)], "#edc689", 4);
+}
+
+const subjectColors = ["#88bcff", "#ff9477", "#d9b5f9"];
+const subjectNames = [["队首", "中间人", "后来者"], ["蓝方", "红方"], ["前院", "后院远侧", "后院近侧"], ["蓝 4", "蓝 6 · 白带"]];
+let chartData = null;
+function motionSample(time, previous) {
+  const cast = piece().scene(time, changed);
+  const view = piece().camera(time, mode, changed, cast);
+  const direction = view.aim.map((value, index) => value - view.eye[index]);
+  const forward = direction.map(value => value / Math.hypot(...direction));
+  const width = Math.hypot(forward[0], forward[2]);
+  const horizontal = [forward[2] / width, 0, -forward[0] / width];
+  const upward = [-horizontal[2] * forward[1], -width, horizontal[0] * forward[1]];
+  const tangent = Math.tan(view.fov * Math.PI / 360);
+  const members = cast.map(person => {
+    const offset = [person.east - view.eye[0], 1.15 - (person.duck || 0) * 0.54 - view.eye[1], person.north - view.eye[2]];
+    const along = normal => normal.reduce((sum, axis, index) => sum + axis * offset[index], 0);
+    const depth = along(forward);
+    const position = 0.5 + 0.5 * along(horizontal) / (tangent * depth);
+    const vertical = 0.5 + along(upward) / (tangent * depth);
+    return depth > 0.08 && position >= 0 && position <= 1 && vertical >= 0 && vertical <= 1 ? position : null;
+  });
+  const cut = Boolean(previous && previous.view.take !== view.take);
+  const sample = {time, view, forward, members, cut, travel:0, turn:0};
+  if (previous && !cut) {
+    const interval = time - previous.time;
+    sample.travel = Math.hypot(...view.eye.map((value, index) => value - previous.view.eye[index])) / interval;
+    const chord = Math.hypot(...forward.map((value, index) => value - previous.forward[index]));
+    sample.turn = 2 * Math.asin(Math.min(1, chord * 0.5)) / interval * 180 / Math.PI;
+  }
+  return sample;
+}
+
+function measure() {
+  chartData = [];
+  const count = Math.round(piece().duration * 60);
+  for (let index = 0; index <= count; index++) {
+    chartData.push(motionSample(index / 60, chartData.at(-1)));
+  }
+  const [first, next] = chartData;
+  first.travel = next.travel;
+  first.turn = next.turn;
+  const maximum = key => Math.max(...chartData.map(sample => sample[key]));
+  for (const sample of chartData) {
+    if (sample.travel < 0.00001) sample.travel = 0;
+    if (sample.turn < 0.00001) sample.turn = 0;
+  }
+  chartData.travel = maximum("travel");
+  chartData.turn = maximum("turn");
+  const tag = (text, color) => {
+    const span = document.createElement("span");
+    span.textContent = text;
+    span.style.color = color;
+    return span;
+  };
+  element("scale").replaceChildren(tag("机身峰值 " + chartData.travel.toFixed(2) + " m/s", "#93ddd0"),
+    tag("视线峰值 " + chartData.turn.toFixed(2) + " °/s", "#f0ac86"),
+    tag("实切 " + chartData.filter(sample => sample.cut).length + " 次", "#f1cc8e"));
+  element("traces").replaceChildren(...subjectNames[current].map((name, index) => tag("━ " + name, subjectColors[index])));
+}
+
+function drawChart() {
+  if (!element("scope").open || clean) return;
+  if (!chartData) measure();
+  const chart = element("chart"), context = chart.getContext("2d");
+  const width = Math.max(480, Math.round(chart.clientWidth * 1.5));
+  const height = width < 1000 ? 340 : 276;
+  if (chart.width !== width || chart.height !== height) {
+    chart.width = width;
+    chart.height = height;
+  }
+  const middle = height * 0.5;
+  const position = time => time / piece().duration * width;
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "#18272b";
+  context.fillRect(0, middle, width, middle);
+  for (let second = 1; second < piece().duration; second++) {
+    context.fillStyle = "#2a383e";
+    context.fillRect(position(second), 0, 1, height);
+  }
+  for (const sample of chartData) {
+    if (!sample.cut) continue;
+    context.fillStyle = "#dcb97f";
+    context.fillRect(position(sample.time) - 1.5, 0, 3, height);
+  }
+  const curve = (value, color, bottom) => {
+    context.strokeStyle = color;
+    context.lineWidth = 3;
+    context.beginPath();
+    let active = false;
+    for (const sample of chartData) {
+      const ratio = value(sample);
+      if (ratio === null || sample.cut) {
+        active = false;
+        continue;
+      }
+      const coords = [position(sample.time), bottom - 9 - ratio * (middle - 18)];
+      if (active) context.lineTo(...coords);
+      else context.moveTo(...coords);
+      active = true;
+    }
+    context.stroke();
+  };
+  curve(sample => sample.travel / (chartData.travel || 1), "#93ddd0", middle);
+  curve(sample => sample.turn / (chartData.turn || 1), "#f0ac86", middle);
+  subjectNames[current].forEach((_, index) => curve(sample => sample.members[index], subjectColors[index], height));
+  context.fillStyle = "#ffffff";
+  context.fillRect(Math.min(width - 3, Math.max(0, position(clock) - 1.5)), 0, 3, height);
+  const sample = chartData[Math.min(chartData.length - 1, Math.floor(clock * 60 + 0.00001))];
+  element("cursor").textContent = sample.cut ? "切镜 · 前后帧不计算速度" :
+    "此刻　机身 " + sample.travel.toFixed(2) + " m/s　视线 " + sample.turn.toFixed(2) + " °/s";
+}
+
+function chartSeek(event) {
+  const bounds = element("chart").getBoundingClientRect();
+  seek(clamp((event.clientX - bounds.left) / bounds.width) * piece().duration);
+}
+element("chart").addEventListener("pointerdown", event => {
+  element("chart").setPointerCapture(event.pointerId);
+  chartSeek(event);
+});
+element("chart").addEventListener("pointermove", event => {
+  if (element("chart").hasPointerCapture(event.pointerId)) chartSeek(event);
+});
+element("scope").addEventListener("toggle", drawChart);
+window.addEventListener("resize", drawChart);
+
+function render() {
+  const film = piece();
+  const cast = film.scene(clock, changed);
+  const view = film.camera(clock, mode, changed, cast);
+  if (renderer) {
+    const frame = new WinterStage.Model();
+    frame.casts = true;
+    if (current === 2) panel(frame);
+    for (const person of cast) frame.person({...person, carry:current === 0 || current === 3});
+    renderer.render(frame, view);
+  }
+  if (!clean) plot(cast, view);
+  drawChart();
+  const chapter = beats().filter(beat => beat[0] <= clock).length - 1;
+  if (chapter !== activeBeat) {
+    activeBeat = chapter;
+    const [title, note, reason] = film.note(chapter, mode, changed);
+    element("title").textContent = title;
+    element("note").textContent = note;
+    element("reason").textContent = reason;
+    Array.from(element("beats").children).forEach((button, index) => button.setAttribute("aria-pressed", index === chapter));
+  }
+  element("marker").textContent = "镜 " + String(view.take).padStart(2, "0") + "　/　" + beats()[chapter][1];
+  element("scrub").value = clock;
+  element("clock").value = clock.toFixed(2) + " / " + film.duration.toFixed(2) + " s";
+  element("play").textContent = playing ? "暂停" : clock >= film.duration ? "重播" : "播放";
+}
+
+function playFrame(now) {
+  const delta = lastFrame ? Math.min(0.1, (now - lastFrame) * 0.001) : 0;
+  lastFrame = now;
+  clock = Math.min(piece().duration, clock + delta * Number(element("speed").value));
+  playing = clock < piece().duration;
+  render();
+  if (playing) request = requestAnimationFrame(playFrame);
+}
+function seek(time, resume = false) {
+  cancelAnimationFrame(request);
+  playing = resume;
+  lastFrame = 0;
+  clock = Math.max(0, Math.min(time, piece().duration));
+  if (playing && clock >= piece().duration) clock = 0;
+  render();
+  if (playing) request = requestAnimationFrame(playFrame);
+}
+function toggle() {
+  seek(clock, !playing);
+}
+function buttons(parent, labels, selected, choose) {
+  element(parent).replaceChildren(...labels.map((label, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.setAttribute("aria-pressed", index === selected);
+    button.addEventListener("click", () => choose(index));
+    return button;
+  }));
+}
+function look(index) {
+  mode = index;
+  activeBeat = -1;
+  chartData = null;
+  Array.from(element("looks").children).forEach((button, position) => button.setAttribute("aria-pressed", position === mode));
+  render();
+}
+function setup() {
+  activeBeat = -1;
+  chartData = null;
+  const film = piece();
+  element("scrub").max = film.duration;
+  element("description").textContent = changed ? film.alternate : film.intro;
+  element("variant").setAttribute("aria-pressed", changed);
+  element("variant").textContent = changed ? "还原原始条件" : "改变条件 · " + film.change;
+  buttons("looks", film.looks, mode, look);
+  buttons("beats", beats().map(beat => beat[1]), -1, index => seek(beats()[index][0]));
+  Array.from(element("beats").children).forEach((button, index) => {
+    const stamp = document.createElement("span");
+    stamp.textContent = beats()[index][0].toFixed(2);
+    button.prepend(stamp);
+  });
+  prepare();
+  render();
+}
+function choosePiece(index) {
+  current = index;
+  mode = index >= 2 ? 2 : 1;
+  clock = 0;
+  lastFrame = 0;
+  changed = false;
+  Array.from(element("films").children).forEach((button, position) => button.setAttribute("aria-pressed", position === index));
+  setup();
+}
+const fromHash = () => /^#[1-4]$/.test(location.hash) ? Number(location.hash.slice(1)) - 1 : 0;
+buttons("films", pieces.map(film => film.name), current, index => {
+  if (fromHash() === index) choosePiece(index);
+  else location.hash = String(index + 1);
+});
+window.addEventListener("hashchange", () => choosePiece(fromHash()));
+element("scrub").addEventListener("input", event => seek(Number(event.target.value)));
+element("play").addEventListener("click", toggle);
+cinema.addEventListener("click", toggle);
+element("restart").addEventListener("click", () => seek(0, true));
+element("variant").addEventListener("click", () => {
+  changed = !changed;
+  setup();
+});
+element("clean").addEventListener("click", () => {
+  clean = !clean;
+  element("stage").classList.toggle("clean", clean);
+  element("clean").setAttribute("aria-pressed", clean);
+  element("clean").textContent = clean ? "显示讲解" : "只看画面";
+  element("description").hidden = clean;
+  element("beats").hidden = clean;
+  element("scope").hidden = clean;
+  render();
+});
+document.addEventListener("keydown", event => {
+  if (event.altKey || event.metaKey || event.ctrlKey || ["INPUT", "SELECT"].includes(event.target.tagName)) return;
+  if (event.code === "Space" && !["BUTTON", "SUMMARY"].includes(event.target.tagName)) {
+    event.preventDefault();
+    toggle();
+  } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    seek(clock + (event.key === "ArrowLeft" ? -0.1 : 0.1));
+  } else if (["1", "2", "3"].includes(event.key)) look(Number(event.key) - 1);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && playing) seek(clock);
+});
+choosePiece(fromHash());
+</script>
+</body>
+</html>

@@ -43,6 +43,7 @@ void ACombatBattleSimulation::CancelRescue(int Side,const TCHAR* Reason)
     if(Q.Helper<0)return;
     auto& H=Units[Q.Helper];
     auto& D=Units[Q.Casualty];
+    Witnesses.Add({ECombatWitnessKind::Abort,Time,H.Id,D.Id,H.Foot,D.Foot});
     if(bTrace)UE_LOG(LogCombat,Display,TEXT("evac_cancel %.2f %d %d %s"),Time,H.Id,D.Id,Reason);
     if(D.Action==EA::Dragged)SetAction(D,D.bDead?EA::Lost:EA::Wounded);
     D.Move=FVector::ZeroVector;
@@ -109,6 +110,7 @@ void ACombatBattleSimulation::AssignRescue(int Side)
     Q.Evac={};
     Q.Evac.LastProgress=Time;
     Q.Evac.Threat=Units[Q.Casualty].WoundSource;
+    Witnesses.Add({ECombatWitnessKind::Rescue,Time,Q.Helper,Q.Casualty,Units[Q.Helper].Foot,Units[Q.Casualty].Foot});
     if(bTrace)UE_LOG(LogCombat,Display,TEXT("t=%.1f rescue %d -> %d"),Time,Q.Helper,Q.Casualty);
 }
 
@@ -254,6 +256,7 @@ bool ACombatBattleSimulation::Rescue(FCombatFighter& H)
         D.Lift=0;
         SetAction(H,EA::Drag);
         SetAction(D,EA::Dragged);
+        Witnesses.Add({ECombatWitnessKind::Drag,Time,H.Id,D.Id,H.Foot,D.Foot});
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("drag %.2f %d %d %d %d %.2f %.2f %.2f %.2f %s"),
             Time,H.Id,D.Id,E.Slot,RoutesRef().Road(D.Foot),D.Foot.X*.01,D.Foot.Y*.01,E.PatientSpot.X*.01,E.PatientSpot.Y*.01,
             *RoutesRef().Cover[E.Slot].Surface.ToString());
@@ -269,6 +272,7 @@ bool ACombatBattleSimulation::Rescue(FCombatFighter& H)
     if(H.Action!=EA::Aid)
     {
         SetAction(H,EA::Aid);
+        Witnesses.Add({ECombatWitnessKind::Aid,Time,H.Id,D.Id,H.Foot,D.Foot});
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("aid %.2f %d %d %d %.2f %d %d %d %d %.2f %.2f"),
             Time,H.Id,D.Id,E.Slot,E.Distance*.01,RoutesRef().Road(H.Foot),RoutesRef().Road(D.Foot),
             RoutesRef().Sheltered(H.Foot,E.Threat),RoutesRef().Sheltered(D.Foot,E.Threat),D.Foot.X*.01,D.Foot.Y*.01);
@@ -287,6 +291,7 @@ bool ACombatBattleSimulation::Rescue(FCombatFighter& H)
         SetAction(H,EA::Look);
         Q.Helper=Q.Casualty=INDEX_NONE;
         Q.Evac={};
+        Witnesses.Add({ECombatWitnessKind::Revive,Time,H.Id,D.Id,H.Foot,D.Foot});
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("t=%.1f treatment %d revived %d"),Time,H.Id,D.Id);
     }
     return true;
@@ -308,6 +313,7 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
         D.Lift=1.f-FMath::Clamp((Time-E.Lowering)/.45f,0.f,1.f);
         if(D.Lift>0.f)return;
         E.Dropped=Time;
+        Witnesses.Add({ECombatWitnessKind::Drop,Time,H.Id,D.Id,H.Foot,D.Foot});
         SetAction(D,EA::Wounded);
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("drop %.2f %d %d %d %.2f %.2f %.2f"),
             Time,H.Id,D.Id,E.Slot,E.Distance*.01,D.Foot.X*.01,D.Foot.Y*.01);

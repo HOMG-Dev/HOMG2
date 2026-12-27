@@ -49,6 +49,8 @@ public:
         const FCombatRouteProvider& Routes,const UCombatGroundComponent& Ground);
     void Reset();
     int32 GetVisiblePlumeCount() const;
+    bool UsesParticleBlasts() const {return !bUseHighCostBlast;}
+    const UCombatBlastVolume* ParticlePlume(const FCombatBlast& Blast) const;
     void CollapseDust(const FBox& Bounds,float Now) { StructuralDust.Emplace(Bounds,Now); }
 private:
     static constexpr int32 MaxVisibleBlasts=16;

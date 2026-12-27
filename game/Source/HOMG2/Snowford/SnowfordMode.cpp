@@ -74,6 +74,45 @@ bool ASnowfordMode::WantsDeployment()
     return true;
 }
 
+#if WITH_EDITOR
+static void RehearseFormation(ACombatBattleSimulation& Battle)
+{
+    const auto* Map=Battle.SpectatorRoutes();
+    const TCHAR* Args=FCommandLine::Get();
+    int32 Pattern=0;
+    if(!Map || !FApp::IsUnattended() || !FParse::Param(Args,TEXT("CombatAutoStart")) ||
+        !FParse::Param(Args,TEXT("SnowfordDirectorTrace")) || !FParse::Value(Args,TEXT("SnowfordStageLayout="),Pattern) ||
+        Pattern<1 || Pattern>3)return;
+    Battle.BeginDeployment();
+    int32 Placed=0;
+    for(const auto& Unit:Battle.Units)
+    {
+        const double Side=Unit.Team==0?-1.:1.;
+        const int32 Index=FCombatRoster::NumberFor(Unit.Id);
+        const double Row=Index/2;
+        const double Wing=Index%2?-1.:1.;
+        const FVector Goal=Pattern==1?FVector(Side*(3850.+Row*440.),Wing*625.+Row*165.,0.):
+            Pattern==2?FVector(Side*(6200.+Row*390.),Wing*(3100.+Row*490.),0.):
+            FVector(Side*(1850.+Row*420.),1880.+Wing*(270.+Row*170.),0.);
+        double Best=FMath::Square(2400.);
+        int32 Slot=INDEX_NONE;
+        for(int32 Node=0;Node<Map->Nodes.Num();++Node)
+        {
+            const auto& Point=Map->Nodes[Node];
+            const double Distance=FVector::DistSquared2D(Point.Foot,Goal);
+            if(Distance>=Best || Point.Nearby.IsEmpty() || FMath::Abs(Point.Foot.Z)>190.)continue;
+            FVector Verified;
+            if(Battle.CheckDeployment(Unit.Id,Point.Foot,Verified)!=ECombatPlacement::Clear)continue;
+            Slot=Node;
+            Best=Distance;
+        }
+        if(Slot>=0 && Battle.PlaceSoldier(Unit.Id,Map->Nodes[Slot].Foot,true)==ECombatPlacement::Clear)++Placed;
+    }
+    Battle.StartEncounter();
+    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector stage_layout pattern=%d placed=%d total=%d"),Pattern,Placed,Battle.Units.Num());
+}
+#endif
+
 void ASnowfordMode::StartPlay()
 {
     Super::StartPlay();
@@ -81,6 +120,9 @@ void ASnowfordMode::StartPlay()
     {
         Battle=GetWorld()->SpawnActor<ASnowfordBattle>();
         if(Battle && WantsDeployment())Battle->BeginDeployment();
+#if WITH_EDITOR
+        else if(Battle)RehearseFormation(*Battle);
+#endif
     }
 }
 
@@ -120,12 +162,39 @@ void ASnowfordController::ApplyFrameLimit()
     UE_LOG(LogTemp,Display,TEXT("Snowford MaxFPS=%g source=command"),GEngine->GetMaxFPS());
 }
 
+FSnowfordDirectorDebug ASnowfordController::ReadDirectorPage(int32 Page) const
+{
+    auto Out=Director.DescribeShot();
+    Out.Page=Page;
+    if(!bDirectorEnabled)Out.Move=TEXT("自动导演已关闭");
+    if(const auto* Battle=GetBattle())
+    {
+        Out.BattleTime=Battle->Time;
+        const auto Label=[Battle](int32 Id,const TCHAR* RoleLabel)
+        {
+            if(!Battle->Units.IsValidIndex(Id))return FString();
+            const auto& Unit=Battle->Units[Id];
+            return FString::Printf(TEXT("%s  %s%d号 · %s  ID%d"),RoleLabel,
+                Unit.Team?TEXT("红"):TEXT("蓝"),Unit.Number+1,Unit.Label(),Id);
+        };
+        Out.PrimaryLabel=Label(Out.Primary,Out.PrimaryRole);
+        Out.SecondaryLabel=Label(Out.Secondary,Out.SecondaryRole);
+        if(bDirectorEnabled)
+            Out.Details=Director.DescribePage(Page,GetWorld()->GetTimeSeconds(),*Battle);
+    }
+    return Out;
+}
+
 bool ASnowfordController::GetDirectorDebug(FSnowfordDirectorDebug& Out) const
 {
     if(!bDirectorDebug)return false;
-    Out=Director.DescribeShot();
+    const bool bFrozen=Director.IsActive() && FrozenDirectorPages.IsValidIndex(DirectorPage);
+    Out=bFrozen?FrozenDirectorPages[DirectorPage]:ReadDirectorPage(DirectorPage);
     Out.CurrentFPS=CurrentFPS;
-    if(!bDirectorEnabled)Out.Move=TEXT("自动导演已关闭");
+    Out.bFrozen=bFrozen;
+    Out.bCompact=bDirectorCompact;
+    Out.bRight=bDirectorRight;
+    Out.Scroll=DirectorScroll;
     return true;
 }
 
@@ -153,6 +222,9 @@ void ASnowfordController::BeginPlay()
     Director.Reset(GetWorld()?GetWorld()->GetTimeSeconds():0.);
     bDirectorEnabled=!FParse::Param(FCommandLine::Get(),TEXT("NoSnowfordDirector"));
     bDirectorDebug=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug"));
+    int32 RequestedPage=1;
+    if(bDirectorDebug && FParse::Value(FCommandLine::Get(),TEXT("SnowfordDirectorPage="),RequestedPage))
+        DirectorPage=FMath::Clamp(RequestedPage,1,FSnowfordDirectorDebug::PageCount)-1;
     ApplyFrameLimit();
     int32 StartupMode=0;
     if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordFast="),StartupMode))SnowfordFast(StartupMode);
@@ -355,6 +427,32 @@ void ASnowfordController::FocusBattle(int Index)
 
 bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
 {
+    if(bDirectorDebug && (P.Key==EKeys::PageUp || P.Key==EKeys::PageDown ||
+        P.Key==EKeys::Left || P.Key==EKeys::Right ||
+        P.Key==EKeys::Up || P.Key==EKeys::Down || P.Key==EKeys::Insert || P.Key==EKeys::End))
+    {
+        const int32 Pages=FSnowfordDirectorDebug::PageCount;
+        if(P.Event==IE_Pressed && (P.Key==EKeys::PageUp || P.Key==EKeys::PageDown))
+        {
+            DirectorPage=(DirectorPage+Pages+(P.Key==EKeys::PageUp?-1:1))%Pages;
+            DirectorScroll=0;
+            bDirectorCompact=false;
+        }
+        if(P.Event==IE_Pressed && P.Key==EKeys::End)bDirectorCompact=!bDirectorCompact;
+        if(P.Event==IE_Pressed && (P.Key==EKeys::Left || P.Key==EKeys::Right))
+            bDirectorRight=P.Key==EKeys::Right;
+        if(P.Event==IE_Pressed && P.Key==EKeys::Insert && Director.IsActive())
+        {
+            if(FrozenDirectorPages.IsEmpty())
+                for(int32 Page=0;Page<Pages;++Page)FrozenDirectorPages.Add(ReadDirectorPage(Page));
+            else FrozenDirectorPages.Reset();
+        }
+        if((P.Event==IE_Pressed || P.Event==IE_Repeat) && (P.Key==EKeys::Up || P.Key==EKeys::Down))
+        {
+            DirectorScroll=FMath::Clamp(DirectorScroll+(P.Key==EKeys::Up?-3:3),0,DirectorMaxScroll);
+        }
+        return true;
+    }
     const bool bMouseAxis=P.Key==EKeys::MouseX || P.Key==EKeys::MouseY;
     const bool bMouseOrbit=bMouseAxis && bOrbit && P.Event==IE_Axis &&
         FMath::Abs(P.AmountDepressed)>.01f;
@@ -511,6 +609,8 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
             Deployment={};
             B->ResetEncounter();
             Director.Reset(DirectorNow);
+            FrozenDirectorPages.Reset();
+            DirectorScroll=0;
             if(ASnowfordMode::WantsDeployment())B->BeginDeployment();
             FocusBattle(0);
         }
@@ -525,6 +625,11 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
 #endif
     const bool bDirectorTicked=Director.Tick(*this,GetBattle(),DeltaSeconds,DirectorNow,
         bDirectorEnabled && !bManualHeld);
+    if(bDirectorDebug && !bDirectorTicked)
+    {
+        FrozenDirectorPages.Reset();
+        DirectorScroll=0;
+    }
 #if WITH_EDITOR
     if(DirectorAuditSeconds>0.f && DirectorAuditElapsed>=3.f)
     {

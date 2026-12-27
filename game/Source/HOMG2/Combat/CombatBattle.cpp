@@ -210,6 +210,7 @@ void ACombatBattleSimulation::ResetEncounter()
     if(Destruction->Restore())RoutesRef().RestoreGeometry();
     Units.Reset(FCombatRoster::Total);
     Shots.Reset();
+    Witnesses.Reset();
     Random.Initialize(Seed++);
     for(int Side=0;Side<2;++Side)
     {
@@ -1406,6 +1407,11 @@ void ACombatBattleSimulation::Fire(FCombatFighter& F)
         }
     }
     if(Hit)ApplyWound(E,Random.FRandRange(22.f,41.f),F.Foot,F.Id);
+    FCombatWitness Evidence{ECombatWitnessKind::Shot,Time,F.Id,E.Id,From,To,
+        Hit?FCombatWitness::Bit(E.Id):0u,Hit && !E.Active()?FCombatWitness::Bit(E.Id):0u};
+    Evidence.Sight=Visible?ECombatSight::Visual:Blind?ECombatSight::Blind:ECombatSight::LastPosition;
+    Evidence.bWallStopped=bWallStopped;
+    Witnesses.Add(Evidence);
     if(bTrace)UE_LOG(LogCombat,Display,TEXT("shot %.3f %d %d %.1f %d %.1f %d %d %d %d %d %d %d %.2f %.2f %.2f %.2f %d %d %.2f %.2f %d %d %d %d %.2f"),
         Time,F.Id,E.Id,Distance,Hit,E.Health,F.Group,F.BurstSize-F.Burst,F.BurstSize,F.Position.Slot,
         RoutesRef().Road(F.Foot),RoutesRef().Sheltered(F.Position.Hide,F.Position.Watch.Last),Visible,
@@ -1559,6 +1565,15 @@ void ACombatBattleSimulation::DamageSurroundings(const FCombatBlast& Blast)
 {
     const auto Change=Destruction->Strike(Blast,Seed-1,Units);
     if(!Change.Changed())return;
+    FCombatStageChange Evidence;
+    Evidence.Bounds=Change.Bounds;
+    Evidence.Openings=Change.Openings.Num();
+    Evidence.Collapsed=Change.Collapsed.Num();
+    if(!Change.Openings.IsEmpty())
+    {
+        Evidence.Aperture=Change.Openings[0].Position;
+        Evidence.Normal=Change.Openings[0].Normal;
+    }
     auto& Map=RoutesRef();
     Map.RefreshGeometry(Change);
     for(const auto& Box:Change.Collapsed)Effects->CollapseDust(Box,Blast.Born);
@@ -1572,18 +1587,22 @@ void ACombatBattleSimulation::DamageSurroundings(const FCombatBlast& Blast)
     {
         if(Change.Collapsed.ContainsByPredicate([&](const FBox& Box){return Box.IsInsideOrOnXY(F.Foot);}))
         {
+            if(F.HasRoute())Evidence.LostRoute|=FCombatWitness::Bit(F.Id);
             F.Foot=Map.Ground(F.Foot);
             F.PreviousFoot=F.Foot;
             F.Path.Reset();F.NextPlan=0;
         }
         if(F.Position.Valid() && Lost(F.Position.Slot))
         {
+            Evidence.LostCover|=FCombatWitness::Bit(F.Id);
             LetGo(F);
             F.bSheltered=false;
         }
         if(F.HasRoute() && Change.Bounds.ExpandBy(1600.).IsInsideOrOnXY(F.Foot) && !Map.CanPass(F.Foot,F.Path[F.Step]))
         {
+            Evidence.LostRoute|=FCombatWitness::Bit(F.Id);
             F.Path.Reset();F.NextPlan=0;
         }
     }
+    Witnesses.AttachGeometry(Blast,Evidence);
 }

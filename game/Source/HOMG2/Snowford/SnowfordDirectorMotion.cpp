@@ -191,6 +191,15 @@ FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amo
     const double Sign=((Current.Key>>32)&1u)?1.:-1.;
     const FVector Eye=CameraLocation(TargetPose);
     const FVector Forward=TargetPose.Look.Vector();
+    if(Current.bContactFrame)
+    {
+        // The near soldier is the pivot. Using the midpoint or the radius
+        // of a map camera here would sweep him off screen on a long lane.
+        const FVector Right=FRotator(0.,TargetPose.Look.Yaw+90.,0.).Vector();
+        const FVector Camera=Eye+Right*(Current.ContactTravel*U);
+        const FRotator Pan=(Eye+Forward*TargetPose.Radius-Camera).Rotation();
+        return PlaceLens(TargetPose,Camera,FVector(Pan.Pitch,Pan.Yaw,TargetPose.FOV));
+    }
     if(Current.bFireLane)
     {
         // Reveal a little more of the street above cover. Tilt about a point
@@ -199,8 +208,8 @@ FSnowfordDirectorPose FSnowfordDirector::ShotMotionPose(float Progress,float Amo
         const FRotator Look=(Forward*840.-Move).Rotation();
         return PlaceLens(TargetPose,Eye+Move,FVector(Look.Pitch,Look.Yaw,TargetPose.FOV));
     }
-    const bool bPush=Current.Kind==EKind::Ordnance || Current.Kind==EKind::OverShoulder ||
-        (Current.Kind==EKind::Micro && ((Current.Key>>16)&1u)) || bQuickShot;
+    const bool bPush=Current.Intent==EIntent::Anticipate || Current.Intent==EIntent::Act ||
+        Current.Kind==EKind::OverShoulder || bQuickShot;
     if(bPush)
     {
         const double Travel=Current.Kind==EKind::Ordnance?6.:bQuickShot?11.:Depth*(bPortrait?.141:.088);

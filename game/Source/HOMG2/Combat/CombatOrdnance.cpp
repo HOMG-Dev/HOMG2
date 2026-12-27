@@ -531,6 +531,7 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
         Point.X*.01,Point.Y*.01,Choice.bAimThroughSmoke);
     if(Choice.bFromPeek)F.ExposeUntil=FMath::Max(F.ExposeUntil,Choice.Release+.18f);
     F.Pending=Choice;
+    Witnesses.Payload(ECombatWitnessKind::Prepare,Time,Choice);
     F.AimPoint=Choice.End;
     F.ActionEnd=Choice.Release+.42f;
     if(!Choice.IsPlayerStrike() || F.Position.Valid())F.Path.Reset();
@@ -685,6 +686,7 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
 
 void ACombatBattleSimulation::CancelThrow(FCombatFighter& F,const TCHAR* Reason)
 {
+    Witnesses.Payload(ECombatWitnessKind::Cancel,Time,F.Pending);
     if(bTrace && F.Pending.Owner!=INDEX_NONE)
         UE_LOG(LogCombat,Display,TEXT("cancel_throw %.3f %d %s %s %d"),
             Time,F.Id,Reason,PayloadName(F.Pending.Kind),F.Kit.Remaining(F.Pending.Kind));
@@ -847,6 +849,7 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
     const float Radius=BlastRadius(Throw.Kind);
     const FVector Center=Throw.Position+FVector(0,0,22);
     int32 Hits=0,Blocked=0;
+    uint32 FallenMask=0;
     for(auto& E:Units)
     {
         if(!E.Active() || E.Team==Side)continue;
@@ -864,8 +867,10 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
         const float Damage=FCombatBlastProfile::For(Throw.Kind).PeakDamage*float(1.-Distance/Radius);
         Blasts.Last().Affected.Add(E.Id);
         ApplyWound(E,Damage,Throw.Position,Throw.Owner);
+        if(!E.Active())FallenMask|=FCombatWitness::Bit(E.Id);
         ++Hits;
     }
+    Witnesses.Payload(ECombatWitnessKind::Impact,Time,Throw,&Blasts.Last(),FallenMask);
     // Damage is evaluated on the pre-impact scene. From the next simulation
     // step onwards the new ground is authoritative, including in fast-forward.
     if(ImpactGround->Excavate(Blasts.Last(),Seed-1))

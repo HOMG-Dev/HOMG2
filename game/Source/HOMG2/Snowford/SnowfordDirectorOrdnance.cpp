@@ -71,6 +71,64 @@ bool FSnowfordDirector::ClearOfTrail(const FVector& Eye,const FVector& Start,con
     return Along>=0. || (Delta-Axis*Along).SizeSquared()>=FMath::Square(Along*.115);
 }
 
+bool FSnowfordDirector::PlumeBlocks(const FCombatBlast& Blast,double Age,const FVector& Wind,
+    const FVector& Eye,const FVector& Point,uint64 FilmedBlast,bool bLensOnly)
+{
+    const double DenseUntil=Blast.Lifetime()*.5;
+    if(Age<=.14 || Age>=DenseUntil || Blast.Kind==ECombatPayload::Smoke)return false;
+    if(FilmedBlast && FilmedBlast==OrdnanceKey(Blast.Owner,Blast.Kind,Blast.StoryStamp))return false;
+    const double Scale=Blast.Kind==ECombatPayload::RPG?1.:.58;
+    const double Lift=Scale*(188.+147.*(1.-FMath::Exp(-Age*1.3))+FMath::Min(Age,12.)*28.+
+        115.*FMath::SmoothStep(1.8,6.5,Age));
+    const double Drift=.59+.12*FMath::SmoothStep(4.,17.,Age);
+    const FVector Centre=Blast.Origin+Wind*(Age*Drift)+FVector(0,0,Lift);
+    const double Radius=620.*Scale*(1.-FMath::Exp(-1.65*Age));
+    const FVector Extent(Radius,Radius,1.30*Lift);
+    const FVector Start=(Eye-Centre)/Extent;
+    if(bLensOnly)return Start.SizeSquared()<1.08 && Age<DenseUntil*.72;
+    const FVector Ray=(Point-Eye)/Extent;
+    const double Length=Ray.Size();
+    if(Length<.9)return false;
+    const FVector Direction=Ray/Length;
+    const double Along=-FVector::DotProduct(Start,Direction);
+    const double Radicand=1.-(Start+Direction*Along).SizeSquared();
+    if(Radicand<=0.)return false;
+    const double Half=FMath::Sqrt(Radicand);
+    const double Chord=FMath::Min(Length,Along+Half)-FMath::Max(0.,Along-Half);
+    const double Density=1.-FMath::SmoothStep(DenseUntil*.4,DenseUntil,Age);
+    return Chord*Density>=.9;
+}
+
+bool FSnowfordDirector::DebrisBlocks(const ACombatBattleSimulation& Battle,
+    const FVector& Eye,const FVector& Point,uint64 FilmedBlast,float Lead)
+{
+    return Battle.Blasts.ContainsByPredicate([&](const FCombatBlast& Blast)
+    {
+        return PlumeBlocks(Blast,Battle.Time-Blast.Born+Lead,Battle.Wind,Eye,Point,FilmedBlast);
+    });
+}
+
+bool FSnowfordDirector::BurstVisible(const ASnowfordController& Controller,
+    const ACombatBattleSimulation& Battle,const FCandidate& Shot,const FSnowfordDirectorPose& View)
+{
+    const FVector Burst=Shot.Focus+FVector(0,0,105.);
+    return SubjectVisible(Controller,Battle,View,Burst,Shot.Key) && CanopyRisk(Controller,View,Burst)<=.64;
+}
+
+bool FSnowfordDirector::DetailInRange(const FSnowfordDirectorPose& View,const FVector& Body,double MaxHalfWidth)
+{
+    const double Depth=FVector::DotProduct(Body-CameraLocation(View),View.Look.Vector());
+    const double HalfWidth=Depth*FMath::Tan(FMath::DegreesToRadians(double(View.FOV)*.5));
+    return HalfWidth>1. && HalfWidth<=MaxHalfWidth;
+}
+
+bool FSnowfordDirector::ReactionReadable(const ASnowfordController& Controller,
+    const ACombatBattleSimulation& Battle,const FSnowfordDirectorPose& View,const FVector& Body)
+{
+    return DetailInRange(View,Body,ReactionHalfWidth) && SubjectVisible(Controller,Battle,View,Body) &&
+        CanopyRisk(Controller,View,Body)<=.64;
+}
+
 bool FSnowfordDirector::WaitingForClearance(const FCombatThrow& Rocket,float Time,float Fog)
 {
     // At 225 m/s a rocket traverses a typical smoke screen in a few
@@ -105,6 +163,18 @@ float FSnowfordDirector::RocketFlightProgress(const FCombatThrow& Rocket,
     return FMath::Clamp(float(FVector::DotProduct(Point-Rocket.Start,Axis)/Length),0.f,1.f);
 }
 
+float FSnowfordDirector::AdvanceDolly(float Progress,float Measured,float Step,float PathLength)
+{
+    if(PathLength<=1.f || Step<=0.f)return Progress;
+    // The projectile belongs to the previous combat tick. Driving the
+    // camera directly from its samples alternates fast/slow on uneven
+    // frames. Integrate with the lens clock, easing out any phase error.
+    const float Rate=float(FCombatThrow::RocketSpeed)/PathLength;
+    const float Advance=Rate*Step;
+    const float Correction=(Measured-Progress-Advance)*(1.f-FMath::Exp(-Step*4.f));
+    return FMath::Min(1.f,Progress+Advance+FMath::Clamp(Correction,-.12f*Advance,.12f*Advance));
+}
+
 FVector FSnowfordDirector::RocketTrackOffsetForProgress(float Progress,
     float StartProgress,const FVector& Axis,float PathLength)
 {
@@ -136,6 +206,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
     const FVector Landing=End+FVector(0.,0.,75.)-Axis*(bRocket?52.:0.);
     const float Remaining=bRocket?float(FVector::Dist(Projectile,End)/FCombatThrow::RocketSpeed):
         FMath::Max(0.f,P.Arrival()-Battle.Time);
+    const bool bLandingFrame=bApproach || (bRocket && Battle.Time-P.Release>=.28f && Remaining<=.36f);
     FVector Mid=FMath::Lerp(Projectile,End,.5);
     if(!bRocket && P.Bounces==0)
     {
@@ -145,6 +216,14 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
     const auto CanSee=[&](const FSnowfordDirectorPose& View,const FVector& Point)
     {
         return SubjectVisible(Controller,Battle,View,Point);
+    };
+    const auto ClearArrival=[&](const FSnowfordDirectorPose& View)
+    {
+        const FVector Burst=End+FVector(0,0,105.);
+        if(!CanSee(View,Burst) || DebrisBlocks(Battle,CameraLocation(View),Burst,0,Remaining))return false;
+        for(const FVector& Normal:{FVector::ZeroVector,FVector::UpVector,-Axis,Side,-Side})
+            if(CanopyRisk(Controller,View,Burst+Normal*ImpactSurfaceOffset)>.64)return false;
+        return true;
     };
     const FCombatFighter* AtRisk=Battle.Units.IsValidIndex(Current.Secondary)?
         &Battle.Units[Current.Secondary]:nullptr;
@@ -246,6 +325,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
 
     auto View=Lens;
     int32 Best=Score(Lens);
+    if(bRocket && Best>=0 && !ClearArrival(Lens))Best=FMath::Min(Best,10);
     // An ordinary close-up can be inside the backblast. Even an unobstructed
     // geometric line then turns grey just after ignition. Look along the
     // flight from outside the exhaust cone on the same side of the line.
@@ -294,8 +374,9 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         const FVector Offset=RocketTrackOffsetForProgress(1.f,Start,(End-P.Start).GetSafeNormal(),
             FVector::Dist(P.Start,End));
         const auto Finish=PlaceLens(Option,CameraLocation(Option)+Offset,LensAngles(Option));
+        if(!ClearArrival(Finish))return -DBL_MAX;
         const bool bImpact=CanSee(Finish,End+FVector(0,0,85.)) || CanSee(Finish,End+FVector(0,0,135.));
-        if(!bApproach)
+        if(!bLandingFrame)
         {
             const double Distance=FVector::DotProduct(Landing-CameraLocation(Finish),Finish.Look.Vector());
             const double Span=Distance*FMath::Tan(FMath::DegreesToRadians(double(Finish.FOV)*.5));
@@ -311,12 +392,15 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         const int32 Open=int32(CanSee(Finish,Landing+Cross))+int32(CanSee(Finish,Landing-Cross))+
             int32(CanSee(Finish,Landing+FVector(0,0,160.)));
         const FVector Screen=Option.Look.UnrotateVector(Projectile-CameraLocation(Option));
-        const FVector Previous=Lens.Look.UnrotateVector(Projectile-CameraLocation(Lens));
+        const FVector Previous=Lens.Look.UnrotateVector(Current.Focus-CameraLocation(Lens));
         const double OldHalf=FMath::Tan(FMath::DegreesToRadians(double(Lens.FOV)*.5));
         const FVector2D Before(Previous.Y,Previous.Z);
         const FVector2D After(Screen.Y,Screen.Z);
-        const double Shift=(After/FMath::Max(1.,Screen.X*Half)-
-            Before/FMath::Max(1.,Previous.X*OldHalf)).Size()*.5;
+        const double Shift=bApproach && LostCompositionSeconds<=.15f?
+            (After/FMath::Max(1.,Screen.X*Half)-Before/FMath::Max(1.,Previous.X*OldHalf)).Size()*.5:0.;
+        if(Shift>=.4 && Previous.X>1. &&
+            FMath::Max(FMath::Abs(Previous.Y),Aspect*FMath::Abs(Previous.Z))<Previous.X*OldHalf*.96)
+            return -DBL_MAX;
         const double Trees=CanopyRisk(Controller,Finish,Landing);
         return double(Value)+Fit*1.6+(bImpact?3.:0.)+Burst*8.+Open*2.-Shift*11.-Trees*14.;
     };
@@ -331,7 +415,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
             const double Depth=FVector::DotProduct(Landing-Eye,Option.Look.Vector());
             const double Half=FMath::Tan(FMath::DegreesToRadians(double(Option.FOV)*.5));
             // Keep a 1.8 m reference at least 3% of frame width.
-            if(Depth<=0. || Depth*Half>3000. || Option.Look.Pitch<-60. ||
+            if(Depth<=0. || Depth*Half>ReactionHalfWidth || Option.Look.Pitch<-60. ||
                 !CanSee(Option,End+FVector(0,0,85.)))return;
         }
         const int32 Value=Score(Option);
@@ -341,7 +425,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         // angle cannot hide a readable alternative.
         if(bApproach && (Value<18 || Fit<1.10))return;
         const double Rank=FlightQuality(Option,Value,Fit);
-        if(bPassView && Rank<=Quality)return;
+        if(Rank<=Quality)return;
         Quality=Rank;
         Best=Value;
         View=Option;
@@ -394,7 +478,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
             }
             for(double Lift:{350.,575.,850.,1150.,1650.,2300.})
                 Consider(MakePassPose(Projectile,End,Sign,Lift,bRocket));
-            if(bRocket && (bApproach || Best<30 || Remaining>.45f))
+            if(bRocket && (bLandingFrame || Best<30 || Remaining>.45f))
             {
                 // A shallow projectile may disappear behind cover when
                 // seen from the muzzle. Try a wider view along the street.
@@ -411,7 +495,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
                 {
                     if(BackblastBlocks(Battle,Eye,Projectile))return;
                     const FVector Aim=(Projectile-Eye).GetSafeNormal()+
-                        (Landing-Eye).GetSafeNormal()*(bApproach?1.48:1.);
+                        (Landing-Eye).GetSafeNormal()*(bLandingFrame?1.48:1.);
                     const auto Look=Aim.Rotation();
                     auto Angle=PlaceLens(PoseFromCameraAndFocus(Eye,Eye+Aim.GetSafeNormal()*Back*1.5,64.f),
                         Eye,FVector(Look.Pitch,Look.Yaw,64.));
@@ -424,10 +508,10 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
                         FMath::Max(FMath::Abs(Local.Y),Aspect*FMath::Abs(Local.Z))/FMath::Max(1.,Local.X),
                         FMath::Max(FMath::Abs(Far.Y),Aspect*FMath::Abs(Far.Z))/FMath::Max(1.,Far.X));
                     Angle.FOV=FMath::Clamp(float(FMath::RadiansToDegrees(2.*FMath::Atan(Extent/.78))),
-                        bApproach?14.f:24.f,72.f);
+                        bLandingFrame?14.f:24.f,72.f);
                     Consider(Angle);
                 };
-                if(bApproach)
+                if(bLandingFrame)
                 {
                     for(double Back:{750.,1200.,1800.,2600.,3700.,5800.,9000.,14000.})
                     for(double Lateral:{.025,.05,.09,.15,.20,.3,.5})
@@ -444,7 +528,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
                 {
                     const FVector Rise=Side*(Sign*Back*Lateral)+FVector(0,0,Lift*Back);
                     Diagonal(Projectile-Axis*Back+Rise,Back);
-                    if((bApproach || Remaining>.45f) && Sign==Preferred && Lateral>=.12)
+                    if((bLandingFrame || Remaining>.45f) && Sign==Preferred && Lateral>=.12)
                         Diagonal(Landing+Axis*Back+Rise,Back);
                 }
             }
@@ -490,6 +574,29 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
             Current.bSmokeWait=true;
             return;
         }
+        // The receiving-angle search requires a close, visible landing.
+        // A wall can make that impossible from the present projectile
+        // position. Retain the visible departure, then retry the approach
+        // when there is less distance left to fit into the receiving shot.
+        if(Battle.Units.IsValidIndex(P.Owner))
+        {
+            const auto& Shooter=Battle.Units[P.Owner];
+            for(double Lift:{0.,125.,250.,450.})
+            for(uint64 Key:{Current.Key,Current.Key^(uint64(1)<<32)})
+            {
+                const auto Option=MakeRocketLaunchPose(Shooter,End,Key,Lift);
+                if(BackblastBlocks(Battle,CameraLocation(Option),Projectile))continue;
+                const int32 Value=Score(Option);
+                if(Value<=Best)continue;
+                Best=Value;
+                View=Option;
+                bPassView=true;
+            }
+        }
+        // Never announce an invisible flight or lock onto an empty camera.
+        // Stage 1 continues to poll this exact projectile and its blast.
+        if(Best<0)return;
+        Current.bAwaitingApproach=Remaining>.4f && Best<27;
     }
 
     // If the grenade has not entered the receiving frame yet, stay with
@@ -536,7 +643,10 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
             }
         }
     }
+    if(bRocket && !bPassView && Best<27 && Remaining>.13f)
+        Current.bAwaitingApproach=true;
     Current.Stage=2;
+    Current.Intent=EIntent::Follow;
     Current.bSingleSubject=false;
     Current.bTrackedProjectile=true;
     Current.Focus=Projectile;
@@ -545,6 +655,7 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
     RocketTrackAxis=(End-P.Start).GetSafeNormal();
     RocketTrackProgress=RocketFlightProgress(P,End,Battle.ProjectileAlpha());
     RocketTrackStartProgress=RocketTrackProgress;
+    RocketDollyProgress=RocketTrackStartProgress;
     RocketTrackOffset=FVector::ZeroVector;
     bRocketLandingVisibleAtEntry=bRocket && CanSee(View,End+FVector(0,0,75.));
     bRocketTrackFallback=false;
@@ -563,6 +674,13 @@ void FSnowfordDirector::BeginFlight(ASnowfordController& Controller,const AComba
         RecordCut(Now);
     }
     const bool bVisible=CanSee(View,Current.Focus);
+    if(bDebug)
+    {
+        Diagnostics.Payload.Add(FString::Printf(TEXT("%.2f 秒  %s    弹体%s    预计 %.2f 秒到达"),
+            Battle.Time,bNewAngle?TEXT("切入落区"):TEXT("延续原机位"),bVisible?TEXT("可见"):TEXT("不可见"),P.Arrival()));
+        Diagnostics.Payload.Add(FString::Printf(TEXT("预测落点 (%.1f, %.1f, %.1f) m    机位分 %d"),
+            End.X*.01,End.Y*.01,End.Z*.01,Best));
+    }
     UE_LOG(LogTemp,Display,TEXT("SnowfordDirector flight t=%.2f primary=%d payload=%s arrival=%.2f visible=%d rocketfr=%d landingvis=%d cut=%d angle=%s lane=%d forecast=(%.0f,%.0f,%.0f) camera=(%.0f,%.0f,%.0f) key=%llu"),
         Battle.Time,Current.Primary,bRocket?TEXT("rpg"):TEXT("frag"),P.Arrival(),
         int32(bVisible),int32(bVisible),int32(bRocketLandingVisibleAtEntry),int32(bNewAngle),

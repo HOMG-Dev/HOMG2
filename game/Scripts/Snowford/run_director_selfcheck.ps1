@@ -7,6 +7,9 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$SkipReplay,
+    [switch]$CleanView,
+    [ValidateSet('Staging','Photography','Legacy','Shadow','StageShadow','StoriesOnly','MotionOnly')][string]$DirectorMode = 'Staging',
+    [ValidateRange(0,3)][int]$StageLayout = 0,
     [switch]$NoCapture
 )
 
@@ -56,7 +59,7 @@ function Invoke-DirectorCommand {
 if (-not $SkipBuild) {
     Invoke-DirectorCommand $BuildTool @(
         'HOMG2Editor', 'Win64', 'Development', "-Project=$Project",
-        '-WaitMutex', '-NoHotReloadFromIDE'
+        '-WaitMutex', '-NoHotReloadFromIDE', '-NoUBTMakefiles', '-MaxParallelActions=5'
     ) '编译编辑器目标'
 }
 
@@ -65,13 +68,14 @@ if (-not $SkipTests) {
     Invoke-DirectorCommand $Editor @(
         $Project,
         '-ExecCmds=Automation RunTests HOMG2.Snowford.Director',
+        '-SnowfordDirectorDebug',
         '-TestExit=Automation Test Queue Empty',
         '-nop4', '-nullrhi', '-unattended', '-nosplash', '-NoSound',
         "-abslog=$DirectorTestLog"
     ) '运行导演自动化测试'
 
     $TestText = Get-Content -LiteralPath $DirectorTestLog -Raw
-    foreach ($TestName in @('DirectorMotion', 'DirectorPacing', 'DirectorPIE')) {
+    foreach ($TestName in @('DirectorMotion', 'DirectorPacing', 'DirectorEditorial', 'DirectorPIE', 'DirectorPhotography')) {
         if ($TestText -notmatch "Test Completed\. Result=\{Success\} Name=\{$TestName\}") {
             throw "导演自动化测试未报告成功：$TestName。日志：$DirectorTestLog"
         }
@@ -89,14 +93,26 @@ if (-not $SkipTests) {
 
 if (-not $SkipReplay) {
     foreach ($Seed in $SeedList) {
-        $ReplayLog = Join-Path $LogDirectory "DirectorAuto-$Stamp-Seed$Seed.log"
+        $Location = if ($StageLayout) { "-L$StageLayout" } else { '' }
+        $ReplayLog = Join-Path $LogDirectory "DirectorAuto-$Stamp$Location-Seed$Seed.log"
         $Arguments = @(
             $Project, '-game', '-RenderOffscreen', '-windowed', '-ForceRes',
-            '-ResX=1280', '-ResY=720', '-dx11', '-CombatAutoStart', '-CombatTrace',
+            '-ResX=1280', '-ResY=720', '-CombatAutoStart', '-CombatTrace',
             "-CombatSeed=$Seed", '-benchmark', "-fps=$FrameRate",
             "-seconds=$DurationSeconds", '-unattended', '-nosplash', '-NoSound',
-            '-SnowfordDirectorDebug', '-SnowfordDirectorTrace', "-abslog=$ReplayLog"
+            '-SnowfordDirectorTrace', "-abslog=$ReplayLog"
         )
+        if ($CleanView) { $Arguments += '-ExecCmds=showhud' }
+        else { $Arguments += '-SnowfordDirectorDebug' }
+        switch ($DirectorMode) {
+            'Photography' { $Arguments += '-SnowfordDirectorV1' }
+            'Legacy' { $Arguments += '-SnowfordDirectorLegacy' }
+            'Shadow' { $Arguments += '-SnowfordDirectorShadow' }
+            'StageShadow' { $Arguments += '-SnowfordStageShadow' }
+            'StoriesOnly' { $Arguments += '-SnowfordStageStoriesOnly' }
+            'MotionOnly' { $Arguments += '-SnowfordStageMotionOnly' }
+        }
+        if ($StageLayout) { $Arguments += "-SnowfordStageLayout=$StageLayout" }
         if (-not [string]::IsNullOrWhiteSpace($MotionWindows)) {
             $Arguments += "-SnowfordMotionWindows=$MotionWindows"
         }
@@ -104,6 +120,12 @@ if (-not $SkipReplay) {
             $Arguments += '-SnowfordDirectorCapture'
         }
         Invoke-DirectorCommand $Editor $Arguments "渲染固定种子 $Seed"
+        if (Select-String -LiteralPath $ReplayLog -Pattern 'Fatal error:|Ensure condition failed|LogWindows: Error:' -Quiet) {
+            throw "回放出现引擎错误：$ReplayLog"
+        }
+        if ($StageLayout -and -not (Select-String -LiteralPath $ReplayLog -Pattern "stage_layout pattern=$StageLayout placed=16 total=16" -Quiet)) {
+            throw "测试阵型未完全落位：$ReplayLog"
+        }
         $ReplayLogs.Add($ReplayLog)
     }
 }
@@ -113,6 +135,12 @@ if ($ReplayLogs.Count -gt 0) {
     $Check = Join-Path $PSScriptRoot 'check_director.py'
     $EditorialAudit = Join-Path $PSScriptRoot 'editorial_audit.py'
     $EditorialDirectory = Join-Path $RepositoryRoot "game\Saved\Editorial\Audit\$Stamp"
+    if ($DirectorMode -in @('Staging','StoriesOnly','MotionOnly','StageShadow')) {
+        $Review = @((Join-Path $PSScriptRoot 'staging_audit.py'), '--out', $EditorialDirectory, '--strict')
+        if ($DirectorMode -eq 'StageShadow') { $Review += '--shadow' }
+        elseif ($MotionWindows) { $Review += '--timeline' }
+        Invoke-DirectorCommand $Python ($Review + $ReplayLogs) '检查实拍交接、战果与剪辑证据'
+    }
     Invoke-DirectorCommand $Python (@($EditorialAudit, '--out-dir', $EditorialDirectory, '--html') + $ReplayLogs) '生成导演编辑审查报告'
     $AnalysisArguments = @($Analyzer, '--check-motion', '--save')
     if (-not $NoCapture -and [string]::IsNullOrWhiteSpace($MotionWindows)) {

@@ -312,6 +312,14 @@ FVector ACombatInfantry::Muzzle() const
     return Gun->GetSocketLocation(TEXT("Muzzle"));
 }
 
+bool ACombatInfantry::VisibleWeapon(ECombatAction Action) const
+{
+    if(bRagdoll || IsHidden())return false;
+    if(Action==ECombatAction::Launch)return Launcher->IsVisible() && LoadedRocket->IsVisible();
+    if(Action==ECombatAction::ThrowFrag)return HandItem->IsVisible();
+    return bHeavyWeapon?LMG->IsVisible():Gun->IsVisible();
+}
+
 FVector ACombatInfantry::ReleasePoint(ECombatPayload Kind) const
 {
     return Kind==ECombatPayload::RPG ? LoadedRocket->GetComponentLocation()

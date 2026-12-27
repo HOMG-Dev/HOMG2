@@ -144,14 +144,20 @@ bool FSnowfordDirector::BackblastBlocks(const ACombatBattleSimulation& Battle,
     {
         if(!Wake.bExhaust)continue;
         const float Age=Battle.Time-Wake.Born;
-        if(Age<0.f || Age>2.25f)continue;
         const FVector Axis=(Wake.B-Wake.A).GetSafeNormal();
-        const float Growth=1.f-FMath::Exp(-8.f*Age);
-        const FVector Centre=Wake.A+Axis*(42.+Growth*165.)+Battle.Wind*(Age*.31)+FVector(0,0,Age*48.);
-        const double Radius=55.+Growth*115.+Age*35.;
-        if(FMath::PointDistToSegmentSquared(Centre,Eye,Subject)<FMath::Square(Radius))return true;
+        if(ExhaustOccludes(Wake.A,Axis,Battle.Wind,Age,Eye,Subject))return true;
     }
     return false;
+}
+
+bool FSnowfordDirector::ExhaustOccludes(const FVector& Breech,const FVector& Rear,const FVector& Wind,
+    float Age,const FVector& Eye,const FVector& Subject)
+{
+    if(Age<0.f || Age>2.25f)return false;
+    const float Growth=1.f-FMath::Exp(-8.f*Age);
+    const FVector Centre=Breech+Rear*(42.+Growth*165.)+Wind*(Age*.31)+FVector(0,0,Age*48.);
+    const double Radius=55.+Growth*115.+Age*35.;
+    return FMath::PointDistToSegmentSquared(Centre,Eye,Subject)<FMath::Square(Radius);
 }
 
 // If both opponents are behind cover, a portrait can degenerate into a
@@ -320,7 +326,7 @@ bool FSnowfordDirector::FrameRescue(const ASnowfordController& Controller,
                 Next.Pose=View;
                 // A single marginal route sample can be a fence post.
                 // Cross only for a materially clearer path along the drag.
-                if(CrossesAxis(Battle,Shot,Next,Shot.Pose))
+                if(CrossesAxis(Battle.Units,Shot,Next,Shot.Pose))
                 {
                     RouteCost+=1;
                     Continuity-=12;
@@ -390,7 +396,8 @@ bool FSnowfordDirector::CanReframe(const FCombatFighter& Primary,double Now) con
     return Primary.Active() && !Primary.Firing() && !Primary.Throwing() &&
         Primary.Move.Size2D()<=75. && SubjectVelocity.Size2D()<=75. &&
         Velocity.Travel.Size()<=85. && Velocity.Aim.Size()<=5. &&
-        !Current.bReframe && !Current.bReveal && !Current.bTrackRunner && Current.FallenId==INDEX_NONE &&
+        !Current.bReframe && !Current.bReveal && !Current.bContactFrame &&
+        !Current.bTrackRunner && Current.FallenId==INDEX_NONE &&
         Current.Stage==0 && !bTransitioning && !bQuickShot && BrakeReach==0. &&
         LostCompositionSeconds==0.f && Now-LastReframe>=14. &&
         Now-ShotStarted>=ShotReframeAge(Current.Kind,RhythmIntensity);
@@ -461,7 +468,8 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
     using EKind=ESnowfordDirectorShot;
     FCandidate Best;
     Best.bValid=false;
-    if(Current.bReveal || Current.bReframe || (!Current.bSingleSubject && Current.Kind!=EKind::OverShoulder) ||
+    if(Current.bContactFrame || Current.bReveal || Current.bReframe ||
+        (!Current.bSingleSubject && Current.Kind!=EKind::OverShoulder) ||
         !Battle.Units.IsValidIndex(Current.Primary) || Velocity.Travel.Size()>100.)return Best;
     const auto& A=Battle.Units[Current.Primary];
     if(!A.Active() || A.Move.Size2D()>75. || A.Action==ECombatAction::Drag)return Best;
@@ -509,6 +517,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
         if(Separation<.23)return;
         FCandidate Shot;
         Shot.Kind=EKind::Tactical;
+        Shot.Intent=EIntent::Explain;
         Shot.Primary=A.Id;
         Shot.Secondary=B.Id;
         Shot.Focus=(A.Foot+B.Foot)*.5;
@@ -518,6 +527,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
         Shot.bReveal=true;
         Shot.Pose=Pose;
         Shot.Key=MakeKey(EKind::Tactical,A.Id,B.Id,7);
+        if(!Shot.bSupport && CrossesAxis(Battle.Units,Current,Shot,From))return;
         Shot.Score=84.f+(B.Exposing()?8.f:0.f)+(B.Id==Current.Secondary?12.f:0.f)+
             (SubjectVisible(Controller,Battle,From,B.Foot+FVector(0,0,B.HeadHeight()))?0.f:7.f)-
             9.f*FMath::Abs(float(Separation)-.84f);
@@ -578,6 +588,7 @@ FSnowfordDirector::FCandidate FSnowfordDirector::FindReveal(const ASnowfordContr
         Pose=PlaceLens(Pose,Camera,FVector(Look.Pitch,Look.Yaw,From.FOV));
         FCandidate Shot;
         Shot.Kind=EKind::Micro;
+        Shot.Intent=EIntent::React;
         Shot.Primary=A.Id;
         Shot.Secondary=Current.Secondary;
         Shot.Focus=A.Foot;

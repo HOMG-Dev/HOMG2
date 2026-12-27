@@ -1,10 +1,13 @@
-"""Convert fixed-step Snowford viewport samples to real-time or paired MP4 clips."""
+"""Export fixed-step Snowford samples, paired MP4 clips or one real-time director take."""
 import argparse
+from bisect import bisect_right
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 import re
 from urllib.parse import quote
+import wave
 
 import imageio_ffmpeg
 from PIL import Image, ImageDraw, ImageFont
@@ -13,7 +16,26 @@ from analyze_director import read_trace
 from review_motion import pair_frames
 
 
-def load(path):
+def trim_after_finish(samples, plans, fps, seconds):
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Finish tail must be positive")
+    ending = [plan["seq"] for plan in plans if plan.get("event") == "finish" and plan.get("cut") == "1"
+              and plan.get("shadow", "0") == "0"]
+    if len(ending) != 1:
+        raise ValueError("Expected one recorded finish cut from the live director")
+    start = next((index for index, (_, row, _) in enumerate(samples)
+                  if row["seq"] == ending[0] and row["cut"] == "1"), None)
+    if start is None:
+        raise ValueError("The finish cut is not in the captured window")
+    count = max(1, round(seconds * fps))
+    tail = samples[start:start + count]
+    if len(tail) != count or any(index != tail[0][0] + offset or row["seq"] != ending[0]
+                                 for offset, (index, row, _) in enumerate(tail)):
+        raise ValueError("The requested finish tail is incomplete or interrupted")
+    return samples[:start + count]
+
+
+def load(path, finish_tail=None):
     trace = read_trace(path)
     samples = list(pair_frames(trace))
     if not samples:
@@ -21,6 +43,8 @@ def load(path):
     fps = round(1 / float(samples[0][1]['dt']))
     if fps < 1 or any(abs(float(row['dt']) * fps - 1) > .001 for _, row, _ in samples):
         raise ValueError(f"{path} requires a fixed integer frame rate")
+    if finish_tail is not None:
+        samples = trim_after_finish(samples, trace.get("plan", ()), fps, finish_tail)
     with Image.open(samples[0][2]) as image:
         size = image.size
     seed = re.search(r'-CombatSeed=(\d+)', path.read_text(encoding="utf-8", errors="replace"))
@@ -73,6 +97,10 @@ def verify_combat(log, reference, until):
                 fields = message.split()
                 if len(fields) < 2:
                     continue
+                if fields[0] == "Round":
+                    continue
+                if fields[0].startswith("t="):
+                    fields = [fields[1], fields[0][2:], *fields[2:]]
                 try:
                     # Kit lines identify a soldier, not a time.
                     t = 0. if fields[0] == "kit" else float(fields[1])
@@ -135,7 +163,7 @@ def encode(out, rows, info, paired):
                         raise ValueError(f"Resolution changed at {file}")
                     frame.paste(viewport, (column*w, 48 if paired else 0))
                 if paired:
-                    caption(draw, column*w, 24, w, ['快照', '新版'][column], row, style,
+                    caption(draw, column*w, 24, w, ['镜头 A', '镜头 B'][column], row, style,
                             ['#efc88a', '#8ee2cb'][column])
             if last+1 != i:
                 print(f"{out.name} | seed {seed} | segment at {row['t']}s")
@@ -146,21 +174,97 @@ def encode(out, rows, info, paired):
     print(out, f"{len(rows)} frames, {len(rows)/fps:.2f} seconds, {fps} fps")
 
 
+def live_timeline(trace, fps=60):
+    if [item["mode"] for item in trace["clock"]] != ["realtime"] or len(trace["live_end"]) != 1:
+        raise ValueError("Expected a single completed real-time director take")
+    ending = trace["live_end"][0]
+    frames = trace["live_frame"]
+    elapsed = float(ending["wall"])
+    if not frames or int(ending["frames"]) != len(frames):
+        raise ValueError("Missing real-time frames")
+    times = []
+    for index, frame in enumerate(frames):
+        stamp = float(frame["wall"])
+        if (int(frame["frame"]) != index or not 0 <= stamp < elapsed or
+                (times and stamp <= times[-1])):
+            raise ValueError(f"Invalid real-time frame {index}")
+        times.append(stamp)
+    if not math.isfinite(elapsed) or elapsed > 720 or times[0] > 1 / fps:
+        raise ValueError("Invalid real-time capture interval")
+    return elapsed, [max(0, bisect_right(times, index / fps) - 1)
+                     for index in range(math.ceil(elapsed * fps))]
+
+
+def encode_live(log, out):
+    fps = 60
+    trace = read_trace(log)
+    elapsed, timeline = live_timeline(trace, fps)
+    with log.open(encoding="utf-8", errors="replace") as source:
+        recordings = [line.partition(" directory=")[2].strip() for line in source
+                      if "Snowford director audio start=" in line]
+    if len(recordings) != 1 or not re.fullmatch(r"\d{8}_\d{6}", Path(recordings[0]).name):
+        raise ValueError("Missing or ambiguous audio directory for this take")
+    folder = Path(__file__).resolve().parents[2] / "Saved/Snowford/DirectorAudio" / Path(recordings[0]).name
+    audio = folder / "Master.wav"
+    with wave.open(str(audio), "rb") as track:
+        duration = track.getnframes() / track.getframerate()
+    if abs(duration - elapsed) > .10:
+        raise ValueError(f"Audio duration {duration:.3f}s differs from real-time take {elapsed:.3f}s")
+    images = [folder / f"take_{index:06d}.jpg" for index in range(len(trace["live_frame"]))]
+    if not all(image.is_file() for image in images):
+        raise ValueError(f"Missing real-time images in {folder}")
+    with Image.open(images[0]) as first:
+        size = first.size
+    if any(side % 2 for side in size) or out.suffix.lower() != ".mp4":
+        raise ValueError("Live export requires even dimensions and an MP4 output")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stream = imageio_ffmpeg.write_frames(str(out), size, fps=fps, codec="libx264",
+        quality=None, macro_block_size=1, audio_path=str(audio), audio_codec="aac",
+        output_params=["-crf", "17", "-preset", "fast", "-threads", "4", "-movflags", "+faststart"])
+    stream.send(None)
+    last_index = None
+    try:
+        for index in timeline:
+            if last_index != index:
+                with Image.open(images[index]) as image:
+                    if image.size != size:
+                        raise ValueError(f"Resolution changed at {images[index]}")
+                    pixels = image.convert("RGB").tobytes()
+                last_index = index
+            stream.send(pixels)
+    finally:
+        stream.close()
+    if not out.is_file() or not out.stat().st_size:
+        raise ValueError("No live MP4 was produced")
+    print(out, f"{len(images)} source frames, {elapsed:.3f}s wall, {duration:.3f}s audio, "
+               f"{len(timeline)} output frames at {fps} fps")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
+    parser.add_argument('--live', action='store_true', help='use the real clock and master audio from -SnowfordDirectorTake')
     parser.add_argument('--reference', type=Path, help='pair with this earlier fixed-seed run')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--finish-tail', type=float, metavar='SECONDS',
+                        help='keep this much of the final shot in a single fixed-step recording')
     parser.add_argument('--blind-review', action='store_true',
                         help='make an offline A/B viewer next to the paired MP4')
     parser.add_argument('--verify-combat', action='store_true',
                         help='require identical combat traces up to the end of the shared recording')
     args = parser.parse_args()
+    if args.finish_tail is not None and (args.live or args.reference):
+        parser.error('--finish-tail is only for a single fixed-step take')
+    if args.live:
+        if args.reference or args.verify_combat or args.blind_review:
+            parser.error('--live is for a single real-time take, not a fixed-step comparison')
+        encode_live(args.log, args.out)
+        return
     if args.verify_combat and not args.reference:
         parser.error('--verify-combat needs --reference')
     if args.blind_review and not args.reference:
         parser.error('--blind-review needs --reference')
-    samples, info = load(args.log)
+    samples, info = load(args.log, args.finish_tail)
     if args.reference:
         baseline, properties = load(args.reference)
         if properties != info or info[2] is None:

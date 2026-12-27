@@ -218,3 +218,94 @@ struct FCombatShot
     FVector From,To;
     float At;
 };
+
+enum class ECombatWitnessKind : uint8
+{
+    Shot, Prepare, Cancel, Release, Impact, Expired, Rescue, Drag, Drop, Aid, Revive, Abort
+};
+
+enum class ECombatSight : uint8 {Unknown,Visual,LastPosition,Blind};
+
+struct FCombatStageChange
+{
+    FBox Bounds=FBox(ForceInit);
+    FVector Aperture=FVector::ZeroVector,Normal=FVector::ZeroVector;
+    uint32 LostCover=0,LostRoute=0;
+    int32 Openings=0,Collapsed=0;
+};
+
+struct FCombatWitness
+{
+    ECombatWitnessKind Kind=ECombatWitnessKind::Shot;
+    float At=0.f;
+    int32 Source=INDEX_NONE,Target=INDEX_NONE;
+    FVector From=FVector::ZeroVector,To=FVector::ZeroVector;
+    uint32 Affected=0,Fallen=0;
+    ECombatPayload Payload=ECombatPayload::Smoke;
+    float Stamp=0.f,Release=0.f,Arrival=0.f;
+    uint64 Serial=0;
+    ECombatSight Sight=ECombatSight::Unknown;
+    bool bWallStopped=false,bPlayerStrike=false;
+    FCombatStageChange Change;
+
+    bool VisualFire() const {return Kind==ECombatWitnessKind::Shot && Sight==ECombatSight::Visual && !bWallStopped;}
+
+    static uint32 Bit(int32 Id)
+    {
+        static_assert(FCombatRoster::Total<=32);
+        return Id>=0 && Id<FCombatRoster::Total?1u<<Id:0u;
+    }
+};
+
+class FCombatWitnessStream
+{
+    static constexpr int32 Capacity=512;
+    TArray<FCombatWitness> Records;
+    uint64 Latest=0;
+    uint32 Round=0;
+public:
+    void Reset()
+    {
+        Records.Reset();
+        Latest=0;
+        ++Round;
+    }
+    void Add(FCombatWitness Fact)
+    {
+        Fact.Serial=++Latest;
+        if(Records.Num()<Capacity)Records.Add(Fact);
+        else Records[(Latest-1)%Capacity]=Fact;
+    }
+    void Payload(ECombatWitnessKind Kind,float Time,const FCombatThrow& Throw,const FCombatBlast* Blast=nullptr,
+        uint32 Fallen=0)
+    {
+        if(Throw.Owner<0 || Throw.Kind==ECombatPayload::Smoke)return;
+        FCombatWitness Fact{Kind,Time,Throw.Owner,Throw.Beneficiary,Throw.Start,Blast?Blast->Origin:Throw.End};
+        Fact.Payload=Throw.Kind;
+        Fact.Stamp=Throw.StoryStamp;
+        Fact.Release=Throw.Release;
+        Fact.Arrival=Throw.Arrival();
+        Fact.bPlayerStrike=Throw.IsPlayerStrike();
+        if(Blast)for(int32 Id:Blast->Affected)Fact.Affected|=FCombatWitness::Bit(Id);
+        Fact.Fallen=Fallen;
+        Add(Fact);
+    }
+    void AttachGeometry(const FCombatBlast& Blast,const FCombatStageChange& Change)
+    {
+        for(uint64 Number=Latest;Number>Latest-Records.Num();--Number)
+        {
+            auto& Fact=Records[(Number-1)%Capacity];
+            if(Fact.At<Blast.Born)break;
+            if(Fact.Kind!=ECombatWitnessKind::Impact || Fact.At!=Blast.Born || Fact.Source!=Blast.Owner ||
+                Fact.Stamp!=Blast.StoryStamp || Fact.Payload!=Blast.Kind)continue;
+            Fact.Change=Change;
+            return;
+        }
+    }
+    uint32 Generation() const {return Round;}
+    uint64 Last() const {return Latest;}
+    const FCombatWitness* Find(uint64 Serial) const
+    {
+        return Serial>Latest-Records.Num() && Serial<=Latest?&Records[(Serial-1)%Capacity]:nullptr;
+    }
+};

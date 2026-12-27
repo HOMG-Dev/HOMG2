@@ -60,6 +60,8 @@ public:
     // flash and the gas simulation keep their original clock.
     static constexpr float HotPhaseDurationScale=1.5f;
     bool Matches(const FCombatBlast& B) const;
+    void SampleBillows(float Age,TArray<FVector4f>& Out,FBox3f* Region=nullptr) const;
+    float SootScale() const {return ActiveSoot;}
     bool IsFree() const { return Born<0.f; }
     void Prime(UMaterialInterface* Material,UStaticMesh* Shell,UTextureRenderTargetVolume* Eddies);
     void ActivateBlast(const FCombatBlast& B,FVector Wind,UTexture2D* GroundColour,float GroundSpan,
@@ -119,6 +121,7 @@ private:
     void SampleSprays(FImpactStep& Step) const;
     TArray<FSmokeBillow> Billows;
     bool bParticleBlast=false;
+    float ActiveSoot=1.f;
     void EmitBillows();
     void DrawParticles(float Age);
     float GritTime=0.f;

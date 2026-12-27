@@ -190,6 +190,14 @@ UCombatBlastVolume::UCombatBlastVolume()
     SetVisibleInRayTracing(false);
 }
 
+const UCombatBlastVolume* UCombatEffectsComponent::ParticlePlume(const FCombatBlast& Blast) const
+{
+    if(bUseHighCostBlast)return nullptr;
+    for(const auto& Volume:ImpactVolumes)
+        if(Volume && !Volume->IsFree() && Volume->Matches(Blast))return Volume.Get();
+    return nullptr;
+}
+
 bool UCombatBlastVolume::Matches(const FCombatBlast& B) const
 {
     return Born==B.Born && Origin==B.Origin;
@@ -333,6 +341,7 @@ void UCombatBlastVolume::ActivateBlast(const FCombatBlast& B,FVector Wind,UTextu
         FLinearColor(.5+Origin.X/GroundSpan,.5+Origin.Y/GroundSpan,1.f):FLinearColor(.5f,.5f,0.f));
     Display->SetScalarParameterValue(TEXT("SurfaceKind"),float(B.Ground));
     Display->SetScalarParameterValue(TEXT("SootDensityScale"),SootDensity);
+    ActiveSoot=SootDensity;
     Scene->ToSun=FVector3f(.85f,.21f,.48f);
     for(TActorIterator<ADirectionalLight> It(GetWorld());It;++It)
     {
@@ -417,6 +426,58 @@ void UCombatBlastVolume::EmitBillows()
     }
 }
 
+void UCombatBlastVolume::SampleBillows(float Age,TArray<FVector4f>& Out,FBox3f* Region) const
+{
+    Out.Reset(Billows.Num()*2);
+    if(!Scene || !bParticleBlast || IsFree() || Age<0.f || Age>=Lifetime)return;
+    const float Clock=FMath::Max(Age,.0167f);
+    const float Scale=Scene->Scale;
+    for(const auto& Puff:Billows)
+    {
+        const float Elapsed=Clock-Puff.Delay;
+        if(Elapsed<=0.f)continue;
+        const float Launch=1.f-FMath::Exp(-(Puff.bDust?6.13f:3.71f)*Elapsed);
+        const float Swell=1.f-FMath::Exp(-2.55f*Elapsed);
+        const float Radius=Puff.Radius*(.37f+.60f*Swell+.089f*Elapsed);
+        const float Density=Puff.Density*FMath::SmoothStep(0.f,Puff.bDust?.15f:.33f,Elapsed);
+        const FVector3f Side(-Puff.Radial.Y,Puff.Radial.X,0.f);
+        FVector3f Centre=Puff.Kick*Launch,Flow=FVector3f::ZeroVector;
+        float Strength=Density;
+        if(Puff.bDust)
+        {
+            Centre+=Puff.Radial*(Puff.Lift*.46f*Elapsed)+Scene->Wind*(Elapsed*.21f);
+            Strength*=Scene->Dust*(1.f-FMath::SmoothStep(.78f,3.31f,Elapsed));
+            Flow=Puff.Radial*(Puff.Lift*Swell);
+        }
+        else
+        {
+            const float Climb=1.f-FMath::Exp(-.93f*Elapsed);
+            const float Curl=FMath::SmoothStep(.15f,2.68f,Elapsed);
+            const float Phase=Puff.Phase+Elapsed*Puff.Roll*1.46f;
+            const float Foot=1.f-FMath::SmoothStep(.7f,2.3f,Puff.Kick.Z/Scale);
+            Centre.Z+=Puff.Lift*(2.23f*Climb+.26f*Elapsed);
+            Centre.Z+=Scale*Foot*1.28f*FMath::SmoothStep(1.24f,3.56f,Elapsed);
+            Centre.Z*=Scene->SmokeShape.Y/.78f;
+            Centre+=Puff.Radial*(Scale*Curl*(.39f+.91f*FMath::Sin(Phase)));
+            Centre+=Side*(Scale*Curl*.59f*FMath::Cos(Phase));
+            Centre.Z+=Scale*Curl*(.78f*FMath::Cos(Phase)-.45f*Puff.Roll)*(1.f-.76f*Foot);
+            Centre.X*=Scene->SmokeShape.X;
+            Centre.Y*=Scene->SmokeShape.X;
+            Centre+=Scene->Wind*(Elapsed*(.25f+.49f*FMath::Clamp(Centre.Z/(9.f*Scale),0.f,1.f)));
+            Strength*=1.f-FMath::SmoothStep(1.23f-Foot*.52f,4.06f-Foot*1.05f,Elapsed)*.91f;
+            Flow=Puff.Radial*(Scale*Curl*.77f)+Side*(Scale*Curl*.51f*FMath::Sin(Phase));
+        }
+        if(FMath::Abs(Strength)<.0001f)continue;
+        if(Region)
+        {
+            *Region+=Centre-FVector3f(Radius);
+            *Region+=Centre+FVector3f(Radius);
+        }
+        Out.Emplace(Centre,Radius);
+        Out.Emplace(Flow,Strength);
+    }
+}
+
 void UCombatBlastVolume::DrawParticles(float Age)
 {
     FImpactParticles Frame;
@@ -454,48 +515,7 @@ void UCombatBlastVolume::DrawParticles(float Age)
         Occupied+=Tip-Pad;
         Occupied+=Tip+Pad;
     }
-    Frame.Billows.Reserve(Billows.Num()*2);
-    for(const auto& Puff:Billows)
-    {
-        const float U=T-Puff.Delay;
-        if(U<=0.f)continue;
-        const float Launch=1.f-FMath::Exp(-(Puff.bDust?6.13f:3.71f)*U);
-        const float Swell=1.f-FMath::Exp(-2.55f*U);
-        const float Radius=Puff.Radius*(.37f+.60f*Swell+.089f*U);
-        const float Density=Puff.Density*FMath::SmoothStep(0.f,Puff.bDust?.15f:.33f,U);
-        const FVector3f Side(-Puff.Radial.Y,Puff.Radial.X,0.f);
-        FVector3f P=Puff.Kick*Launch,Flow=FVector3f::ZeroVector;
-        float Strength=Density;
-        if(Puff.bDust)
-        {
-            P+=Puff.Radial*(Puff.Lift*.46f*U)+Frame.Wind*(U*.21f);
-            Strength*=Frame.Dust*(1.f-FMath::SmoothStep(.78f,3.31f,U));
-            Flow=Puff.Radial*(Puff.Lift*Swell);
-        }
-        else
-        {
-            const float Climb=1.f-FMath::Exp(-.93f*U);
-            const float Curl=FMath::SmoothStep(.15f,2.68f,U);
-            const float Phase=Puff.Phase+U*Puff.Roll*1.46f;
-            const float Foot=1.f-FMath::SmoothStep(.7f,2.3f,Puff.Kick.Z/Scale);
-            P.Z+=Puff.Lift*(2.23f*Climb+.26f*U);
-            P.Z+=Scale*Foot*1.28f*FMath::SmoothStep(1.24f,3.56f,U);
-            P.Z*=Scene->SmokeShape.Y/.78f;
-            P+=Puff.Radial*(Scale*Curl*(.39f+.91f*FMath::Sin(Phase)));
-            P+=Side*(Scale*Curl*.59f*FMath::Cos(Phase));
-            P.Z+=Scale*Curl*(.78f*FMath::Cos(Phase)-.45f*Puff.Roll)*(1.f-.76f*Foot);
-            P.X*=Scene->SmokeShape.X;
-            P.Y*=Scene->SmokeShape.X;
-            P+=Frame.Wind*(U*(.25f+.49f*FMath::Clamp(P.Z/(9.f*Scale),0.f,1.f)));
-            Strength*=1.f-FMath::SmoothStep(1.23f-Foot*.52f,4.06f-Foot*1.05f,U)*.91f;
-            Flow=Puff.Radial*(Scale*Curl*.77f)+Side*(Scale*Curl*.51f*FMath::Sin(Phase));
-        }
-        if(FMath::Abs(Strength)<.0001f)continue;
-        Occupied+=P-FVector3f(Radius);
-        Occupied+=P+FVector3f(Radius);
-        Frame.Billows.Emplace(P,Radius);
-        Frame.Billows.Emplace(Flow,Strength);
-    }
+    SampleBillows(T,Frame.Billows,&Occupied);
     Display->SetVectorParameterValue(TEXT("ParticleMin"),VectorColor(Occupied.Min-FVector3f(Cell)));
     Display->SetVectorParameterValue(TEXT("ParticleMax"),VectorColor(Occupied.Max+FVector3f(Cell)));
     ImpactVolume::RenderParticles(Medium,FlowLight,MoveTemp(Frame));

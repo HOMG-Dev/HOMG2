@@ -28,7 +28,7 @@ footer{border-top:1px solid #30424b;padding-top:14px;margin-top:19px;color:#b3c6
 <div class="row"><div><button id="play">播放</button> <button id="repeat">重放本段</button></div>
 <small>空格播放或暂停　A / B 切换　← → 逐帧</small></div>
 <nav id="chapters" aria-label="战斗时间段"></nav>
-<footer>切换片段时省略了未录制的时间。两版共用一条无声录像，隐藏了对照栏，保留实机采集时的画面标记。刷新页面会重新随机排列。<br>留意视线在哪一刻被打断，接下来危险来自哪里，谁的行动受到了影响。</footer>
+<footer>切换片段时省略了未录制的时间。两版共用一条无声录像，片上标记只叫 A 和 B。刷新页面会重新随机排列。<br>留意视线在哪一刻被打断，接下来危险来自哪里，谁的行动受到了影响。</footer>
 <script>
 const [file,width,height,fps,segments]=/*DATA*/null;
 const el=id=>document.getElementById(id),v=el('video');

@@ -18,6 +18,11 @@ FLinearColor Ink(int R,int G,int B,float A=1.f)
 const FLinearColor TeamDark[]={Ink(20,55,84,.77f),Ink(101,38,35,.77f)};
 const FLinearColor TeamBright[]={Ink(111,194,251),Ink(255,123,102)};
 const FLinearColor Paper=Ink(248,246,234), Gold=Ink(239,201,132), Panel=Ink(15,18,21,.70f);
+struct FDirectorText final : FCanvasTextItem
+{
+    using FCanvasTextItem::FCanvasTextItem;
+    using FCanvasTextItem::GetTextSize;
+};
 struct FTag
 {
     FVector2D Head;
@@ -68,47 +73,80 @@ void ASnowfordHUD::DrawHUD()
     if(!B->bFinished)DrawOrderLines(*PC,*B,Taken);
     FSnowfordDirectorDebug Debug;
     const bool bDebug=PC->GetDirectorDebug(Debug);
-    const float DebugScale=FMath::Min(S,Width/392.f);
-    const float DebugX=16.f*DebugScale;
-    const float DebugY=(PC->bDrawBattleStatus && Width<1130.f*S?74.f:16.f)*DebugScale;
-    const bool bHasSubject=B->Units.IsValidIndex(Debug.Primary) || B->Units.IsValidIndex(Debug.Secondary);
-    const float DebugHeight=(bHasSubject?113.f:80.f)*DebugScale;
-    if(bDebug)Taken.Add(FBox2D(FVector2D(DebugX,DebugY),
-        FVector2D(DebugX+360.f*DebugScale,DebugY+DebugHeight)));
+    const float DebugScale=FMath::Min(S,Width/554.f);
+    const float DebugWidth=514.f*DebugScale;
+    const float Margin=14.f*DebugScale;
+    const float DebugX=Debug.bRight?Width-DebugWidth-Margin:Margin;
+    const float DebugY=PC->bDrawBattleStatus && Margin+DebugWidth>CX-188.f*S?76.f*S:Margin;
+    const bool bHasSubject=!Debug.PrimaryLabel.IsEmpty() || !Debug.SecondaryLabel.IsEmpty();
+    const float Header=(!Debug.Story.IsEmpty()?98.f:69.f)+(bHasSubject?25.f:0.f);
+    const auto& Lines=Debug.Details.Lines;
+    const int32 Capacity=FMath::Clamp(FMath::FloorToInt(((Height-DebugY-108.f*S)/
+        FMath::Max(.01f,DebugScale)-Header-74.f)/24.f),0,21);
+    const bool bExpanded=!Debug.bCompact && Capacity>0 && !Lines.IsEmpty();
+    const int32 Rows=bExpanded?FMath::Min(Capacity,Lines.Num()):0;
+    const int32 First=FMath::Clamp(Debug.Scroll,0,Lines.Num()-Rows);
+    const float DebugHeight=(Header+(bExpanded?74.f+24.f*Rows:0.f))*DebugScale;
+    if(bDebug)
+    {
+        PC->SetDirectorScrollRange(FMath::Max(0,Lines.Num()-Capacity));
+        Taken.Add(FBox2D(FVector2D(DebugX,DebugY),FVector2D(DebugX+DebugWidth,DebugY+DebugHeight)));
+    }
     const auto DrawDirectorDebug=[&]()
     {
         if(!bDebug)return;
-        // A passive overlay: reserve room for it without adding a mouse hit region.
-        const float D=DebugScale;
-        const auto Line=[&](const FString& Str,float X,float Y,float Size,FLinearColor Color,bool Bold=false)
+        const float Scale=DebugScale;
+        const FLinearColor Dim=Ink(174,195,209),Accent=Debug.bFrozen?Ink(255,161,92):Gold;
+        const auto Line=[&](const FString& Str,float Left,float Top,float Span,float Size,FLinearColor Color,bool Bold=false)
         {
-            Text(Str,DebugX+X*D,DebugY+Y*D,Size*D/S,Color,Bold);
+            if(Str.IsEmpty())return;
+            const FSlateFontInfo Font(GEngine->GetLargeFont(),FMath::Max(8,FMath::RoundToInt(Size*Scale)),
+                Bold?FName(TEXT("Bold")):FName(TEXT("Regular")));
+            FDirectorText Item(FVector2D(FMath::RoundToInt(DebugX+Left*Scale),FMath::RoundToInt(DebugY+Top*Scale)),
+                FText::FromString(Str),Font,Color);
+            Item.bCentreY=true;
+            const float Fit=FMath::Min(1.f,Span*Scale/FMath::Max(1.f,float(Item.GetTextSize(1.f).X)));
+            Item.Scale=FVector2D(Fit,Fit);
+            Canvas->DrawItem(Item);
         };
-        Box(DebugX,DebugY,360*D,DebugHeight,Ink(11,18,24,.90f));
-        Box(DebugX,DebugY,3*D,DebugHeight,Gold);
-        Line(TEXT("导演调试"),47,18,12,Gold,true);
-        Line(Debug.Scene,168,18,15,Paper,true);
-        if(Debug.QuickIndex)
-            Line(FString::Printf(TEXT("快切 %d"),Debug.QuickIndex),305,18,12,Gold,true);
-        else if(Debug.bTransitioning)Line(TEXT("转场中"),305,18,12,Gold,true);
-        Line(Debug.Move,116,46,12,Ink(207,220,232));
+        Box(DebugX,DebugY,DebugWidth,DebugHeight,Ink(10,18,25,.92f));
+        Box(DebugX,DebugY,3*Scale,DebugHeight,Accent);
+        Line(Debug.bFrozen?TEXT("读数已冻结"):TEXT("导演调试"),16,19,90,12,Accent,true);
+        Line(Debug.Scene,112,19,120,14,Paper,true);
         const float Cap=GEngine->GetMaxFPS();
-        Line(Cap>0.f?FString::Printf(TEXT("上限 %g FPS"),Cap):FString(TEXT("未设帧率上限")),
-            293,46,11,Ink(182,199,210));
-        if(Debug.CurrentFPS>0.f)
-            Line(FString::Printf(TEXT("实时 %.0f FPS"),Debug.CurrentFPS),293,62,10.5f,Ink(182,199,210));
-        if(!bHasSubject)return;
-        Box(DebugX+12*D,DebugY+78*D,336*D,D,Ink(222,232,241,.20f));
-        const auto Person=[&](int32 Id,const TCHAR* RoleLabel,float Left)
+        Line(FString::Printf(TEXT("实时 %.0f FPS   上限 %s"),Debug.CurrentFPS,
+            Cap>0.f?*FString::Printf(TEXT("%g"),Cap):TEXT("无")),252,19,237,11.5f,Dim);
+        Line(Debug.Move,16,49,285,12,Paper);
+        const FString State=Debug.QuickIndex?FString::Printf(TEXT("快切 %d"),Debug.QuickIndex):
+            Debug.bTransitioning?TEXT("转场中"):Debug.bCompact?TEXT("End 展开"):TEXT("");
+        Line(FString::Printf(TEXT("%s    %.2f 秒"),*State,Debug.BattleTime),327,49,174,11.5f,Dim);
+        if(!Debug.Story.IsEmpty())Line(Debug.Story,16,78,478,12,Accent,true);
+        const auto Person=[&](int32 Id,const FString& Caption,float Left)
         {
-            if(!B->Units.IsValidIndex(Id))return;
-            const auto& F=B->Units[Id];
-            Line(RoleLabel,Left+28,95,11,Paper);
-            Line(FString::Printf(TEXT("%s %d号 · %s"),F.Team?TEXT("红方"):TEXT("蓝方"),F.Number+1,F.Label()),
-                Left+111,95,11.5f,TeamBright[F.Team],true);
+            if(B->Units.IsValidIndex(Id))Line(Caption,Left,Header-17,231,11.5f,TeamBright[B->Units[Id].Team],true);
         };
-        Person(Debug.Primary,Debug.PrimaryRole,4);
-        Person(Debug.Secondary,Debug.SecondaryRole,178);
+        Person(Debug.Primary,Debug.PrimaryLabel,16);
+        Person(Debug.Secondary,Debug.SecondaryLabel,262);
+        if(!bExpanded)return;
+        static const TCHAR* Tabs[]={TEXT("故事线"),TEXT("交火"),TEXT("选镜"),TEXT("可读性"),TEXT("运镜"),TEXT("节奏"),TEXT("投射")};
+        static_assert(UE_ARRAY_COUNT(Tabs)==FSnowfordDirectorDebug::PageCount);
+        Box(DebugX+3*Scale,DebugY+Header*Scale,511*Scale,31*Scale,Ink(35,49,61,.88f));
+        for(int32 Index=0;Index<UE_ARRAY_COUNT(Tabs);++Index)
+        {
+            const float Left=16.f+Index*71.f;
+            const bool Selected=Debug.Page==Index;
+            Line(Tabs[Index],Left,Header+15,64,11.5f,Selected?Accent:Dim,Selected);
+            if(Selected)Box(DebugX+Left*Scale,DebugY+(Header+29)*Scale,49*Scale,2*Scale,Accent);
+        }
+        for(int32 Row=0;Row<Rows;++Row)
+        {
+            const auto& Info=Lines[First+Row];
+            Line(Info.Text,16,Header+49+Row*24,480,11.5f,Info.bHeading?Accent:Paper,Info.bHeading);
+        }
+        const float Footer=Header+24*Rows+55.f;
+        Box(DebugX+14*Scale,DebugY+(Footer-17)*Scale,486*Scale,Scale,Ink(164,188,206,.35f));
+        Line(TEXT("PgUp/Dn 翻页   ↑↓ 滚动   ←→ 换边   Ins 冻结   End 收起"),16,Footer,377,10.5f,Dim);
+        Line(FString::Printf(TEXT("%d–%d / %d"),First+1,First+Rows,Lines.Num()),399,Footer,103,10.5f,Accent);
     };
     if (PC->bDrawBattleStatus)
     {

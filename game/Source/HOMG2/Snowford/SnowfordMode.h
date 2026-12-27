@@ -65,8 +65,14 @@ public:
     bool IsAutoDirectorActive() const { return Director.IsActive(); }
     bool IsAutoDirectorShowingGlobal() const { return Director.IsShowingGlobal(); }
     bool GetDirectorDebug(FSnowfordDirectorDebug& Out) const;
+    void SetDirectorScrollRange(int32 MaxScroll)
+    {
+        DirectorMaxScroll=MaxScroll;
+        DirectorScroll=FMath::Min(DirectorScroll,MaxScroll);
+    }
 private:
     friend class FSnowfordDirector;
+    friend class SnowfordLens::FStudio;
     int32 FastRenderMode=0;
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
@@ -135,6 +141,10 @@ private:
     void ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bool bCut);
     bool bDirectorEnabled=true;
     bool bDirectorDebug=false;
+    int32 DirectorPage=0,DirectorScroll=0,DirectorMaxScroll=0;
+    bool bDirectorCompact=false,bDirectorRight=false;
+    TArray<FSnowfordDirectorDebug> FrozenDirectorPages;
+    FSnowfordDirectorDebug ReadDirectorPage(int32 Page) const;
     TOptional<float> PriorMaxFPS;
     void ApplyFrameLimit();
     FSnowfordDirector Director;

@@ -6,6 +6,144 @@
 #include "Snowford/SnowfordMode.h"
 #include "Combat/CombatBattle.h"
 #include "Camera/CameraActor.h"
+#include "Components/BoxComponent.h"
+#include "Snowford/SnowfordPhotography.h"
+
+namespace SnowfordLens
+{
+struct FThresholdPIE
+{
+    static bool CheckDepth(FAutomationTestBase& Test,ASnowfordController& Controller,const ACombatBattleSimulation& Battle)
+    {
+        const auto* Map=Battle.SpectatorRoutes();
+        if(!Map || !Map->World)return false;
+        FSnowfordDirector Cine;
+        FStudio Studio;
+        Studio.Stage.Mode.bMotion=Studio.Stage.Mode.bDepth=true;
+        FFrame Frame{Cine,Controller,Battle,{},12.,Battle.Time,1./30.,16./9.,false,false,{}};
+        FStudio::GatherCrowns(Frame);
+        for(const auto& Unit:Battle.Units)Studio.Tracks[Unit.Id].Sample(Battle,Unit);
+        for(const auto& First:Battle.Units)
+        for(const auto& Second:Battle.Units)
+        {
+            const double Gap=FVector::Dist2D(First.Foot,Second.Foot);
+            if(!First.Active() || !Second.Active() || Gap<2600. || Gap>23000.)continue;
+            auto& Lead=Studio.Tracks[First.Id];
+            const auto Near=Lead.Marks[1],Far=Studio.Tracks[Second.Id].Marks[1];
+            Lead.Shot.Target=Second.Id;
+            Lead.Shot.At=Frame.Time;
+            for(double Edge:{.33,-.33,.23,-.23})
+            for(double Elevation:{105.,196.,55.})
+            {
+                FPlan Trial;
+                Trial.Choice=EChoice::Cut;
+                Trial.Card=ECard::A03;
+                Trial.Question.Primary=First.Id;
+                Trial.Question.Secondary=Second.Id;
+                Trial.Question.Destination=Far;
+                Trial.Question.Event=EEvent::Fire;
+                Trial.Question.Wanted=Actor|Relation;
+                Trial.Blocking.From=First.Id;
+                Trial.Blocking.To=Second.Id;
+                Trial.Blocking.Order=EOrder::Pass;
+                Trial.Blocking.bDepth=Trial.Blocking.bBridge=true;
+                Trial.Pose=FStudio::DepthLens(Near,Far,First.Foot,Frame.Aspect,Edge,FMath::Max(1560.,Gap*.34),Elevation);
+                const auto Eye=FStudio::Eye(Trial.Pose);
+                if(Eye.Z-Map->Ground(Eye).Z<119. || !Studio.Safe(Frame,Eye,Eye) ||
+                    !Studio.Read(Frame,Trial.Question,Trial.Pose,true).bValid || !Studio.DepthMove(Frame,Trial))continue;
+                const auto& Path=Trial.Path;
+                Test.TestTrue(TEXT("A depth slide holds the lens and hands over through a visible pair"),
+                    Path.Staged() && Path.FitsKinematics() && Path.Blocking.bBridge && Path.Start.FOV==Path.End.FOV &&
+                    Path.Distance>=.55 && Path.Distance<=1.13 && Path.Blocking.Form==EForm::Slide);
+                Test.AddInfo(FString::Printf(TEXT("Director depth PIE: separation=%.2fm slide=%.2fm field=%.2f"),
+                    Gap*.01,Path.Distance,Path.Start.FOV));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool Check(FAutomationTestBase& Test,ASnowfordController& Controller,const ACombatBattleSimulation& Battle)
+    {
+        const auto* Map=Battle.SpectatorRoutes();
+        if(!Map || !Map->World)return false;
+        FSnowfordDirector Cine;
+        FStudio Studio;
+        Studio.Stage.Mode.bMotion=Studio.Stage.Mode.bPassage=true;
+        Studio.Edit.Read=5.;
+        FFrame Frame{Cine,Controller,Battle,{},12.,Battle.Time,1./30.,16./9.,false,false,{}};
+        FStudio::GatherCrowns(Frame);
+        const auto Posts=[&](const FVector& Centre,const FVector& Heading,double Width)
+        {
+            auto* Fixture=Map->World->SpawnActor<AActor>();
+            const auto Right=FVector::CrossProduct(FVector::UpVector,Heading);
+            for(double Side:{-1.,1.})
+            {
+                auto* Pillar=NewObject<UBoxComponent>(Fixture);
+                Pillar->InitBoxExtent(FVector(10.,60.,105.));
+                Pillar->SetWorldLocationAndRotation(Centre+Right*Side*(60.+Width*.5),Heading.Rotation());
+                Pillar->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+                Pillar->SetCollisionResponseToAllChannels(ECR_Ignore);
+                Pillar->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+                Pillar->RegisterComponent();
+            }
+            return Fixture;
+        };
+        for(const auto& Unit:Battle.Units)Studio.Tracks[Unit.Id].Sample(Battle,Unit);
+        for(const auto& Unit:Battle.Units)
+        {
+            if(!Unit.Active())continue;
+            auto& Lead=Studio.Tracks[Unit.Id];
+            FPlan Baseline;
+            Baseline.Question.Id=1;
+            Baseline.Question.Primary=Unit.Id;
+            Baseline.Question.At=Battle.Time;
+            Baseline.Question.Event=EEvent::Cross;
+            Baseline.Question.bMoving=true;
+            Baseline.Question.Wanted=Baseline.Gain=Actor;
+            Baseline.Request.Choice=EChoice::Cut;
+            for(double Angle:{0.,90.,180.,270.,45.,135.,225.,315.})
+            {
+                const auto Direction=FRotator(0.,Angle,0.).Vector();
+                auto Exit=Lead.Marks[1]-Direction*680.;
+                Exit.Z=Map->Ground(Exit).Z+177.;
+                const auto Entry=Exit-Direction*345.;
+                if(!Map->Sees(Entry,Lead.Marks[1]) || !Studio.ClearSegment(Frame,Entry,Exit,0.))continue;
+                Lead.bLeaving=true;
+                Lead.Fast=.8;
+                Lead.TravelAxis=Direction.RotateAngleAxis(-4.,FVector::UpVector);
+                Lead.Speed=Lead.TravelAxis*240.;
+                auto* Wide=Posts(Exit-Direction*135.,Direction,174.);
+                FPlan Result;
+                const bool bFound=Studio.PortalRoute(Frame,Baseline,Result);
+                Wide->Destroy();
+                Lead.bLeaving=false;
+                Lead.Speed=FVector::ZeroVector;
+                if(!bFound || Result.Blocking.Form!=EForm::Passage)continue;
+                auto& Route=Result.Path;
+                const auto From=FStudio::Eye(Route.Start),To=FStudio::Eye(Route.End);
+                const auto Along=(To-From).GetSafeNormal2D();
+                Test.TestTrue(TEXT("A framed doorway preserves the subject and a safe ending"),
+                    Route.Staged() && Route.FitsKinematics() && Route.Blocking.bFallback &&
+                    Studio.ClearSegment(Frame,From,To,0.));
+                auto* Slit=Posts((From+To)*.5,Along,12.);
+                Test.TestTrue(TEXT("The line of sight still fits through the slit"),Map->Sees(From,To));
+                Test.TestFalse(TEXT("The swept camera cannot pass through a slit"),
+                    Studio.ClearSegment(Frame,From,To,0.));
+                Test.TestFalse(TEXT("An obstructed track cannot be used after geometry changes"),
+                    Studio.CheckPath(Frame,Route,Result.Question,0.,Route.Duration));
+                Slit->Destroy();
+                Test.TestTrue(TEXT("Removing the test obstruction restores clearance"),
+                    Studio.ClearSegment(Frame,From,To,0.));
+                Test.AddInfo(FString::Printf(TEXT("Director gate PIE: actor=%d distance=%.2fm time=%.2fs"),
+                    Unit.Id,Route.Distance,Route.Duration));
+                return true;
+            }
+        }
+        return false;
+    }
+};
+}
 
 namespace
 {
@@ -14,7 +152,10 @@ class FVerifySnowfordDirector final : public IAutomationLatentCommand
     FAutomationTestBase& Test;
     double Deadline=FPlatformTime::Seconds()+20.;
     double PhaseStarted=0.;
+    double PhaseWorldStarted=0.;
     int32 Step=0;
+    bool bRecordedInitialTakeover=false;
+    bool bSawInitialMacro=false;
     FVector BeforeLocation=FVector::ZeroVector;
     FRotator BeforeRotation=FRotator::ZeroRotator;
     TWeakObjectPtr<AActor> SharedCamera;
@@ -54,28 +195,75 @@ public:
         switch(Step)
         {
         case 0:
+            Test.TestTrue(TEXT("A real Snowford corridor permits a two-layer move"),
+                SnowfordLens::FThresholdPIE::CheckDepth(Test,*PC,*Battle));
+            Test.TestTrue(TEXT("The staging solver can traverse a clear doorway in the Snowford world"),
+                SnowfordLens::FThresholdPIE::Check(Test,*PC,*Battle));
             if(Battle->IsDeploying())Battle->StartEncounter();
             Key(*PC,EKeys::RightMouseButton,IE_Pressed);
             Key(*PC,EKeys::RightMouseButton,IE_Released,0.f);
             Test.TestFalse(TEXT("Recent manual input keeps the director idle"),PC->IsAutoDirectorActive());
             PhaseStarted=Now;
+            PhaseWorldStarted=World->GetTimeSeconds();
             ++Step;
             break;
 
         case 1:
-            if(Now-PhaseStarted<3.2)return false;
-            // The latent command runs before the controller's tick on a
-            // frame. Give that tick a chance to pass the three-second idle
-            // threshold and install the first global composition.
-            if(!PC->IsAutoDirectorActive() || !PC->IsAutoDirectorShowingGlobal())
-                return false;
-            Test.TestTrue(TEXT("Director takes over after three idle seconds"),PC->IsAutoDirectorActive());
-            Test.TestTrue(TEXT("Director introduces the battle with a global view"),
-                PC->IsAutoDirectorShowingGlobal());
+            if(!PC->IsAutoDirectorActive())return false;
+            if(!bRecordedInitialTakeover)
+            {
+                bRecordedInitialTakeover=true;
+                Test.TestTrue(TEXT("Director takes over after three idle seconds"),
+                    World->GetTimeSeconds()-PhaseWorldStarted>=2.95);
+            }
+            if(!bSawInitialMacro)
+            {
+                FSnowfordDirectorDebug Opening;
+                const bool bHasOpening=PC->GetDirectorDebug(Opening);
+                bSawInitialMacro=bHasOpening && (PC->IsAutoDirectorShowingGlobal() ||
+                    Opening.Story.Contains(TEXT("C01")) || Opening.Story.Contains(TEXT("C02")));
+            }
+            if(!bSawInitialMacro || Now-PhaseStarted<3.2)return false;
+            Test.TestTrue(TEXT("Director introduces the battle with a macro composition"),bSawInitialMacro);
             Key(*PC,EKeys::MouseX,IE_Axis,12.f);
             PC->FlushPressedKeys();
             Test.TestTrue(TEXT("Cursor movement and focus cleanup do not reclaim the camera"),
                 PC->IsAutoDirectorActive());
+            if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug")))
+            {
+                FSnowfordDirectorDebug View;
+                Test.TestTrue(TEXT("Debug display available without trace"),PC->GetDirectorDebug(View));
+                Test.TestFalse(TEXT("Director has a live story heading"),View.Story.IsEmpty());
+                const int32 FirstPage=View.Page;
+                const float Stamp=View.BattleTime;
+                Key(*PC,EKeys::Insert,IE_Pressed);
+                for(int32 Page=0;Page<FSnowfordDirectorDebug::PageCount;++Page)
+                {
+                    Key(*PC,EKeys::PageDown,IE_Pressed);
+                    PC->GetDirectorDebug(View);
+                    Test.TestEqual(TEXT("Navigation wraps through every page"),View.Page,
+                        (FirstPage+Page+1)%FSnowfordDirectorDebug::PageCount);
+                    Test.TestTrue(TEXT("Frozen details belong to one frame"),
+                        View.bFrozen && View.BattleTime==Stamp && !View.Details.Lines.IsEmpty());
+                }
+                PC->SetDirectorScrollRange(5);
+                Key(*PC,EKeys::Right,IE_Pressed);
+                Key(*PC,EKeys::Down,IE_Pressed);
+                PC->GetDirectorDebug(View);
+                Test.TestEqual(TEXT("Scroll does not move the camera"),View.Scroll,3);
+                Test.TestTrue(TEXT("Frozen panel can move off the subject"),View.bRight);
+                Key(*PC,EKeys::Left,IE_Pressed);
+                Key(*PC,EKeys::PageUp,IE_Pressed);
+                Key(*PC,EKeys::End,IE_Pressed);
+                PC->GetDirectorDebug(View);
+                Test.TestTrue(TEXT("Compact mode retains the frozen heading"),View.bCompact && View.bFrozen && !View.Story.IsEmpty());
+                Key(*PC,EKeys::End,IE_Pressed);
+                Key(*PC,EKeys::Insert,IE_Pressed);
+                PC->GetDirectorDebug(View);
+                Test.TestTrue(TEXT("Unfreeze returns to live details without handoff"),
+                    !View.bFrozen && View.Scroll==0 && PC->IsAutoDirectorActive());
+                Key(*PC,EKeys::Insert,IE_Pressed);
+            }
             BeforeLocation=Camera->GetActorLocation();
             BeforeRotation=Camera->GetActorRotation();
             SharedCamera=Camera;
@@ -83,6 +271,11 @@ public:
             // tick must also preserve the pose; InputKey alone cannot test that.
             Key(*PC,EKeys::RightMouseButton,IE_Pressed);
             Test.TestFalse(TEXT("Manual camera input immediately returns control"),PC->IsAutoDirectorActive());
+            {
+                FSnowfordDirectorDebug View;
+                if(PC->GetDirectorDebug(View))
+                    Test.TestTrue(TEXT("Manual handoff clears the frozen story"),!View.bFrozen && View.Story.IsEmpty());
+            }
             Test.TestTrue(TEXT("Taking control preserves the current camera position"),
                 Camera->GetActorLocation().Equals(BeforeLocation,.01));
             Test.TestTrue(TEXT("Taking control preserves the current camera rotation"),
@@ -209,6 +402,9 @@ bool FSnowfordDirectorMotionTest::RunTest(const FString&)
             Covered+=Clock.MotionStep(1.f/FPS);
         }
         TestTrue(TEXT("Normal play keeps the authored two-second move"),FMath::Abs(Covered-2.f)<.04f);
+        Clock.StopMotion();
+        TestTrue(TEXT("A moving cut after a long hold inherits the established frame interval"),
+            FMath::Abs(Clock.MotionStep(1.f/FPS)-1.f/FPS)<.00001f);
         const float Hitch=Clock.MotionStep(.28f);
         TestTrue(TEXT("A single hitch is bounded even at a low frame rate"),Hitch<=1.f/12.f);
         if(FPS>=30)TestTrue(TEXT("Fast playback rejects a one-frame hitch"),Hitch<=.05001f);
@@ -282,6 +478,269 @@ bool FSnowfordDirectorMotionTest::RunTest(const FString&)
     const auto Manual=Director.DescribeShot();
     TestTrue(TEXT("Handoff clears the debug subjects"),
         Manual.Primary==INDEX_NONE && Manual.Secondary==INDEX_NONE && Manual.QuickIndex==0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSnowfordDirectorEditorialTest,"HOMG2.Snowford.DirectorEditorial",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+
+bool FSnowfordDirectorEditorialTest::RunTest(const FString&)
+{
+    using EKind=ESnowfordDirectorShot;
+    using FShot=FSnowfordDirector::FCandidate;
+    FSnowfordDirector D;
+    D.Reset();
+    FShot First;
+    First.Kind=EKind::Micro;
+    First.Intent=FSnowfordDirector::EIntent::Act;
+    First.Primary=0;
+    First.Secondary=1;
+    First.Key=1;
+    D.CommitThread(First,1.);
+    FShot Other=First;
+    Other.Primary=2;
+    Other.Secondary=3;
+    Other.Key=2;
+    TestFalse(TEXT("Same street is not evidence of the same exchange"),D.ContinuesEditorialThread(Other,2.));
+    D.CommitThread(Other,2.);
+    TestEqual(TEXT("New exchange replaces both roles"),D.EditorialThreadPrimary,2);
+    TestEqual(TEXT("Opponent is from the new exchange"),D.EditorialThreadSecondary,3);
+    TestFalse(TEXT("A former subject no longer connects unrelated action"),D.ContinuesEditorialThread(First,2.1));
+    FShot Wide;
+    const int32 Id=D.EditorialThread;
+    D.CommitThread(Wide,2.2);
+    TestEqual(TEXT("Wide insert preserves thread"),D.EditorialThread,Id);
+    TestFalse(TEXT("An old target key expires"),D.ContinuesEditorialThread(Other,20.));
+    D.MarkPlayerActivity(3.);
+    D.CommitThread(First,6.1);
+    TestTrue(TEXT("A handoff cannot reuse the previous thread number"),D.EditorialThread>Id);
+    D.Current=First;
+    D.bHasShot=true;
+    TArray<FCombatFighter> Units;
+    Units.SetNum(4);
+    for(int32 I=0;I<Units.Num();++I)
+    {
+        Units[I].Id=I;
+        Units[I].Team=I%2;
+        Units[I].Foot=FVector(I%2*18000.,I/2*150.,0.);
+    }
+    Units[1].RecordIncoming(0,6.f,true);
+    Units[3].RecordIncoming(2,6.f,false);
+    Units[0].Move=FVector(280.,0.,0.);
+    D.UpdateContacts(Units,6.1f);
+    TestEqual(TEXT("Parallel fire lanes remain distinct"),D.Contacts.Num(),2);
+    auto* Lane=D.FindContact(1,0);
+    if(!TestNotNull(TEXT("Incoming fire links back to the real shooter"),Lane))return false;
+    TestTrue(TEXT("Approach and rising fire are detected"),Lane->Closing>0.f && Lane->Trend>0.f);
+    FShot Reply=First;
+    Reply.Key=3;
+    Reply.Primary=1;
+    Reply.Secondary=0;
+    Reply.bFreshAction=true;
+    const auto NearBank=D.PoseFromCameraAndFocus(FVector(1000.,390.,400.),Units[0].Foot,52.f);
+    Reply.Pose=D.PoseFromCameraAndFocus(FVector(5000.,-1947.,3400.),Units[1].Foot,55.f);
+    TestTrue(TEXT("Reversing the roles cannot hide a cut across the lane"),
+        D.CrossesAxis(Units,First,Reply,NearBank));
+    TestFalse(TEXT("An unrelated lane has no shared screen axis"),
+        D.CrossesAxis(Units,Other,Reply,NearBank));
+    Reply.Pose=D.PoseFromCameraAndFocus(FVector(5000.,1947.,3400.),Units[1].Foot,55.f);
+    TestFalse(TEXT("A reply on the established side is allowed"),
+        D.CrossesAxis(Units,First,Reply,NearBank));
+    FShot Windup=Reply;
+    Windup.Kind=EKind::Ordnance;
+    Windup.Stage=1;
+    Windup.Pose=D.MakeGrenadeThrowPose(Units[1],Units[0].Foot,0);
+    const bool bFirstShoulderCrosses=D.CrossesAxis(Units,First,Windup,NearBank);
+    Windup.Pose=D.MakeGrenadeThrowPose(Units[1],Units[0].Foot,uint64(1)<<32);
+    TestTrue(TEXT("A throw across an established lane has a same-side shoulder"),
+        bFirstShoulderCrosses!=D.CrossesAxis(Units,First,Windup,NearBank));
+    TestFalse(TEXT("Unseen action does not authorize a reply"),D.IsReply(Units,Reply,6.1f));
+    D.ObserveEvidence(6.1f,.45f,true,true,true,false);
+    TestFalse(TEXT("A single hitch is not a read"),D.Viewer.bReadPair);
+    D.RecordCut(6.2);
+    for(int32 I=0;I<8;++I)D.ObserveEvidence(6.3f,.033f,true,false,false,false);
+    TestTrue(TEXT("A real hit can bridge the two ends of a distant lane"),D.IsReply(Units,Reply,6.3f));
+    TestFalse(TEXT("The hidden opponent was not established"),D.Viewer.bReadPair);
+    TestFalse(TEXT("A hidden outcome remains unresolved"),D.Viewer.bReadOutcome);
+    TestFalse(TEXT("A stale hit cannot authorize a reply"),D.IsReply(Units,Reply,9.f));
+    for(int32 I=0;I<8;++I)D.ObserveEvidence(6.6f,.033f,true,true,true,true);
+    TestTrue(TEXT("Both roles visible long enough establish geography"),D.Viewer.bReadPair && Lane->LastRead>=6.6f);
+    TestTrue(TEXT("Visible reaction closes the beat"),D.Viewer.bReadOutcome);
+    {
+        FSnowfordDirector Debug;
+        Debug.Reset();
+        Debug.bDebug=Debug.bActive=Debug.bHasShot=true;
+        Debug.Current=First;
+        Debug.TraceShotIndex=1;
+        Debug.CommitThread(First,1.);
+        Debug.RecordDebugBeat(1.f);
+        Debug.RecordDebugBeat(1.1f);
+        TestEqual(TEXT("Unchanged frames do not flood the timeline"),Debug.Diagnostics.Timeline.Num(),1);
+        Debug.Current.Stage=1;
+        Debug.Current.Kind=EKind::Ordnance;
+        Debug.Current.Intent=FSnowfordDirector::EIntent::Anticipate;
+        Debug.RecordDebugBeat(1.2f);
+        Debug.bSawRelease=true;
+        Debug.RecordDebugBeat(1.3f);
+        TestEqual(TEXT("A release is recorded even without a cut"),Debug.Diagnostics.Timeline.Num(),3);
+        TestEqual(TEXT("Debug roster resolves blue heavy"),Debug.SoldierName(14),FString(TEXT("蓝8")));
+        TestEqual(TEXT("Debug roster resolves red heavy"),Debug.SoldierName(15),FString(TEXT("红8")));
+        TArray<FSnowfordDirector::FRank> Ranks;
+        Ranks.SetNum(2);
+        const auto Ranked=D.SelectBest(7.,{First,Other},&Ranks);
+        TestEqual(TEXT("Showing scores does not change the winning shot"),Ranked.Key,D.SelectBest(7.,{First,Other}).Key);
+        const auto& Rank=Ranks[0];
+        TestTrue(TEXT("Score components reconcile with the selection"),
+            Rank.Score.IsSet() && FMath::IsNearlyEqual(First.Score+Rank.Pace+Rank.Story+Rank.Space-Rank.Repeat,Rank.Score.GetValue(),.001f));
+        Debug.MarkPlayerActivity(2.);
+        TestTrue(TEXT("Old timeline is not reused after handoff"),Debug.Diagnostics.Timeline.IsEmpty());
+    }
+    D.UpdateContacts(Units,10.f);
+    TestTrue(TEXT("Quiet lanes expire"),D.Contacts.IsEmpty());
+    D.bQuickShot=true;
+    Other.bFreshAction=true;
+    Other.Score=145.f;
+    TestFalse(TEXT("Quick cuts cannot jump to unrelated action nearby"),D.FindQuickCut({Other},10.).bValid);
+    FShot Rocket=Other;
+    Rocket.Kind=EKind::Ordnance;
+    Rocket.Stage=1;
+    D.CommitThread(Rocket,10.);
+    const int32 LaunchThread=D.EditorialThread;
+    Rocket.Stage=3;
+    Rocket.Secondary=INDEX_NONE;
+    D.CommitThread(Rocket,11.);
+    TestEqual(TEXT("A miss belongs to the launch"),D.EditorialThread,LaunchThread);
+    TestEqual(TEXT("A miss forgets the intended victim"),D.EditorialThreadSecondary,INDEX_NONE);
+    FSnowfordDirector Impact;
+    Impact.Current=Rocket;
+    Impact.ShotStarted=Impact.LastCut=11.;
+    Impact.ShotMotionDuration=1.15f;
+    for(int32 Frame=0;Frame<8;++Frame)Impact.ObserveEvidence(11.25f,.033f,true,false,false,true);
+    TestTrue(TEXT("The distant launcher is visible after a miss"),Impact.Viewer.Saw(Rocket.Primary));
+    TestTrue(TEXT("A miss still shows the initial blast"),Impact.ShouldHoldImpact(12.));
+    TestFalse(TEXT("The launcher cannot prolong an empty impact"),Impact.ShouldHoldImpact(12.2));
+    Impact.Current.bImpactSubject=true;
+    Impact.Current.Secondary=3;
+    Impact.Viewer={};
+    Impact.ShotMotionDuration=2.15f;
+    TestFalse(TEXT("An unseen victim cannot extend a visible explosion"),
+        Impact.ShouldHoldImpact(12.8));
+    for(int32 Frame=0;Frame<8;++Frame)Impact.ObserveEvidence(11.25f,.033f,false,true,false,true);
+    TestTrue(TEXT("The readable victim can finish the reaction"),Impact.ShouldHoldImpact(13.3));
+    Impact.ObserveEvidence(12.4f,.42f,false,false,false,false);
+    TestTrue(TEXT("One long frame cannot end a visible reaction"),Impact.ShouldHoldImpact(12.4));
+    Impact.ObserveEvidence(12.45f,.05f,false,true,false,true);
+    TestEqual(TEXT("A recovered reaction clears the gap"),Impact.Viewer.ReactionGap,0.f);
+    for(int32 Frame=0;Frame<5;++Frame)Impact.ObserveEvidence(12.6f,.033f,false,false,false,false);
+    TestFalse(TEXT("The blast alone cannot hold after the victim exits"),Impact.ShouldHoldImpact(12.6));
+    FShot Rescue=First;
+    Rescue.Kind=EKind::Rescue;
+    Rescue.Key=18;
+    Rescue.bReturn=true;
+    D.History.Add({Rescue.Key,8.,Rescue.Focus,INDEX_NONE,Id});
+    D.CommitThread(Rescue,11.5);
+    TestEqual(TEXT("An interrupted rescue keeps its own thread on return"),D.EditorialThread,Id);
+    D.bQuickShot=false;
+    D.ShotStarted=10.;
+    D.LastCut=10.;
+    D.PreviousCut=4.;
+    D.Viewer.VisibleA=D.Current.Primary;
+    TestTrue(TEXT("A rare release can be considered after a settled portrait"),D.CanFilmPreparation(11.1));
+    D.PreviousCut=8.;
+    TestFalse(TEXT("The short route is closed after two recent cuts"),D.CanFilmPreparation(11.1));
+    FSnowfordDirectorPose Reaction;
+    Reaction.FOV=64.f;
+    const FVector Origin=D.CameraLocation(Reaction);
+    const FVector FarBody=Origin+Reaction.Look.Vector()*13092.;
+    TestFalse(TEXT("A distant silhouette is not a readable reaction"),
+        D.DetailInRange(Reaction,FarBody,D.ReactionHalfWidth));
+    TestTrue(TEXT("A nearby reaction has enough image area"),
+        D.DetailInRange(Reaction,Origin+Reaction.Look.Vector()*2300.,D.ReactionHalfWidth));
+    TestFalse(TEXT("A subject behind the lens cannot be read"),
+        D.DetailInRange(Reaction,Origin-Reaction.Look.Vector()*2300.,D.ReactionHalfWidth));
+    Reaction.FOV=18.f;
+    TestTrue(TEXT("A long lens can resolve the same distant subject"),
+        D.DetailInRange(Reaction,FarBody,D.ReactionHalfWidth));
+    const FVector Thrower(-483.,2255.,110.);
+    const auto LaneView=D.PoseFromCameraAndFocus(FVector(1540.,1295.,1977.),Thrower,59.f);
+    TestTrue(TEXT("A firing lane can show where the soldier is"),
+        D.DetailInRange(LaneView,Thrower,D.ReactionHalfWidth));
+    TestFalse(TEXT("Retaining one fighter in a wide view does not show the throw"),
+        D.DetailInRange(LaneView,Thrower,D.WindupHalfWidth));
+    const auto ThrowView=D.PoseFromCameraAndFocus(FVector(-177.,2468.,195.),Thrower,54.f);
+    TestTrue(TEXT("The shoulder view resolves the throwing motion"),
+        D.DetailInRange(ThrowView,Thrower,D.WindupHalfWidth));
+    const FVector Wind(117.,-57.,0.);
+    FCombatBlast Plume;
+    Plume.Kind=ECombatPayload::RPG;
+    Plume.Owner=14;
+    Plume.StoryStamp=68.5f;
+    Plume.Origin=FVector(10717.,-814.,6.);
+    const FVector StreetLens(11424.,-896.,291.);
+    const FVector BehindBurst(10578.,-1227.,90.);
+    TestFalse(TEXT("The initial flash has not filled the street"),
+        D.PlumeBlocks(Plume,.1,Wind,StreetLens,BehindBurst));
+    TestFalse(TEXT("A victim at the edge is still visible just after impact"),
+        D.PlumeBlocks(Plume,.27,Wind,StreetLens,BehindBurst));
+    TestTrue(TEXT("The expanding cloud hides the far side of the street"),
+        D.PlumeBlocks(Plume,.60,Wind,StreetLens,BehindBurst));
+    TestTrue(TEXT("The moving victim remains behind the cloud"),
+        D.PlumeBlocks(Plume,1.58,Wind,StreetLens,FVector(10287.,-1164.,90.)));
+    TestTrue(TEXT("The next two-shot cannot look through the same cloud"),
+        D.PlumeBlocks(Plume,2.58,Wind,FVector(12792.,-257.,1525.),FVector(9996.,-1102.,90.)));
+    TestFalse(TEXT("Smoke behind the subject does not hide them"),
+        D.PlumeBlocks(Plume,1.,Wind,StreetLens,FVector(11330.,-885.,275.)));
+    TestFalse(TEXT("Smoke behind the camera does not hide the subject"),
+        D.PlumeBlocks(Plume,1.,Wind,StreetLens,FVector(12400.,-960.,360.)));
+    const uint64 OwnBlast=D.OrdnanceKey(Plume.Owner,Plume.Kind,Plume.StoryStamp);
+    const FVector Detonation=Plume.Origin+FVector(0,0,105.);
+    TestFalse(TEXT("An explosion cannot mask its own burst"),
+        D.PlumeBlocks(Plume,1.2,Wind,StreetLens,Detonation,OwnBlast));
+    Plume.Origin=FVector(-6249.,582.,38.);
+    const FVector HighLens(-4706.,726.,2673.);
+    TestFalse(TEXT("The runner leaves on the camera side of the cloud"),
+        D.PlumeBlocks(Plume,.17,Wind,HighLens,FVector(-6020.,422.,100.)));
+    TestFalse(TEXT("A grazing view preserves the escaping runner"),
+        D.PlumeBlocks(Plume,1.17,Wind,HighLens,FVector(-5738.,560.,100.)));
+    Plume.Origin=FVector(-5359.43,629.60,5.73);
+    const FVector LaunchLens(10478.,-2678.,6317.);
+    const FVector NextImpact(-8550.,960.,262.);
+    TestTrue(TEXT("A drifting older plume can obscure a new impact"),
+        D.PlumeBlocks(Plume,9.14,Wind,LaunchLens,NextImpact,OwnBlast+1));
+    TestFalse(TEXT("A dispersed plume no longer blocks the same sight line"),
+        D.PlumeBlocks(Plume,26.,Wind,LaunchLens,NextImpact));
+    Plume.Kind=ECombatPayload::Frag;
+    TestFalse(TEXT("The smaller grenade cloud clears this high sight line"),
+        D.PlumeBlocks(Plume,9.14,Wind,LaunchLens,NextImpact));
+    Plume.Kind=ECombatPayload::Smoke;
+    TestFalse(TEXT("Tactical smoke is checked only by the simulation"),
+        D.PlumeBlocks(Plume,9.14,Wind,LaunchLens,NextImpact));
+    Rocket.Stage=1;
+    Rocket.Intent=FSnowfordDirector::EIntent::React;
+    TestEqual(TEXT("An aborted shot is distinct from a launch"),FString(D.EditorialBeat(Rocket)),FString(TEXT("cancelled")));
+    FShot End;
+    End.Kind=EKind::Result;
+    D.CommitThread(End,12.);
+    TestEqual(TEXT("Result closes the action"),D.EditorialThread,0);
+
+    // Alternate long/short frames like the recorded 527 shoulder sequence.
+    // The projectile advances by the previous tick, the lens by this one.
+    float Progress=.15f,Measured=.15f,PreviousStep=.0167f;
+    double LastDistance=0.,LastSpeed=0.,PeakChange=0.;
+    for(int32 I=0;I<50;++I)
+    {
+        const float Step=I%2?.0167f:.029f;
+        Measured=FMath::Min(1.f,Measured+PreviousStep);
+        Progress=D.AdvanceDolly(Progress,Measured,Step,22500.f);
+        const double Distance=D.RocketTrackOffsetForProgress(Progress,.15f,FVector::ForwardVector,22500.f).X;
+        const double Speed=(Distance-LastDistance)/Step;
+        PeakChange=FMath::Max(PeakChange,FMath::Abs(Speed-LastSpeed));
+        PreviousStep=Step;
+        LastDistance=Distance;
+        LastSpeed=Speed;
+    }
+    TestTrue(TEXT("Alternating frames cannot make the lens lurch"),PeakChange<60.);
+    TestTrue(TEXT("The dolly settles at the end of the flight"),LastSpeed<.1 && LastDistance>0.);
     return true;
 }
 
@@ -590,6 +1049,8 @@ bool FSnowfordDirectorPacingTest::RunTest(const FString&)
     Salvo.LastRelease=12.;
     Salvo.ShotStarted=13.;
     Salvo.Current.Stage=3;
+    TestFalse(TEXT("An unseen hit cannot authorize a second shot"),Salvo.CanFilmPreparation(14.8));
+    Salvo.Viewer.bReadOutcome=true;
     TestFalse(TEXT("Protect the first impact"),Salvo.CanFilmPreparation(14.1));
     TestTrue(TEXT("A confirmed hit can lead back to the shooter"),Salvo.CanFilmPreparation(14.8));
     Salvo.InterruptedRescue=44;

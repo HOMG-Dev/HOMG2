@@ -163,6 +163,7 @@ bool ACombatBattleSimulation::ClearArc(const FCombatThrow& P) const
 void ACombatBattleSimulation::ReleaseProjectile(const FCombatThrow& P)
 {
     Projectiles.Add(P);
+    Witnesses.Payload(ECombatWitnessKind::Release,Time,P);
     if(bTrace && P.IsRocket())UE_LOG(LogCombat,Display,
         TEXT("rocket %.3f %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.5f"),
         Time,P.Owner,P.Start.X*.01,P.Start.Y*.01,P.Start.Z*.01,
@@ -207,6 +208,7 @@ void ACombatBattleSimulation::TickProjectiles()
         Projectiles.RemoveAt(I,1,EAllowShrinking::No);
         if(Landed.IsRocket() && !Impact)
         {
+            Witnesses.Payload(ECombatWitnessKind::Expired,Time,Landed);
             if(bTrace)UE_LOG(LogCombat,Display,TEXT("expired %.3f %d"),Time,Landed.Owner);
             continue;
         }

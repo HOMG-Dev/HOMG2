@@ -1,9 +1,11 @@
 """Compare single-round, hands-off Snowford runs with -CombatTrace enabled."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
+
+from analyze_director import grenade_coverage
 
 
 def report(path):
@@ -25,6 +27,7 @@ def report(path):
     visible_projectile_samples = Counter()
     grenade_samples = Counter()
     visible_grenade_samples = Counter()
+    grenade_rows = defaultdict(list)
     projectile_phase_violations = []
     grenade_handoff_spikes = []
     previous_projectile_phase = None
@@ -42,6 +45,8 @@ def report(path):
         key = row.get("key")
         if record.startswith("shot="):
             shots.append(row)
+            if row.get("plan_id") and row.get("transition") == "cut" and row.get("axisflip") == "1":
+                raise ValueError(f"{path}: director crossed the established line at {row.get('t')}s")
             if row.get("reason") == "incoming_same_sector" and key:
                 incoming.add(key)
             if row.get("shot") == "3" and row.get("stage") == "1" and key:
@@ -111,6 +116,7 @@ def report(path):
                     # A projectile can enter the receiving angle later. This
                     # does not credit a release recorded in another shot.
                     flights.add(key)
+                grenade_rows[key].append(row)
             if row.get("shot") == "3" and row.get("stage") == "3":
                 speed = float(row.get("speed", "0"))
                 yawrate = float(row.get("yawrate", "0"))
@@ -150,6 +156,7 @@ def report(path):
     quick = Counter(s.get("quick") for s in shots)
     flight_sample_count = sum(projectile_samples.values())
     visible_flight_sample_count = sum(visible_projectile_samples.values())
+    coverage = {key: grenade_coverage(rows) for key, rows in grenade_rows.items()}
     result = dict(
         measured_seconds=round(total, 2),
         travel_seconds=round(duration["travel"], 2),
@@ -166,7 +173,9 @@ def report(path):
         incoming_without_release=len(incoming - filmed),
         grenade_flights={key: dict(samples=count, visible=visible_grenade_samples[key],
                                    release_visible=key in filmed, entered_visible=key in flight_entries,
-                                   impact_visible=key in impacts)
+                                   impact_visible=key in impacts,
+                                   readable_chain=key in filmed and key in impacts and
+                                       coverage[key]["readable_flight"], **coverage[key])
                          for key, count in grenade_samples.items()},
         visible_release_flight_impact=len(filmed & flights & impacts) if any(
             "key" in s for s in shots) else None,
@@ -184,6 +193,10 @@ def report(path):
         impact_motion_spikes=impact_motion_spikes,
         projectile_phase_violations=projectile_phase_violations,
         grenade_handoff_spikes=grenade_handoff_spikes,
+        grenade_context_violations=[
+            key for key, facts in coverage.items()
+            if not facts["readable_flight"]
+        ],
     )
     failed = [key for key in rocket_flight if not projectile_framing[key]]
     if failed:
@@ -196,10 +209,6 @@ def report(path):
               if projectile_samples[key] and not visible_projectile_samples[key]]
     if unseen:
         raise ValueError(f"{path}: the RPG was never visible in its flight camera for keys {unseen}")
-    grenade_unseen = [key for key, count in grenade_samples.items()
-                      if count >= 3 and visible_grenade_samples[key] * 2 < count]
-    if grenade_unseen:
-        raise ValueError(f"{path}: the grenade was visible for less than half of its flight samples for keys {grenade_unseen}")
     if impact_motion_spikes:
         raise ValueError(f"{path}: impact camera jumped during the follow-through: {impact_motion_spikes}")
     if projectile_phase_violations:

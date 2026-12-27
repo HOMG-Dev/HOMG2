@@ -6,7 +6,9 @@ class ASnowfordController;
 class ACombatBattleSimulation;
 struct FCombatFighter;
 struct FCombatThrow;
+struct FCombatBlast;
 enum class ECombatPayload : uint8;
+namespace SnowfordLens {class FStudio;}
 
 /** The kind of story beat currently being filmed by the Snowford director. */
 enum class ESnowfordDirectorShot : uint8
@@ -32,9 +34,27 @@ enum class ESnowfordDirectorTransition : uint8
     HardCut
 };
 
+struct FSnowfordDebugPanel
+{
+    struct FLine { FString Text; bool bHeading; };
+    TArray<FLine> Lines;
+    void Add(FString Text) { Lines.Add({MoveTemp(Text),false}); }
+    void Heading(FString Text) { Lines.Add({MoveTemp(Text),true}); }
+};
+
 /** A read-only snapshot of the selected shot, including off-screen participants. */
 struct FSnowfordDirectorDebug
 {
+    static constexpr int32 PageCount=7;
+    int32 Page=0;
+    int32 Scroll=0;
+    bool bFrozen=false;
+    bool bCompact=false;
+    bool bRight=false;
+    float BattleTime=0.f;
+    FString Story;
+    FString PrimaryLabel,SecondaryLabel;
+    FSnowfordDebugPanel Details;
     const TCHAR* Scene=TEXT("手动运镜");
     const TCHAR* Move=TEXT("闲置 3 秒后接管");
     const TCHAR* PrimaryRole=TEXT("主拍");
@@ -72,15 +92,58 @@ public:
         float DeltaSeconds,double Now,bool bAllowed);
     bool IsActive() const {return bActive;}
     FSnowfordDirectorDebug DescribeShot() const;
+    FSnowfordDebugPanel DescribePage(int32 Page,double Now,const ACombatBattleSimulation& Battle) const;
     bool IsShowingGlobal() const {return bHasShot && Current.Kind==ESnowfordDirectorShot::Establishing;}
 
 private:
+    friend class SnowfordLens::FStudio;
+    TSharedPtr<SnowfordLens::FStudio> Studio;
+    TSharedPtr<SnowfordLens::FStudio> Rehearsal;
     friend class FSnowfordDirectorMotionTest;
     friend class FSnowfordDirectorPacingTest;
+    friend class FSnowfordDirectorEditorialTest;
+
+    // Chosen before looking for a lens. An exchange may need a two-shot
+    // first, then a shoulder, then a reaction from the other end of the lane.
+    enum class EIntent : uint8
+    {
+        Establish, Explain, Scale, Act, React, Anticipate, Follow, Impact, Rescue, Resolve
+    };
+
+    struct FContact
+    {
+        int32 Source=INDEX_NONE,Target=INDEX_NONE;
+        FVector Centre=FVector::ZeroVector;
+        float LastEvidence=-100.f,LastRead=-100.f,LastAction=-100.f,LastOutcome=-100.f;
+        float Heat=0.f,Trend=0.f,Confidence=0.f,Closing=0.f;
+        bool bIncoming=false,bFired=false,bAimed=false;
+        bool bPinned=false,bWithdrawal=false,bCounterfire=false,bCasualty=false;
+        bool Matches(int32 A,int32 B) const
+        {
+            return (A==Source && B==Target) || (A==Target && B==Source);
+        }
+    };
+    struct FViewer
+    {
+        float Primary=0.f,Secondary=0.f,Pair=0.f,Outcome=0.f,ReactionGap=0.f;
+        float LastContext=-100.f;
+        int32 VisibleA=INDEX_NONE,VisibleB=INDEX_NONE;
+        bool bReadPair=false,bReadOutcome=false;
+        bool Saw(int32 Id) const {return Id>=0 && (Id==VisibleA || Id==VisibleB);}
+    };
 
     struct FCandidate
     {
         ESnowfordDirectorShot Kind=ESnowfordDirectorShot::Establishing;
+        EIntent Intent=EIntent::Establish;
+        bool bContactFrame=false;
+        bool bShowsPair=false;
+        bool bVisualBridge=false;
+        bool bReply=false;
+        bool bNewInformation=false;
+        float Importance=0.f,Confidence=0.f;
+        // Signed distance of the validated slide along the firing lane.
+        double ContactTravel=0.;
         uint64 Key=0;
         uint8 Stage=0;
         float Score=0.f;
@@ -132,7 +195,34 @@ private:
         double At=0.;
         FVector Focus=FVector::ZeroVector;
         int32 LaneSubject=INDEX_NONE;
+        int32 Thread=0;
     };
+
+    struct FRank
+    {
+        const TCHAR* Rejection=nullptr;
+        TOptional<float> Quick,Score;
+        float Pace=0.f,Story=0.f,Space=0.f,Repeat=0.f;
+    };
+    struct FDiagnostics
+    {
+        FSnowfordDebugPanel Entry,Frame,Lens,Choices,Payload;
+        TArray<FString> Timeline;
+        FString Link,Reason,Decision,LastBeat;
+        double EntryAt=0.;
+        float DecisionTime=0.f;
+        int32 LastSequence=0;
+        bool bOutcome=false,bPair=false;
+    };
+    bool bDebug=false;
+    FDiagnostics Diagnostics;
+    static FString SoldierName(int32 Id);
+    const TCHAR* LiveBeat() const;
+    static const TCHAR* IntentName(EIntent Intent);
+    void RecordDebugBeat(float Time);
+    void RecordChoices(const TArray<FCandidate>& Candidates,const TArray<FRank>& Ranks,float Time);
+    void RecordPayload(const ACombatBattleSimulation& Battle);
+    const TCHAR* ThreadLink(const FCandidate& Shot,double Now) const;
 
     bool bActive=false;
     bool bHasShot=false;
@@ -141,7 +231,7 @@ private:
     double LastDecision=0.;
     double LastCut= -100.;
     double PreviousCut= -100.;
-    static bool CrossesAxis(const ACombatBattleSimulation& Battle,const FCandidate& Previous,
+    static bool CrossesAxis(const TArray<FCombatFighter>& Units,const FCandidate& Previous,
         const FCandidate& Next,const FSnowfordDirectorPose& From,
         float* OutFrom=nullptr,float* OutTo=nullptr);
     void RecordCut(double Now);
@@ -155,6 +245,30 @@ private:
     double LastDetail=0.;
     double LastShoulder=0.;
     double LastReframe= -100.;
+    int32 EditorialThread=0,NextEditorialThread=0;
+    uint64 EditorialAction=0;
+    double EditorialThreadLast= -100.;
+    int32 EditorialThreadPrimary=INDEX_NONE;
+    int32 EditorialThreadSecondary=INDEX_NONE;
+    TArray<FContact> Contacts;
+    float LastContactUpdate=-100.f;
+    FViewer Viewer;
+    void ClearEditorialState();
+    void CommitThread(const FCandidate& Shot,double Now);
+    void UpdateContacts(const TArray<FCombatFighter>& Units,float Time);
+    const FContact* FindContact(int32 A,int32 B) const;
+    void ObserveFrame(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        float DeltaSeconds);
+    void ObserveEvidence(float Time,float Step,bool bPrimary,bool bSecondary,bool bPair,bool bOutcome);
+    void PlanContact(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        double Now,TArray<FCandidate>& Out) const;
+    bool FrameContact(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        FCandidate& Shot) const;
+    bool PairReadable(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        const FCandidate& Shot,const FSnowfordDirectorPose& View) const;
+    void AssessCandidate(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        FCandidate& Shot) const;
+    bool IsReply(const TArray<FCombatFighter>& Units,const FCandidate& Shot,float Time) const;
     double LocalStarted=0.;
     double LastPreparationCheck= -100.;
     double LastPreparation= -100.;
@@ -197,6 +311,8 @@ private:
     FVector RocketTrackOffset=FVector::ZeroVector;
     float RocketTrackStartProgress=0.f;
     float RocketTrackProgress=0.f;
+    float RocketDollyProgress=0.f;
+    static float AdvanceDolly(float Progress,float Measured,float Step,float PathLength);
     bool bRocketLandingVisibleAtEntry=false;
     bool bRocketTrackFallback=false;
     static FVector LensAngles(const FSnowfordDirectorPose& Pose);
@@ -240,6 +356,18 @@ private:
     static bool RecentFall(const FCandidate& Shot,const FCombatFighter& Fighter,float Time);
     static double CrownOverlap(const FVector& Eye,const FVector& Target,const FVector& Centre,const FVector& Extent);
     static double CanopyRisk(const ASnowfordController& Controller,const FSnowfordDirectorPose& Pose,const FVector& Target);
+    static bool PlumeBlocks(const FCombatBlast& Blast,double Age,const FVector& Wind,
+        const FVector& Eye,const FVector& Point,uint64 FilmedBlast=0,bool bLensOnly=false);
+    static bool DebrisBlocks(const ACombatBattleSimulation& Battle,const FVector& Eye,const FVector& Point,
+        uint64 FilmedBlast=0,float Lead=0.f);
+    static bool BurstVisible(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        const FCandidate& Shot,const FSnowfordDirectorPose& View);
+    static bool DetailInRange(const FSnowfordDirectorPose& View,const FVector& Body,double MaxHalfWidth);
+    static constexpr double ReactionHalfWidth=3000.;
+    static constexpr double WindupHalfWidth=1250.;
+    static constexpr double ImpactSurfaceOffset=22.;
+    static bool ReactionReadable(const ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
+        const FSnowfordDirectorPose& View,const FVector& Body);
     static bool ClearOfTrail(const FVector& Eye,const FVector& Start,const FVector& End);
     static bool WaitingForClearance(const FCombatThrow& Rocket,float Time,float Fog);
     static float PairFOV(const FSnowfordDirectorPose& View,double Aspect,
@@ -253,6 +381,8 @@ private:
     static bool FollowDeparture(const FCandidate& Shot,const FCombatFighter& Primary);
     static bool BackblastBlocks(const ACombatBattleSimulation& Battle,
         const FVector& Eye,const FVector& Subject);
+    static bool ExhaustOccludes(const FVector& Breech,const FVector& Rear,const FVector& Wind,
+        float Age,const FVector& Eye,const FVector& Subject);
     bool FrameFireLane(const ASnowfordController& Controller,
         const ACombatBattleSimulation& Battle,FCandidate& Shot) const;
     static bool FrameRescue(const ASnowfordController& Controller,
@@ -260,10 +390,12 @@ private:
     bool ActionFinished(const ACombatBattleSimulation& Battle,double Age) const;
     float RescueEndAge=0.f;
     uint64 InterruptedRescue=0;
-    FCandidate FindQuickCut(const TArray<FCandidate>& Candidates,double Now) const;
+    FCandidate FindQuickCut(const TArray<FCandidate>& Candidates,double Now,TArray<FRank>* Ranks=nullptr) const;
     bool CanBeginQuickSequence(double Now) const;
     bool CanContinueQuickSequence(double Now) const;
     void EndQuickSequence(double Now);
+    float BurstHoldDuration() const;
+    bool ShouldHoldImpact(double Now) const;
     bool AdvanceOrdnance(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,double Now);
     static FSnowfordDirectorPose MakeArrivalPose(const FVector& Start,const FVector& End,
         const FVector& SourceCamera,bool bRocket);
@@ -274,7 +406,7 @@ private:
     FCandidate MakeCandidate(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
         ESnowfordDirectorShot Kind,float Score,uint64 Key,const FVector& Focus,
         const FVector& Secondary,int32 Primary,int32 SecondaryId,bool bUrgent,
-        float PredictedSeconds,bool bSingleSubject=false,uint8 Stage=0) const;
+        float PredictedSeconds,bool bSingleSubject=false,uint8 Stage=0,EIntent Intent=EIntent::Act) const;
     FSnowfordDirectorPose MakePose(ASnowfordController& Controller,
         ESnowfordDirectorShot Kind,const FVector& Focus,const FVector& Secondary,
         uint64 Key,int32 Storey) const;
@@ -295,8 +427,7 @@ private:
         const FVector& Foot,const FVector& Aim,double HeadHeight,uint64 Key) const;
     FSnowfordDirectorPose MakeSubjectRelationshipPose(const FCombatFighter& Subject,
         const FCombatFighter& Opponent,uint64 Key) const;
-    FCandidate SelectBest(ASnowfordController& Controller,ACombatBattleSimulation& Battle,
-        double Now,const TArray<FCandidate>& Candidates) const;
+    FCandidate SelectBest(double Now,const TArray<FCandidate>& Candidates,TArray<FRank>* Ranks=nullptr) const;
     bool ShouldBlockLocalHop(const FCandidate& Candidate,double Now) const;
     bool ShouldSwitch(const FCandidate& Candidate,double Now) const;
     void BeginCandidate(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
@@ -311,10 +442,11 @@ private:
         const FSnowfordDirectorPose& Pose) const;
     static bool SubjectVisible(const ASnowfordController& Controller,
         const ACombatBattleSimulation& Battle,const FSnowfordDirectorPose& Pose,
-        const FVector& Subject);
+        const FVector& Subject,uint64 FilmedBlast=0);
     static bool CameraHasGroundClearance(const ASnowfordController& Controller,const FVector& Camera);
     void UpdatePose(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         float DeltaSeconds);
+    void CaptureFrame(const ACombatBattleSimulation& Battle,float Step) const;
 	void TraceCamera(ASnowfordController& Controller,const ACombatBattleSimulation& Battle,
         float DeltaSeconds,const TCHAR* Phase,float Progress,
         bool bPathClear=true,bool bGroundClear=true);
@@ -328,6 +460,9 @@ private:
     static float ShotTransitionSeconds(ESnowfordDirectorShot Kind,float Distance);
     static bool IsMajorInterrupt(const FCandidate& Candidate);
     static bool SameSubject(const FCandidate& A,const FCandidate& B);
+    static const TCHAR* EditorialIntent(const FCandidate& Candidate);
+    static const TCHAR* EditorialBeat(const FCandidate& Candidate,bool bChinese=false);
+    bool ContinuesEditorialThread(const FCandidate& Candidate,double Now) const;
     static FVector CameraLocation(const FSnowfordDirectorPose& Pose);
     static FSnowfordDirectorPose PoseFromCameraAndFocus(const FVector& Camera,
         const FVector& Focus,float FOV);

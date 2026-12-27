@@ -129,7 +129,7 @@ def verify_viewport(gray, path):
         raise ValueError(f"Partial viewport in {path}. Re-record at native readback size.")
 
 
-def inspect(trace):
+def inspect(trace, include_images=True):
     import cv2
     import numpy as np
     result, images = [], []
@@ -153,6 +153,10 @@ def inspect(trace):
                    int(row["engineframe"]) != int(last_camera["engineframe"])+1)
                or gray.shape != previous.shape)
         sample = {k:float(row[k]) for k in ('t','dt','speed','yawvel','pitchvel','px','py','motion','fov')}
+        height, width = gray.shape
+        centre = gray[height//10:height-height//10, width//10:width-width//10]
+        sample['contrast'] = round(float(centre.std()), 3)
+        sample['texture'] = round(float(cv2.absdiff(centre[:, 1:], centre[:, :-1]).mean()), 3)
         sample.update({k:int(row[k]) for k in ('seq','cut','shot','stage','pvis','primary','secondary','comp')})
         release = releases.get(row.get('key'))
         at_release = bool(release and release["key"] not in shown and
@@ -183,10 +187,11 @@ def inspect(trace):
                                                   sample['pitchvel']-last['pitchvel']), 2)
         result.append(sample)
         previous, last_camera, last_index = gray, row, index
-        ok, jpg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 83])
-        if not ok:
-            raise ValueError(f"Cannot encode {path}")
-        images.append(base64.b64encode(jpg).decode('ascii'))
+        if include_images:
+            ok, jpg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 83])
+            if not ok:
+                raise ValueError(f"Cannot encode {path}")
+            images.append(base64.b64encode(jpg).decode('ascii'))
     if len(result) < 2:
         raise ValueError('Need consecutive frames. Enable -SnowfordDirectorTrace -SnowfordMotionWindows=5-16')
     mark_faults(result)
@@ -236,25 +241,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('log', type=Path)
     parser.add_argument('--out', type=Path, help='output directory, defaults to the log directory')
+    parser.add_argument('--csv-only', action='store_true', help='analyze all frames without embedding a copy of every image in HTML')
     args = parser.parse_args()
     import cv2
     cv2.setNumThreads(2)
-    rows, images = inspect(read_trace(args.log))
+    rows, images = inspect(read_trace(args.log), include_images=not args.csv_only)
     folder = args.out or args.log.parent
     folder.mkdir(exist_ok=True, parents=True)
     name = args.log.stem + '.motion'
-    with (folder / (name+'.csv')).open('w', newline='', encoding='utf-8-sig') as file:
+    output = folder / (name+'.csv')
+    with output.open('w', newline='', encoding='utf-8-sig') as file:
         table = csv.DictWriter(file, fieldnames=rows[0].keys())
         table.writeheader()
         table.writerows(rows)
-    template = Path(__file__).with_name('motion_viewer.html').read_text(encoding='utf-8')
-    page = folder / (name+'.html')
-    page.write_text(template.replace('/*DATA*/null', json.dumps([rows, images], separators=(',',':'))),
-                    encoding='utf-8')
+    if not args.csv_only:
+        template = Path(__file__).with_name('motion_viewer.html').read_text(encoding='utf-8')
+        output = folder / (name+'.html')
+        output.write_text(template.replace('/*DATA*/null', json.dumps([rows, images], separators=(',',':'))),
+                          encoding='utf-8')
     checked = [r for r in rows if r["cut_offset"] is not None]
     flagged = [(r["t"], r["cut_offset"]) for r in checked if r["cut_offset"]]
     print("cut alignment:", len(checked), "checked, review (time, offset in frames):", flagged)
-    print(page, len(rows), 'frames,', sum(r['gap'] for r in rows), 'segments,',
+    print(output, len(rows), 'frames,', sum(r['gap'] for r in rows), 'segments,',
           sum(r['flow'] is not None for r in rows), 'frame pairs with reliable tracks')
     for key in ('spike', 'sweep'):
         print(key, [round(r['t'], 3) for r in rows if r[key]])

@@ -46,6 +46,8 @@ public:
     float ProjectileAlpha() const {return bFinished?1.f:FMath::Clamp(Remainder/FixedStep,0.f,1.f);}
     float Obscuration(FVector A,FVector B) const;
     bool SpectatorCanSee(FVector A,FVector B) const;
+    const FCombatWitnessStream& SpectatorEvents() const {return Witnesses;}
+    const FCombatRouteProvider* SpectatorRoutes() const {return RouteProvider;}
     // Read-only terrain forecast. A moving actor may still intercept the real projectile.
     FVector PreviewLanding(const FCombatThrow& Live,TArray<FVector>* Path=nullptr) const;
     float Time=0;
@@ -63,6 +65,7 @@ public:
     bool HasIndoorPresence() const;
     void ResetEncounter();
     UCombatDestructionComponent* Structures() const {return Destruction;}
+    const UCombatEffectsComponent* PresentationEffects() const {return Effects;}
     // Only an active round accepts commands. Failed placement leaves the prior order intact.
     bool CanCommand(int32 Id,int32 Side) const;
     ECombatPlacement CheckGround(FVector Hit,FVector& Foot) const;
@@ -113,6 +116,7 @@ protected:
     const FCombatRouteProvider& RoutesRef() const { return *RouteProvider; }
 
 private:
+    FCombatWitnessStream Witnesses;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<UCombatEffectsComponent> Effects;
     FCombatRouteProvider* RouteProvider=nullptr;

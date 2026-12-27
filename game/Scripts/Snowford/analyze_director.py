@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 FIELD = re.compile(r"(?:^|\s)([A-Za-z_]\w*)=([^\s]+)")
+FRAME_TAG = re.compile(r"\[\s*(\d+)\]Log(?:Combat|Temp):")
 VECTOR2 = re.compile(r"focus=\((-?[\d.]+),(-?[\d.]+)\)")
 LOCAL_SHOTS = {"1", "2", "4", "6"}
 DETAIL_SHOTS = {"1", "2", "6"}
@@ -24,6 +25,10 @@ def failure_cause(row: dict[str, str]) -> str:
     if row.get("path") == "0":
         return "camera_path_blocked"
     if row.get("shot") == "3" and row.get("stage") == "2":
+        if grenade_person_context_visible(row):
+            return "grenade_context_visible"
+        if row.get("ordrocket") == "0":
+            return "grenade_context_not_visible"
         return "projectile_occluded" if row.get("ordfr") == "1" else "projectile_out_of_frame"
     if row.get("shot") == "3" and row.get("stage") == "3":
         return "impact_occluded" if row.get("focusfr") == "1" else "impact_out_of_frame"
@@ -47,6 +52,41 @@ def number(row: dict[str, str], key: str, default: float = 0.0) -> float:
         return float(row[key])
     except (KeyError, ValueError):
         return default
+
+
+def grenade_person_context_visible(row: dict[str, str]) -> bool:
+    if row.get("shot") != "3" or row.get("stage") != "2" or row.get("ordrocket") != "0":
+        return False
+    if row.get("path") == "0" or row.get("ground") == "0":
+        return False
+    thrower, receiver = (all(row.get(prefix + field) == "1" for field in ("vis", "fr", "los"))
+                         for prefix in ("p", "s"))
+    landing = row.get("landingvis") == "1"
+    return (receiver and landing) or (row.get("receiving") != "1" and thrower and (receiver or landing))
+
+
+def grenade_coverage(rows: list[dict[str, str]]) -> dict:
+    context = good = total = run = longest = 0.
+    previous = None
+    timed = all(number(row, "dt") > 0 for row in rows)
+    for row in rows:
+        step = number(row, "dt") if timed else 1.
+        total += step
+        people = grenade_person_context_visible(row)
+        context += int(people)
+        if (row.get("cut") == "1" or not previous or row.get("seq") != previous.get("seq") or
+                row.get("key") != previous.get("key") or
+                number(row, "t") - number(previous, "t") > max(.15, 1.5 * step)):
+            run = 0.
+        if (people or row.get("ordvis") == "1") and row.get("path") != "0" and row.get("ground") != "0":
+            good += step
+            run += min(.1, step) if timed else 1.
+            longest = max(longest, run)
+        else:
+            run = 0.
+        previous = row
+    return dict(visible_context_samples=int(context), readable_fraction=round(good / total, 4) if total else None,
+                readable_flight=total > 0 and good >= total * .5 and longest >= (.15999 if timed else 2))
 
 
 def percentile(values: list[float], q: float) -> float | None:
@@ -262,12 +302,17 @@ def read_trace(path):
             if "LogCombat: Display: release " in line:
                 fields = line.split("Display: release ", 1)[1].split()
                 if len(fields) >= 3 and fields[2] in ("rpg", "frag"):
-                    records["combat"].append(dict(t=fields[0], primary=fields[1], payload=fields[2]))
+                    launch = dict(t=fields[0], primary=fields[1], payload=fields[2])
+                    if stamp := FRAME_TAG.search(line):
+                        launch["frame_tag"] = stamp[1]
+                    records["combat"].append(launch)
             if "SnowfordDirector " not in line:
                 continue
             record = line.split("SnowfordDirector ", 1)[1].strip()
             label = "shot" if record.startswith("shot=") else record.partition(" ")[0]
             row = dict(FIELD.findall(record))
+            if label == "camera" and (stamp := FRAME_TAG.search(line)):
+                row["frame_tag"] = stamp[1]
             if label in ("capture", "motion_frame") and " file=" in record:
                 row["file"] = record.split(" file=", 1)[1]
             records[label].append(row)

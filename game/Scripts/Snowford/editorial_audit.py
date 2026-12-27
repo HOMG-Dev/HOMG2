@@ -24,13 +24,17 @@ from pathlib import Path
 from urllib.parse import quote
 
 
-from analyze_director import read_trace as parse_trace
+from analyze_director import grenade_coverage, grenade_person_context_visible, read_trace as parse_trace
 from review_motion import pair_frames
 
 
 VECTOR = re.compile(r"\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)")
 LOCAL_SHOTS = {"1", "2", "4", "6"}
 DETAIL_SHOTS = {"1", "2", "6"}
+LENS_V1_ENVELOPE = {
+    "reveal": (1., 5.), "push": (1.2, 6.), "run": (3.2, 10.),
+    "lift": (1.8, 6.), "district": (3.6, 12.), "join": (2.6, 10.),
+}
 
 
 def number(row: dict[str, str], key: str, default: float = 0.0) -> float:
@@ -151,27 +155,43 @@ def eye_jump(a, b):
 def edit_review(records, camera):
     # A story can change without changing angle. A rocket can also cut
     # twice while keeping the same story ID. Only cut=1 starts a new take.
-    shots = {r["seq"]: r for r in records.get("shot", []) if "seq" in r}
+    shots = defaultdict(list)
+    for shot in records.get("shot", []):
+        if "seq" in shot:
+            shots[shot["seq"]].append(shot)
+    plans = {(row["seq"], round(number(row, "t"), 4)): row for row in records.get("plan", [])
+             if "seq" in row and row.get("shadow") == "0" and row.get("cut") == "1"}
+    clocks = {(row["engineframe"], row["seq"]): number(row, "now") for row in records.get("evidence", [])
+              if row.get("shadow") == "0" and "now" in row and "engineframe" in row and "seq" in row}
     edits, ranges, takes = [], [], []
+    cut_times = []
     previous = None
     elapsed = 0.
     segment = 0
-    for row in camera:
+    for index, row in enumerate(camera):
         # A return from player control starts a new observation. The duration
         # and subject of the missing footage cannot be inferred.
         if previous is not None and not neighbors(previous, row):
             previous = None
             segment += 1
         seq = row.get("seq", "?")
-        shot = shots.get(seq, {})
         new_beat = previous is None or seq != previous.get("seq")
         cut = row.get("cut") == "1" and previous is not None
+        if cut:
+            cut_times.append((index, elapsed, clocks.get((row.get("engineframe"), seq))))
         if new_beat or cut:
+            entered = number(row, "t")
+            shot = next((item for item in reversed(shots.get(seq, [])) if number(item, "t") <= entered + .0051), {})
+            plan = plans.get((seq, round(entered, 4)))
+            if plan:
+                shot = next((item for item in shots.get(seq, []) if item.get("plan_id") == plan.get("plan_id")), {})
             transition = "cut" if cut else shot.get("transition", "unknown")
             reason = shot.get("reason", "unknown") if new_beat else (
                 "flight_angle" if row.get("stage") == "2" else
                 "impact_angle" if row.get("stage") == "3" else "internal_cut")
             start = number(row, "t")
+            if plan:
+                reason = plan["reason"]
             if previous is not None:
                 shared = subjects(previous) & subjects(row)
                 edits.append(dict(
@@ -210,7 +230,14 @@ def edit_review(records, camera):
     rapid_triplets = unrelated_triplets = 0
     for i in range(2, len(cuts)):
         first, last = cuts[i-2], cuts[i]
-        if last["segment"] != first["segment"] or last["offset"] - first["offset"] > 5.0001:
+        start_index, start_elapsed, start_clock = cut_times[i-2]
+        end_index, end_elapsed, end_clock = cut_times[i]
+        interval = end_elapsed - start_elapsed
+        precision = max(.00001, (end_index - start_index) * .0000005)
+        if start_clock is not None and end_clock is not None:
+            interval = end_clock - start_clock
+            precision = .00001
+        if last["segment"] != first["segment"] or interval >= 5. - precision - 1e-9:
             continue
         rapid_triplets += 1
         if not all(e["same_exchange"] for e in cuts[i-2:i+1]):
@@ -367,13 +394,15 @@ def composition_review(camera):
     def fraction(rows, key):
         return percent(duration(r for r in rows if r.get(key) == "1"), duration(rows)) if rows else 0.
 
-    return dict(stable_samples=len(stable), composition_visible_percent=fraction(measured, "comp"),
+    return dict(stable_samples=len(stable),
+                composition_visible_percent=fraction(measured, "comp") if measured else None,
                 focus_visible_percent=fraction(measured, "focusvis"),
-                local_composition_visible_percent=fraction(local, "comp"),
+                local_composition_visible_percent=fraction(local, "comp") if local else None,
                 local_primary_visible_percent=fraction(local, "pvis"),
                 detail_seconds=round(duration(r for r in measured if r.get("shot") in DETAIL_SHOTS), 3),
                 global_seconds=round(duration(r for r in measured if r.get("shot") in {"0", "5"}), 3),
-                empty_or_lost_seconds=round(duration(r for r in measured if r.get("comp") == "0"), 3),
+                empty_or_lost_seconds=round(duration(
+                    r for r in measured if r.get("comp") == "0"), 3),
                 edge_subject_percent=percent(duration(r for r in local if edge(r)), duration(local)),
                 paired_samples=len(pairs),
                 occluded_secondary_samples=sum(r.get("slos") == "0" for r in pairs),
@@ -414,6 +443,75 @@ def projected_diameter(row):
     return width * 1280 if width is not None else None
 
 
+def narrative_review(camera):
+    """Keep cut evidence separate from story tags, gaps and wide interludes."""
+    episodes = {}
+    previous = None
+    cut_count = same_thread_cuts = thread_switches = segment = 0
+    linked_visible = visible_known = 0
+    context_seconds = 0.
+    for row in camera:
+        if previous is not None and not neighbors(previous, row):
+            previous = None
+            segment += 1
+        thread = integer(row, "thread", 0)
+        if row.get("shot") in {"0", "5"}:
+            context_seconds += number(row, "dt")
+            previous = row
+            continue
+        if thread <= 0:
+            previous = None
+            segment += 1
+            continue
+        item = episodes.setdefault((segment, thread), {
+            "segment": segment, "thread": thread, "start": number(row, "t"),
+            "seconds": 0.0, "frames": 0, "intents": defaultdict(float),
+            "beats": defaultdict(float), "subjects": set(), "shots": set(),
+            "cuts": 0,
+        })
+        dt = number(row, "dt")
+        item["end"] = number(row, "t") + dt
+        item["seconds"] += dt
+        item["frames"] += 1
+        item["intents"][row.get("intent", "unknown")] += dt
+        item["beats"][row.get("beat", "unknown")] += dt
+        item["subjects"].update(subjects(row))
+        item["shots"].add(row.get("shot", "?"))
+        if (previous is not None and row.get("cut") == "1"
+                and previous.get("shot") not in {"0", "5"}):
+            item["cuts"] += 1
+            cut_count += 1
+            if thread == integer(previous, "thread"):
+                same_thread_cuts += 1
+                if all("pvis" in r and "svis" in r for r in (previous, row)):
+                    visible_known += 1
+                    linked_visible += bool(visible_people(previous) & visible_people(row))
+            else:
+                thread_switches += 1
+        previous = row
+
+    ordered = []
+    for item in episodes.values():
+        ordered.append({
+            "segment": item["segment"], "thread": item["thread"], "start": round(item["start"], 3),
+            "end": round(item["end"], 3), "seconds": round(item["seconds"], 3),
+            "frames": item["frames"], "intents": dict(sorted(item["intents"].items())),
+            "beats": dict(sorted(item["beats"].items())),
+            "subjects": sorted(item["subjects"]), "shots": sorted(item["shots"]),
+            "cuts": item["cuts"],
+        })
+    durations = [item["seconds"] for item in ordered]
+    return {
+        "thread_count": len(ordered), "thread_switches": thread_switches,
+        "comparable_cuts": cut_count, "context_seconds": round(context_seconds, 3),
+        "same_thread_cuts": same_thread_cuts, "same_thread_visibility_samples": visible_known,
+        "same_thread_visible_bridges": linked_visible if visible_known else None,
+        "same_thread_cut_rate_percent": round(100 * same_thread_cuts / cut_count, 1) if cut_count else None,
+        "thread_duration_p50_seconds": round(percentile(durations, .5), 3) if durations else 0.0,
+        "episodes": ordered,
+    }
+
+
 def flight_handoffs(camera):
     """Compare consecutive camera angles during a single tracked flight."""
     handoffs = []
@@ -452,8 +550,19 @@ def flight_handoffs(camera):
     return handoffs
 
 
+def victim_ids(row, field):
+    mask = integer(row, field)
+    if mask < 0:
+        return None
+    return [index for index in range(32) if mask & (1 << index)]
+
+
 def impact_review(records, camera, payloads):
     """Measure the applied view at each confirmed impact, including an early hit."""
+    proof = {row["engineframe"]: row for row in records.get("evidence", [])
+             if row.get("shadow") == "0" and "engineframe" in row}
+    outcomes = {row["event_uid"]: row for row in records.get("predicted_vs_observed", [])
+                if row.get("shadow") == "0" and row.get("payload") in {"rpg", "frag"} and row.get("event_uid")}
     first = {}
     for index, frame in enumerate(camera):
         if frame.get("shot") == "3" and frame.get("stage") == "3" and frame.get("key"):
@@ -467,7 +576,11 @@ def impact_review(records, camera, payloads):
         seen.add(key)
         t = number(event, "t")
         victim = integer(event, "victim")
+        uid = event.get("event_uid")
+        outcome = outcomes.get(uid, {})
         item = dict(t=t, key=key, payload=payloads.get(key), victim=victim, primary=event.get("primary"),
+                    event_uid=uid, aimed=integer(event, "aimed"), affected_ids=victim_ids(event, "affected"),
+                    observed_ids=victim_ids(outcome, "observed_victims"),
                     impact_cut=event.get("cut") == "1", scale_percent=None, burst_visible=None,
                     victim_visible_percent=None, victim_readable=None, observed_seconds=0.)
         result.append(item)
@@ -482,15 +595,23 @@ def impact_review(records, camera, payloads):
         if scale is not None:
             item["scale_percent"] = round(100 * scale, 3)
         item["burst_visible"] = {"0": False, "1": True}.get(frame.get("burstvis"))
-        if victim < 0:
+        if not 0 <= victim < 32:
             continue
         visible = elapsed = streak = longest = 0.
+        outcome_read = None
         for i in range(start, len(camera)):
             r = camera[i]
             if (r.get("key") != key or r.get("shot") != "3" or r.get("stage") != "3"
                     or integer(r, "secondary") != victim or r.get("svis") not in {"0", "1"}
                     or (i > start and not adjacent(camera[i - 1], r))):
                 break
+            if uid:
+                sample = proof.get(r.get("engineframe"), {})
+                if sample.get("event_uid") != uid or "observed_victims" not in sample:
+                    break
+                outcome_read = bool(outcome_read or integer(sample, "observed_victims", 0) & (1 << victim))
+            elif r.get("outcome_read") in {"0", "1"}:
+                outcome_read = bool(outcome_read or r["outcome_read"] == "1")
             step = min(number(r, "dt"), .6 - elapsed)
             elapsed += step
             if r["svis"] == "1":
@@ -503,9 +624,48 @@ def impact_review(records, camera, payloads):
                 break
         item["observed_seconds"] = round(elapsed, 4)
         item["victim_visible_percent"] = percent(visible, elapsed)
-        if longest >= .1999 or elapsed >= .5999:
-            item["victim_readable"] = longest >= .1999
+        read = longest >= .1999 if outcome_read is None else outcome_read
+        if read or elapsed >= .5999:
+            item["victim_readable"] = read
     return result
+
+
+def camera_chain(frames, actor, released):
+    lead = 0.
+    previous = None
+    last_ready = None
+    for row in reversed(frames):
+        if number(row, "t") >= released - .001:
+            continue
+        if (row.get("stage") != "1" or integer(row, "primary") != actor or row.get("pvis") != "1" or
+                number(row, "dt") <= 0 or number(row, "dt") >= .15):
+            break
+        if previous is None:
+            if released - number(row, "t") > .12:
+                break
+            last_ready = row
+        elif not adjacent(row, previous) or row.get("seq") != previous.get("seq"):
+            break
+        lead += min(.0834, number(row, "dt"))
+        previous = row
+        if row.get("cut") == "1":
+            break
+    continuous = last_ready is not None
+    visible = burst = False
+    previous = last_ready
+    for row in frames:
+        if number(row, "t") < released - .001:
+            continue
+        if not neighbors(previous, row) or not 0 < number(row, "dt") < .15:
+            continuous = False
+        if row.get("stage") == "3":
+            burst = row.get("burstvis") == "1"
+            break
+        if row.get("stage") == "2" and row.get("ordvis") == "1":
+            visible = True
+        previous = row
+    return dict(lead_seconds=round(lead, 4), camera_flight=visible, camera_burst=burst,
+                camera_chain=lead >= .28 - 1e-5 and continuous and visible and burst)
 
 
 def event_review(records, camera):
@@ -514,7 +674,10 @@ def event_review(records, camera):
     payloads = {r["key"]: r["payload"] for tag in ("flight", "release_in_frame")
                 for r in records.get(tag, []) if "key" in r and "payload" in r}
     flights = defaultdict(list)
+    takes = defaultdict(list)
     for r in camera:
+        if r.get("shot") == "3" and "key" in r:
+            takes[r["key"]].append(r)
         if r.get("stage") == "2" and r.get("shot") == "3" and "key" in r:
             flights[r["key"]].append(r)
             if r.get("ordrocket") in {"0", "1"}:
@@ -531,6 +694,10 @@ def event_review(records, camera):
         keys = {key for key, value in payloads.items() if value == kind}
         frames = [r for key in keys for r in flights[key]]
         seen = visible | {r["key"] for r in frames if r.get("ordvis") == "1"}
+        context_frames = [r for r in frames if kind == "frag" and grenade_person_context_visible(r)]
+        context_keys = {r["key"] for r in context_frames}
+        readable = ({key for key in keys if grenade_coverage(flights[key])["readable_flight"]}
+                    if kind == "frag" else seen)
         measured = [(row, size) for row in frames if (size := projected_diameter(row)) is not None]
         measured_seconds = duration(row for row, _ in measured)
         tiny_seconds = duration(row for row, size in measured if size < 1.)
@@ -540,7 +707,10 @@ def event_review(records, camera):
                     combat_releases=actual[kind] if records.get("combat") else None,
                     visible_releases=len(keys & releases), flight_events=len(keys & (entered | set(flights))),
                     visible_flights=len(keys & seen), visible_impacts=len(keys & impacts),
-                    complete=len(keys & releases & seen & impacts),
+                    context_visible_flights=len(keys & context_keys),
+                    context_samples=len(context_frames), context_seconds=round(duration(context_frames), 4),
+                    readable_flights=len(keys & readable),
+                    complete=len(keys & releases & (readable if kind == "frag" else seen) & impacts),
                     visible_percent=percent(duration(r for r in frames if r.get("ordvis") == "1"), duration(frames)),
                     fallback_events=len(keys & fallback))
 
@@ -548,19 +718,40 @@ def event_review(records, camera):
     # simulation time. Never match a later projectile by shooter alone.
     # The preparation window describes concurrent camera activity only.
     filmed = list(records.get("release_in_frame", []))
+    tagged = defaultdict(list)
+    for index, frame in enumerate(camera):
+        if frame.get("frame_tag") and "engineframe" in frame and "t" in frame:
+            tagged[frame["frame_tag"]].append((index, frame))
     seen = visible | {r["key"] for rows in flights.values() for r in rows if r.get("ordvis") == "1"}
     launches = []
+    windups = defaultdict(list)
+    for row in records.get("proposal", []):
+        if row.get("shadow") == "0" and row.get("choice") == "cut" and row.get("event") in ("fragReady", "rpgReady"):
+            windups[row.get("question_id")].append(row)
+    outcomes = [row for row in records.get("predicted_vs_observed", []) if row.get("shadow") == "0" and
+                row.get("cancel") != "1" and number(row, "release", -1.) >= 0]
     for launch in records.get("combat", []):
         kind = launch.get("payload")
         if kind not in {"rpg", "frag"}:
             continue
         t = number(launch, "t")
         actor = integer(launch, "primary")
+        same_tick = [(index, frame) for index, frame in tagged.get(launch.get("frame_tag"), [])
+                     if abs(number(frame, "t") - t) <= .26]
+        sample, view = same_tick[0] if len(same_tick) == 1 else (None, {})
         matching = [row for row in filmed if actor >= 0 and integer(row, "primary") == actor and
                     row.get("payload") == kind and abs(number(row, "t")-t) <= .006]
         key = matching[0].get("key") if len(matching) == 1 else None
         if key:
             filmed.remove(matching[0])
+        ended = [row for row in outcomes if actor >= 0 and integer(row, "source") == actor and
+                 row.get("payload") == kind and abs(number(row, "release") - t) <= .006]
+        outcome = ended[0] if len(ended) == 1 else {}
+        uid = outcome.get("event_uid")
+        if not uid and len(matching) == 1:
+            uid = matching[0].get("event_uid")
+        votes = Counter(row.get("reject", "unknown") for row in windups.get(uid, []) if uid)
+        subject_frames = takes.get(key, []) if key else []
         before = [row for row in camera if t-.85 <= number(row, "t") < t-.28]
         if not before:
             context = "没有准备期记录"
@@ -576,15 +767,25 @@ def event_review(records, camera):
             context = "刚切换机位"
         else:
             context = "普通留镜"
-        launches.append(dict(t=t, primary=actor, payload=kind, key=key,
+        launches.append(dict(t=t, primary=actor, payload=kind, key=key, event_uid=uid,
+                             release_sample=sample, release_engineframe=view.get("engineframe"),
+                             release_camera_t=number(view, "t") if view else None,
+                             aimed=integer(outcome, "aimed"), affected_ids=victim_ids(outcome, "affected"),
+                             observed_ids=victim_ids(outcome, "observed_victims"),
+                             windup_cuts=dict(votes), **camera_chain(subject_frames, actor, t),
                              release_visible=key in releases, flight_visible=key in seen,
                              impact_visible=key in impacts, context=context))
+
+    def counts(kind):
+        rows = [launch for launch in launches if launch["payload"] == kind]
+        return dict(**coverage(kind), camera_leads=sum(row["lead_seconds"] >= .28 for row in rows),
+                    camera_chains=sum(row["camera_chain"] for row in rows))
 
     small = occurrences(camera, lambda r: (diameter := projected_diameter(r)) is not None and
                         diameter < 1., .2)
     handoffs = flight_handoffs(camera)
     hits = impact_review(records, camera, payloads)
-    return dict(rpg=coverage("rpg"), frag=coverage("frag"), launches=launches, small_projectiles=small,
+    return dict(rpg=counts("rpg"), frag=counts("frag"), launches=launches, small_projectiles=small,
                 impacts=hits,
                 distant_hits=[h for h in hits if h["victim"] >= 0 and h["scale_percent"] is not None
                               and h["scale_percent"] < 3.],
@@ -592,7 +793,8 @@ def event_review(records, camera):
                 handoffs=handoffs,
                 handoff_jumps=[h for h in handoffs if (h["projectile_shift_widths"] or 0.) >= .4],
                 flight_losses=occurrences(camera, lambda r: r.get("stage") == "2" and
-                    r.get("shot") == "3" and r.get("ordvis") == "0", .15))
+                    r.get("shot") == "3" and r.get("ordvis") == "0" and
+                    not grenade_person_context_visible(r), .15))
 
 
 # Each finding has a time, not just a count. Times are simulation seconds.
@@ -614,7 +816,7 @@ ISSUES = (
     ("pair", "partner_losses", "info", "双人镜头副主体不可见"),
     ("distant_hit", "distant_hits", "info", "受击处 1.8 米参考宽度不足画宽 3%"),
     ("hidden_victim", "hidden_victims", "info", "命中后前 0.6 秒内受击者未连续可见 0.2 秒"),
-    ("projectile", "flight_losses", "warn", "弹体持续不可见"),
+    ("projectile", "flight_losses", "warn", "RPG 弹体不可见，或手雷与相关人物上下文均不可见"),
     ("handoff_jump", "handoff_jumps", "info", "飞行交接时弹体位置变化达到画宽四成"),
     ("small_projectile", "small_projectiles", "info", "弹体估计直径不足 1 像素，复看尾迹与落点"),
 )
@@ -645,6 +847,149 @@ def build_findings(*groups):
     return sorted(findings, key=lambda x: x["t"])
 
 
+def photography_review(records, camera):
+    evidence = {row["engineframe"]: row for row in records.get("evidence", [])
+                if row.get("shadow") == "0" and "engineframe" in row}
+    if not evidence:
+        return None
+    plan_rows = [row for row in records.get("plan", []) if row.get("shadow") == "0"]
+    moments = {(row.get("seq"), number(row, "t")): row for row in plan_rows if row.get("cut") == "1"}
+    actions = Counter()
+    holds = Counter()
+    warnings = []
+    hard = []
+    lost = []
+    lost_at = None
+    lost_duration = rest_seconds = active_proof = 0.
+    continuous_steps = 0
+    acceleration_peaks = []
+    jerk_peaks = []
+    profile = None
+    max_acceleration = 0.
+    checked = set()
+    previous = None
+    over_limit = []
+    gaps = matched = 0
+    travel = readable = covered = peak = 0.
+    for frame in camera:
+        row = evidence.get(frame.get("engineframe"))
+        if not row or row.get("seq") != frame.get("seq"):
+            gaps += 1
+            previous = None
+            continue
+        matched += 1
+        step = number(frame, "dt")
+        at = number(row, "t")
+        now = number(row, "now", at)
+        contiguous = neighbors(previous, frame)
+        if not contiguous:
+            hard.clear()
+            lost_at = None
+        if contiguous and row.get("cut") != "1" and number(row, "speed", -1.) >= 0 and 0 < step < .15:
+            continuous_steps += 1
+        else:
+            continuous_steps = 0
+            profile = None
+        if row.get("motion") != "hold":
+            profile = row.get("motion")
+        accel_limit, jerk_limit = LENS_V1_ENVELOPE.get(profile, (4.5, math.inf))
+        if continuous_steps >= 2 and number(row, "accel", -1.) >= 0:
+            accel = number(row, "accel")
+            max_acceleration = max(max_acceleration, accel)
+            if accel > accel_limit * 1.02:
+                acceleration_peaks.append(dict(t=at, sequence=row["seq"], acceleration=accel,
+                                               event=row.get("event"), motion=profile, limit=accel_limit))
+                warnings.append(dict(**acceleration_peaks[-1], kind="lens_acceleration", level="warn",
+                                     message=f"未切镜时加速度达到 {accel:.2f} m/s²，检查轨道急停或续走"))
+        if continuous_steps >= 3 and number(row, "jerk", -1.) > jerk_limit * 1.02:
+            jerk = number(row, "jerk")
+            jerk_peaks.append(dict(t=at, sequence=row["seq"], jerk=jerk, event=row.get("event"),
+                                   motion=profile, limit=jerk_limit))
+            warnings.append(dict(**jerk_peaks[-1], kind="lens_jerk", level="warn",
+                                 message=f"轨道加加速度 {jerk:.2f} m/s³ 超出 {profile} 档，复查制动"))
+        previous = frame
+        if row.get("cut") == "1":
+            lost_at = None
+            plan = moments.get((row["seq"], at), {})
+            if plan.get("opening") == "1":
+                hard.clear()
+            else:
+                hard = [last for last in hard if now - last < 4.99999]
+                hard.append(now)
+                if len(hard) > 2:
+                    reason = plan.get("safety_basis")
+                    valid_recovery = plan.get("recovery") == "1" and (
+                        reason == "collision" or (reason == "lost" and number(plan, "lost_before") >= .3499))
+                    exception = valid_recovery or plan.get("event") == "finish"
+                    over_limit.append(dict(t=at, sequence=row["seq"], exception=exception, count=len(hard),
+                                           basis=reason, lost_before=number(plan, "lost_before", -1)))
+                    if not exception:
+                        warnings.append(dict(t=at, kind="excess_cut", level="warn", message="五秒内超过两切，无安全或结算依据"))
+        motion = row.get("motion", "unknown")
+        actions[motion] += step
+        holds[row.get("card", "unknown")] += step
+        if row.get("valid") == "1":
+            readable += step
+            if row.get("event") != "rest":
+                active_proof += step
+        if row.get("event") == "rest":
+            rest_seconds += step
+        affected = integer(row, "affected", 0)
+        eligible = integer(row, "eligible_victims", affected)
+        if integer(row, "observed_victims", 0) & ~affected or eligible & ~affected:
+            key = ("false_outcome_frame", row.get("question_id", row.get("seq")))
+            if key not in checked:
+                checked.add(key)
+                warnings.append(dict(t=at, kind="false_outcome_frame", level="warn",
+                                     message="逐帧读数把实际名单外的人记为受击者"))
+        if integer(row, "victim_frame", 0) & ~eligible:
+            key = ("stale_outcome_frame", row.get("question_id", row.get("seq")))
+            if key not in checked:
+                checked.add(key)
+                warnings.append(dict(t=at, kind="stale_outcome_frame", level="warn",
+                                     message="当帧受击读数不属于该事件仍可确认的伤者，检查后续命中或救起"))
+        if number(row, "lost") <= 0:
+            lost_at = None
+            covered += step
+        else:
+            if lost_at is None:
+                lost_at = at
+                lost_duration = 0.
+            before = lost_duration
+            lost_duration += step
+            if before + 1e-6 < .35 <= lost_duration + 1e-6:
+                lost.append(dict(t=lost_at, sequence=row["seq"], event=row.get("event"), card=row.get("card")))
+        if row.get("cut") != "1" and number(row, "speed") >= 0:
+            travel += number(row, "speed") * step
+            peak = max(peak, number(row, "static_ref_flow"))
+            if number(row, "rig_error") > 6. or number(row, "angle_error") > .4:
+                warnings.append(dict(t=at, kind="rig_adjusted", level="warn", message="实机位姿偏离预期，核对纠障"))
+    outcomes = Counter()
+    for row in records.get("predicted_vs_observed", []):
+        if row.get("shadow") != "0":
+            continue
+        observed = integer(row, "observed_victims", 0)
+        if observed & ~integer(row, "affected", 0):
+            warnings.append(dict(t=number(row, "t"), kind="false_outcome", level="warn", message="画面确认名单超出了实际受击者"))
+        if row.get("cancel") == "1" and (row.get("visible") == "1" or row.get("flight_cut") == "1"):
+            warnings.append(dict(t=number(row, "t"), kind="false_release", level="warn", message="取消的投掷被计为真实出手"))
+        if row.get("selected") == "1":
+            outcomes[row.get("result", "unknown")] += 1
+    for item in lost:
+        warnings.append(dict(**item, kind="lost_action", level="warn", message="主要动作和有效参照连续丢失超过 0.35 秒"))
+    total = sum(actions.values())
+    return dict(matched_frames=matched, missing_frames=gaps,
+                card_seconds={key: round(value, 3) for key, value in holds.items()},
+                motion_seconds={key: round(value, 3) for key, value in actions.items()},
+                moving_seconds=round(total-actions["hold"]-actions["unknown"], 3),
+                rest_seconds=round(rest_seconds, 3), active_proof_percent=percent(active_proof, total-rest_seconds),
+                distance_m=round(travel, 3), peak_anchor_flow=round(peak, 4),
+                peak_acceleration=round(max_acceleration, 4), acceleration_peaks=acceleration_peaks,
+                jerk_peaks=jerk_peaks,
+                proof_percent=percent(readable, total), context_percent=percent(covered, total),
+                lost_actions=lost, excess_cuts=over_limit, selected_outcomes=dict(outcomes), findings=warnings)
+
+
 def audit(path: Path) -> dict:
     records = parse_trace(path)
     camera = timed_rows(records)
@@ -654,7 +999,12 @@ def audit(path: Path) -> dict:
     motion = motion_review(camera)
     composition = composition_review(camera)
     events = event_review(records, camera)
+    narrative = narrative_review(camera)
     findings = build_findings(edits, motion, composition, events)
+    photography = photography_review(records, camera)
+    if photography:
+        findings.extend(photography["findings"])
+        findings.sort(key=lambda item: item["t"])
     return {
         "file": str(path),
         "duration_seconds": round(sum(number(row, "dt") for row in camera), 3),
@@ -662,6 +1012,8 @@ def audit(path: Path) -> dict:
         "motion": motion,
         "composition": composition,
         "events": events,
+        "narrative": narrative,
+        "photography": photography,
         "findings": findings,
     }
 
@@ -681,7 +1033,9 @@ def write_csv(report, destination):
                "projectile_shift_widths", "hidden_before_seconds", "entry_visible",
                "victim", "impact_cut", "scale_percent", "burst_visible", "victim_visible_percent",
                "victim_readable", "observed_seconds", "partner_fire",
-               "subject_spread", "partner_spread", "payload", "key", "release_visible", "flight_visible", "impact_visible", "context"]
+               "subject_spread", "partner_spread", "payload", "key", "release_visible", "flight_visible", "impact_visible", "context",
+               "event_uid", "aimed", "affected_ids", "observed_ids", "windup_cuts", "lead_seconds",
+               "camera_flight", "camera_burst", "camera_chain", "release_engineframe", "release_camera_t"]
     with destination.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
@@ -709,7 +1063,8 @@ def review_data(report, directory):
                        number(r, "sx"), number(r, "sy"), integer(r, "svis"),
                        number(r, "ordx"), number(r, "ordy"), integer(r, "ordvis"),
                        r.get("phase"), images.get(id(r)),
-                       round(size, 2) if (size := projected_diameter(r)) is not None else None])
+                       round(size, 2) if (size := projected_diameter(r)) is not None else None,
+                       integer(r, "thread", 0), r.get("intent", "unknown"), r.get("beat", "unknown")])
         offset += number(r, "dt")
     return dict(report, file=Path(report["file"]).stem, frames=frames, image_count=len(images))
 
@@ -726,17 +1081,35 @@ def print_report(report: dict) -> None:
     motion = report["motion"]
     composition = report["composition"]
     events = report["events"]
+    def shown(value, digits=1):
+        return "—" if value is None else f"{value:.{digits}f}"
     print(f"\n{report['file']}")
+    if summary := report.get("photography"):
+        beyond = summary["excess_cuts"]
+        print(f"  摄影 v1 匹配 {summary['matched_frames']} 帧，缺 {summary['missing_frames']} 帧，"
+              f"运动 {summary['moving_seconds']:.2f}s / {summary['distance_m']:.2f}m，"
+              f"加速度峰值 {summary['peak_acceleration']:.2f}m/s²，超加速度 {len(summary['acceleration_peaks'])} 帧，"
+              f"超加加速度 {len(summary['jerk_peaks'])} 帧，"
+              f"所需事实齐全 {shown(summary['proof_percent'])}%，留镜观察 {summary['rest_seconds']:.2f}s，"
+              f"非留镜时事实齐全 {shown(summary['active_proof_percent'])}%，有可读参照 {shown(summary['context_percent'])}%，"
+              f"五秒超限 {len(beyond)} 次（无依据 {sum(not item['exception'] for item in beyond)} 次）")
     print(f"  时长 {report['duration_seconds']:.1f}s，切镜 {edits['hard_cut_count']} 次，"
           f"重构图 {edits['reframe_count']} 次，五秒三切 {edits['rapid_triplets']} 组，"
           f"其中含无关联切换 {edits['unrelated_triplets']} 组，每分钟切镜 {edits['hard_cuts_per_minute']:.1f} 次，"
           f"中位镜头间隔 {edits['median_edit_interval']:.2f}s")
     print(f"  直切保留可见人物 {edits['visible_bridges']}/{edits['hard_cut_count']}，"
           f"局部镜头切入待复查 {len(edits['delayed_acquisition'])}/{len(edits['acquisition'])}")
-    print(f"  构图有效 {composition['composition_visible_percent']:.1f}%，"
-          f"局部有效 {composition['local_composition_visible_percent']:.1f}%，"
-          f"细节 {composition['detail_seconds']:.1f}s，全局 {composition['global_seconds']:.1f}s，"
-          f"丢失 {composition['empty_or_lost_seconds']:.2f}s")
+    narrative = report["narrative"]
+    rate = "—" if narrative["same_thread_cut_rate_percent"] is None else f"{narrative['same_thread_cut_rate_percent']:.1f}%"
+    print(f"  故事线 {narrative['thread_count']} 条，线内切换占比 {rate}，"
+          f"线长中位数 {narrative['thread_duration_p50_seconds']:.1f}s")
+    if narrative["same_thread_visibility_samples"]:
+        print(f"  线内直切保留可见人物 {narrative['same_thread_visible_bridges']}/"
+              f"{narrative['same_thread_visibility_samples']}")
+    print(f"  构图有效 {shown(composition['composition_visible_percent'])}%，"
+          f"局部有效 {shown(composition['local_composition_visible_percent'])}%，"
+          f"细节 {shown(composition['detail_seconds'])}s，全局 {shown(composition['global_seconds'])}s，"
+          f"丢失 {shown(composition['empty_or_lost_seconds'], 2)}s")
     print(f"  运动速度 p50/p95/max {motion['speed_cm_s']['p50']:.0f}/"
           f"{motion['speed_cm_s']['p95']:.0f}/{motion['speed_cm_s']['max']:.0f} cm/s，"
           f"速度突变 {len(motion['speed_jumps'])}，转向突变 {len(motion['angular_jumps'])}，"
@@ -745,9 +1118,16 @@ def print_report(report: dict) -> None:
         counts = events[key]
         total = counts["combat_releases"] if counts["combat_releases"] is not None else "—"
         visible = "—" if counts["visible_percent"] is None else f"{counts['visible_percent']}%"
+        chain = "可读链路" if key == "frag" else "完整链路"
+        if counts["combat_releases"]:
+            print(f"  {label} 同口径几何对照：出手前连续见人 {counts['camera_leads']}/{total}，"
+                  f"三段均在画面 {counts['camera_chains']}/{total}（不证明手势和战果）")
         print(f"  {label} 可见发射 {counts['visible_releases']}/{total}，"
-              f"拍到飞行 {counts['flight_events']}，完整链路 {counts['complete']}，"
+              f"拍到飞行 {counts['flight_events']}，{chain} {counts['complete']}，"
               f"弹体可见率 {visible}，回退 {counts['fallback_events']} 次")
+        if key == "frag":
+            print(f"    投手/接收侧上下文 {counts['context_visible_flights']} 个事件、"
+                  f"{counts['context_seconds']:.2f}s；不要求追满弹体")
         if counts["scale_samples"]:
             print(f"    可见飞行中估计直径不足 1 像素的时长占比 {counts['subpixel_percent']}%（按画宽 1280 估算）")
     print(f"  飞行中换机位 {len(events['handoffs'])} 次，"
