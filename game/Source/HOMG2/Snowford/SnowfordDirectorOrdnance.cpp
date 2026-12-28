@@ -74,7 +74,8 @@ bool FSnowfordDirector::ClearOfTrail(const FVector& Eye,const FVector& Start,con
 bool FSnowfordDirector::PlumeBlocks(const FCombatBlast& Blast,double Age,const FVector& Wind,
     const FVector& Eye,const FVector& Point,uint64 FilmedBlast,bool bLensOnly)
 {
-    const double DenseUntil=Blast.Lifetime()*.5;
+    // Approximate the cloud only for the original camera and non-rendering runs.
+    const double DenseUntil=FCombatBlast::MaximumLifetime;
     if(Age<=.14 || Age>=DenseUntil || Blast.Kind==ECombatPayload::Smoke)return false;
     if(FilmedBlast && FilmedBlast==OrdnanceKey(Blast.Owner,Blast.Kind,Blast.StoryStamp))return false;
     const double Scale=Blast.Kind==ECombatPayload::RPG?1.:.58;
@@ -104,7 +105,7 @@ bool FSnowfordDirector::DebrisBlocks(const ACombatBattleSimulation& Battle,
 {
     return Battle.Blasts.ContainsByPredicate([&](const FCombatBlast& Blast)
     {
-        return PlumeBlocks(Blast,Battle.Time-Blast.Born+Lead,Battle.Wind,Eye,Point,FilmedBlast);
+        return PlumeBlocks(Blast,Battle.EffectsTime()-Blast.Born+Lead,Battle.Wind,Eye,Point,FilmedBlast);
     });
 }
 

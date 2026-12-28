@@ -9,10 +9,10 @@ bool FSnowfordDirectorPhotographyTest::RunTest(const FString&)
 {
     using namespace SnowfordLens;
     FStudio Studio;
-    TArray<FVector4f> Puffs={FVector4f(0,0,0,1),FVector4f(0,0,0,-1)};
+    TArray<FCombatBlastPuff> Puffs={{FVector3f::ZeroVector,1.f,1.42f,true}};
     const auto ParticleDepth=[&](FVector Start,FVector End,bool bLens=false)
     {
-        return FStagePlume::OpticalDepth(Puffs,1.,Start,End,bLens);
+        return FStagePlume::OpticalDepth(Puffs,Start,End,bLens);
     };
     const double Across=ParticleDepth(FVector(-2,0,0),FVector(2,0,0));
     TestTrue(TEXT("Quartic particle integral equals a full unobstructed chord"),
@@ -25,7 +25,7 @@ bool FSnowfordDirectorPhotographyTest::RunTest(const FString&)
     TestEqual(TEXT("A low layer does not mask an unobstructed upper body"),ParticleDepth(FVector(-2,0,.7),FVector(2,0,.7)),0.);
     TestTrue(TEXT("Dust on the lens alone can obscure the shot"),
         FMath::Exp(-ParticleDepth(FVector::ZeroVector,FVector::ZeroVector,true))<FStudio::MinTransmission);
-    Puffs[1].W=1.f;
+    Puffs[0]={FVector3f::ZeroVector,1.f,2.85f,false};
     TestTrue(TEXT("Soot has a round and denser core than dust"),
         ParticleDepth(FVector(0,0,-2),FVector(0,0,2))>Across && ParticleDepth(FVector(-2,0,.7),FVector(2,0,.7))>0.);
     FTrack Runner;

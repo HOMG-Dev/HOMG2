@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Snowford/SnowfordStaging.h"
+#include "Combat/CombatBlastSheet.h"
 
 class FSnowfordDirectorPhotographyTest;
 class UCombatBlastVolume;
@@ -209,8 +210,8 @@ struct FStagePlume
     const UCombatBlastVolume* Volume=nullptr;
     uint64 Key=0;
     float Age=0.f;
-    mutable TMap<int32,TArray<FVector4f>> Samples;
-    static double OpticalDepth(TConstArrayView<FVector4f> Puffs,double Soot,
+    mutable TMap<int32,TArray<FCombatBlastPuff>> Samples;
+    static double OpticalDepth(TConstArrayView<FCombatBlastPuff> Puffs,
         const FVector& From,const FVector& To,bool bLensOnly);
     double Transmission(const FVector& Origin,const FVector& Point,double Lead,bool bLensOnly) const;
 };

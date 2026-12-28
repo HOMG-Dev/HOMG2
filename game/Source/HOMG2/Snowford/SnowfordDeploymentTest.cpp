@@ -274,6 +274,13 @@ void ASnowfordController::CheckDeploymentInput()
             Centre.Z+=Size*452.*FMath::Cos(FMath::DegreesToRadians(Angle));
             Distance=Size*Range;
         }
+        const bool TestScreens=ViewIndex==27;
+        if(TestScreens)
+        {
+            Centre=FVector(3400.,0.,175.);
+            Distance=5400.;
+            Look=FRotator(-36.,-83.,0.);
+        }
         Pivot=Centre;
         Radius=Distance;
         EyeHeight=DesiredHeight=-Look.Vector().Z*Distance;
@@ -282,7 +289,8 @@ void ASnowfordController::CheckDeploymentInput()
         constexpr int32 Starts[]={30,30,86,110,30,132,109,98,102,102,102,102,102,40,102,244,102,90,90,36};
         constexpr int32 Ends[]={336,252,438,764,150,336,133,292,2730,906,2730,472,912,576,720,1710,2730,526,436,536};
         const int32 Index=FMath::Clamp(ViewIndex,0,int32(UE_ARRAY_COUNT(Starts))-1);
-        const int32 Begin=Starts[Index]*Scale,Count=Ends[Index]*Scale;
+        const bool FullTake=BurstView && FParse::Param(FCommandLine::Get(),TEXT("BurstFullTake"));
+        const int32 Begin=(TestScreens?36:Starts[Index])*Scale,Count=(TestScreens?1240:FullTake?1110:Ends[Index])*Scale;
         bool Sample=Slow || ViewIndex==7 || Age%2==0;
         if(Quick)
         {
@@ -316,8 +324,10 @@ void ASnowfordController::CheckDeploymentInput()
             if(Slow)Sample=Age>=224 && Age<348;
         }
         if(BurstView)Sample=!Quick || (Age>=60 && Age<100 && Age%2==0) || Age%10==0;
+        if(FullTake && !Slow)Sample=Quick?Sample && (Age<221 || Age%60==0):Age%2==1;
         if(TestGun)Sample=Age>=42*Scale && Age<192*Scale && (!Quick || Age%3==0);
-        const int32 EndFrame=TestGun?192*Scale:BurstView?(Quick?220:288)*Scale:
+        if(TestScreens)Sample=Age%(Quick?(Age<264?24:60):2)==0 || Age==1230;
+        const int32 EndFrame=TestGun?192*Scale:FullTake?Count:BurstView?(Quick?220:288)*Scale:
             ViewIndex>=20 && ViewIndex<=24?(Slow?350:360):Count+2;
         if(Age>=Begin && Age<Count && Age<EndFrame && Sample && !FScreenshotRequest::IsScreenshotRequested())
             FScreenshotRequest::RequestScreenshot(Out/FString::Printf(TEXT("FX%d_%04d.png"),ViewIndex,Age),false,false);

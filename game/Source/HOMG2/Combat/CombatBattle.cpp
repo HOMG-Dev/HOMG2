@@ -1540,7 +1540,8 @@ void ACombatBattleSimulation::Tick(float DeltaSeconds)
     }
     if(bFinished)
     {
-        Aftermath=FMath::Min(Aftermath+DeltaSeconds,FCombatBlast::MaximumLifetime+1.f);
+        constexpr float LastFX=FMath::Max(FCombatSmoke::Lifetime,FCombatBlast::MaximumLifetime);
+        Aftermath=FMath::Min(Aftermath+DeltaSeconds,LastFX+1.f);
         Destruction->Animate(EffectsTime());
         if(!bFastForward)Present(DeltaSeconds);
         return;

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Combat/CombatBlastSheet.h"
 #include "Combat/CombatOrdnance.h"
 #include "CombatEffectsComponent.generated.h"
 
@@ -18,7 +19,6 @@ struct FCombatRouteProvider;
 class UMaterialInterface;
 class UMaterialInstanceDynamic;
 class UStaticMeshComponent;
-class UPointLightComponent;
 class USoundBase;
 class USoundAttenuation;
 
@@ -33,24 +33,20 @@ public:
     void Update(const ACombatBattleSimulation& Sim);
     // Standalone playback shares the presentation with the battle simulation.
     void UpdateBlasts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind);
+    void UpdateScreen(const FCombatSmoke& Cloud,float Now,const FVector& Wind,bool bPuffs);
     void Report(ECombatPayload Kind,FVector Position,bool bImpact);
     void Bounce(FVector Position,float Speed,bool Hard);
     // Map surface colour is sampled in the shader, including on a cooked build.
     void SetGroundColour(UTexture2D* Map,float SpanCm);
-    void SetBlastSmokeAppearance(float Width,float Rise,float Density)
-    {
-        BlastSmokeShape=FVector2f(FMath::Clamp(Width,.60f,1.f),FMath::Clamp(Rise,.55f,1.f));
-        BlastSootDensity=FMath::Clamp(Density,.60f,1.80f);
-    }
-    static constexpr float PlumeDuration=4.f;
     void SetBlastVariation(uint32 Variation) { BlastVariation=Variation; }
-    float BlastDuration(const FCombatBlast& Blast) const { return bUseHighCostBlast?Blast.Lifetime():PlumeDuration; }
+    void SetExplosionStyle(ECombatExplosionStyle Style);
+    bool UsesBlastSheets() const { return BlastSheets.Num()==2; }
+    float BlastDuration(const FCombatBlast& Blast) const;
     void Gunshot(const FCombatShot& Shot,FVector Muzzle,bool Heavy,bool BodyHit,const FHitResult& Block,
         const FCombatRouteProvider& Routes,const UCombatGroundComponent& Ground);
     void Reset();
     int32 GetVisiblePlumeCount() const;
-    bool UsesParticleBlasts() const {return !bUseHighCostBlast;}
-    const UCombatBlastVolume* ParticlePlume(const FCombatBlast& Blast) const;
+    const UCombatBlastVolume* FindActiveBlast(const FCombatBlast& Blast) const;
     void CollapseDust(const FBox& Bounds,float Now) { StructuralDust.Emplace(Bounds,Now); }
 private:
     static constexpr int32 MaxVisibleBlasts=16;
@@ -62,20 +58,40 @@ private:
     UPROPERTY()
     TObjectPtr<UMaterialInterface> FlowMaterial;
     UPROPERTY()
-    TObjectPtr<UMaterialInterface> RefractionMaterial;
+    TObjectPtr<UStaticMesh> PuffPlane;
     UPROPERTY(Transient)
-    TArray<TObjectPtr<UStaticMeshComponent>> WaveShells;
-    void RenderPressureFronts(TConstArrayView<FCombatBlast> Blasts,float Now);
-    void RenderImpactLights(TConstArrayView<FCombatBlast> Blasts,float Now);
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> ImpactMaterial;
+    TObjectPtr<UMaterialInterface> PuffMaterial;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> ChunkMaterial;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> EmberMaterial;
     UPROPERTY()
     TObjectPtr<UStaticMesh> ImpactBox;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UCombatBlastVolume>> ImpactVolumes;
-    // Periodic detail is built once per encounter, shared by every blast.
+    // Shared turbulence for muzzle gas and tactical smoke only.
     UPROPERTY(Transient)
     TObjectPtr<UTextureRenderTargetVolume> ImpactEddies;
+    void PrepareBlastSheets();
+    uint32 BurstSeed(const FCombatBlast& Blast) const;
+    UCombatBlastSheet* SelectBlastSheet(const FCombatBlast& Blast) const;
+    void PrepareScreens();
+    void RenderScreen(int32 Index,const FCombatSmoke& Cloud,float Now,const FVector& Wind,bool bPuffs=false);
+    ECombatExplosionStyle ExplosionStyle=ECombatExplosionStyle::Standard;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> SheetMaterial;
+    UPROPERTY(Transient)
+    TObjectPtr<UMaterialInterface> ScreenMaterial;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UCombatBlastSheet>> BlastSheets;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UCombatBlastSheet>> ScreenSheets;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UStaticMeshComponent>> Screens;
+    // A live cloud can move to another slot when an older cloud expires.
+    TSet<TPair<int32,float>> LoggedScreens;
+    bool bScreensPrepared=false;
+    FVector ScreenSun=FVector(.85,.21,.48);
     void RenderImpacts(TConstArrayView<FCombatBlast> Blasts,float Now,const FVector& Wind);
     UCombatBlastVolume* CreateImpactVolume();
     void LoadGunEffects();
@@ -85,12 +101,7 @@ private:
     UPROPERTY()
     TObjectPtr<UTexture2D> GroundColour;
     float GroundSpan=0.f;
-    FVector2f BlastSmokeShape=FVector2f(1.f,.78f);
-    float BlastSootDensity=1.36f;
-    bool bUseHighCostBlast=false;
     uint32 BlastVariation=0;
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> PlumeMaterial;
     UPROPERTY()
     TObjectPtr<UMaterialInterface> PowderMaterial;
     UPROPERTY()
@@ -127,12 +138,6 @@ private:
     TArray<TObjectPtr<UStaticMeshComponent>> Bodies;
     UPROPERTY(Transient)
     TArray<TObjectPtr<UStaticMeshComponent>> Volumes;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UPointLightComponent>> Flashes;
-    UPROPERTY()
-    TObjectPtr<UMaterialInterface> ImpactFlashMask;
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UMaterialInstanceDynamic>> FlashMasks;
     TArray<TWeakObjectPtr<UAudioComponent>> Voices;
     UStaticMeshComponent* Acquire(TArray<TObjectPtr<UStaticMeshComponent>>& Pool,int32 Index);
     void PlayReport(int32 Index,FVector Position,float Level,float Pitch=1.f);

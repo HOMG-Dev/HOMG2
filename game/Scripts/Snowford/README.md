@@ -191,11 +191,11 @@ RPG 的伤害半径为 10 米，中心伤害 92，按三维距离线性递减，
 
 烟幕会随时间扩散和消散，持续约 18 秒。浓烟阻断 AI 的直视识别。士兵仍会根据短时内最后观察到的位置继续压制射击，烟幕越浓，射击精度越低，每发子弹仍会检查墙体碰撞。头顶状态会显示投雷、投烟、发射 RPG、压制和盲射，近距离可查看剩余库存，按住左 Alt 可查看远处余量。
 
-### 爆炸折射与地表破坏
+### 爆炸与地表破坏
 
-- 起爆白闪同步触发局部空气折射。RPG 的折射持续约 0.168 秒，手雷约 0.133 秒。编辑器对照测试可加 `-NoImpactRefraction`。
-- 手雷或火箭弹贴地爆炸时，地面碰撞决定材质。硬路面抛出较短程的碎块，泥地溅出更远的碎土。空爆、撞墙和烟雾弹不会在下方地面挖坑。
-- 弹坑半径随爆炸范围、伤害与对地作用强度缩放，再随机浮动 ±30%。泥地基础半径约为手雷 0.64 米、RPG 1.85 米，硬路面乘以 0.89。凹陷、坑沿、覆盖的积雪与可行走的碰撞面同时更新。弹坑和落地碎块保留到重新部署。
+- 起爆闪光、火球、碎块和余烟共用命中点。画面按[爆炸烟尘](#爆炸烟尘)的序列和发射器播放。火箭飞行尾迹按自身时间消散。
+- 手雷或火箭弹贴地爆炸时，地面碰撞决定弹坑类型。空爆、撞墙和烟雾弹不会在下方地面挖坑。
+- 弹坑半径随爆炸范围、伤害与对地作用强度缩放，再随机浮动 ±30%。泥地基础半径约为手雷 0.64 米、RPG 1.85 米，硬路面乘以 0.89。凹陷、坑沿、覆盖的积雪与可行走的碰撞面同时更新。弹坑保留到重新部署。爆炸碎块与场景破坏产生的实体残骸各有独立寿命。
 - `DA_ImpactGround` 保存雪渡地图室外地面的分区几何。正常运行直接加载。修改道路、地面网格后用编辑器命令行 `-run=SnowfordBuild -BakeGround -nullrhi -unattended -nop4` 重新生成。材质由 `Scripts/Combat/impact_ground.py` 生成，初次导入泥土贴图使用 `Scripts/Snowford/scans.py` 缓存的 `farm_soil`，来源见 `SCANS.md`。
 - 用下面的命令复查整局。日志中的 `rpg_plan` 保存原始瞄准点，`rocket` 保存真实发射射线，`rpg_accuracy` 记录碰撞误差。统计脚本独立复算距离，另列到期消失和结束时尚在飞行的弹药。测试时限只标记未完成对局，不产生胜负。
 
@@ -213,17 +213,27 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 独立爆炸资产
 
-打开 `/Game/Combat/FX/L_SnowfordExplosionPreview`，点「播放」。镜头对准雪地爆点，0.35 秒后自动起爆，每 4 秒重播，按 **空格** 可以随时重来。关卡只取雪渡的地表、道路与灯光，独立运行，不启动部署和交战。
+打开 `/Game/Combat/FX/L_SnowfordExplosionPreview`，点「播放」。镜头对准雪地爆点，0.35 秒后自动起爆，默认保留完整余烟后重播，按 **空格** 可以随时重来。关卡只取雪渡的地表、道路与灯光，独立运行，不启动部署和交战。
+
+预览和实战均需要[本机爆炸序列](../../../doc/Testing.md#本机爆炸序列)。点一下预览视口，用主键盘数字键直接切换。切换会停止上一个效果并重设镜头。正常对战仍使用原有数字键。
+
+| 键 | 预览效果 | 每轮时长 |
+| --- | --- | --- |
+| 1 / 2 | 手雷 / RPG，按弹种选择时长和尺寸 | 17.05 秒 |
+| 3 | 载具爆炸 | 17.05 秒 |
+| 4 / 5 | 重炮 / 空袭 | 28 秒 |
+| 6 | 烟雾弹，三种雪地白烟 | 18 秒 |
+| 7 | 烟雾弹，44 个随风翻滚的烟团 | 18 秒 |
 
 将 [BP_ProceduralExplosion](../../Content/Combat/FX/BP_ProceduralExplosion.uasset) 拖进本项目的其他关卡也可直接播放。Actor 原点是爆点，本地 Z 轴是接触面法线。蓝图只负责表现，不结算伤害或改变地形。下面的默认值适用于这个蓝图。
 
 | 在详情面板中操作 | 效果 |
 | --- | --- |
 | `Auto Play`、`Auto Play Delay`、`Loop Playback` | 默认自动循环，延迟仅作用于首次播放。若由事件触发单次爆炸，关闭自动播放和循环，调用 `Play Explosion`。`Stop Explosion` 会取消等待并清除正在播放的效果 |
-| `Vary Playback`、`Variation Seed` | 默认开启变化，从 0 开始，每次起爆换一组喷土、碎块和烟团参数。关闭变化后，同一位置和环境下可以重现指定种子。相机移动不改变本轮种子 |
+| `Vary Playback`、`Variation Seed` | 默认开启变化，从 0 开始，每次起爆切换序列、碎块和烟团种子。关闭变化后，同一位置和环境下可以重现指定种子。相机移动不改变本轮种子 |
+| `Explosion Style` | 在其他关卡选 `Standard`、`Vehicle`、`Heavy Artillery`、`Air Bomb`、`Smoke Screen` 或 `Smoke Puffs`。雪渡战斗只按手雷、RPG、烟雾弹三种实际弹种驱动，不新增载具或支援武器 |
 | `Large Blast`、`Surface`、`Wind` | 默认是泥地 RPG。关闭大爆炸可查看手雷。表面可选土壤、硬路面、其他实体表面和空气。风速使用世界坐标，单位为厘米每秒 |
-| `Smoke Width Scale`、`Smoke Rise Scale`、`Smoke Density Scale` | 默认依次为 1.00、0.78、1.36，分别调节烟柱的横向展开、抬升和烟芯浓度 |
-| `Play Sound`、`Ground Colour` | 独立蓝图默认静音。预览关卡里的实例另绑定雪渡地表颜色图，供雪粉取色 |
+| `Play Sound` | 独立蓝图默认静音，打开后沿用战斗音效 |
 
 [自动化测试与录制](../../../doc/Testing.md#独立爆炸资产)包含固定镜头、绕拍、连续起爆、雪渡实弹命中和重新生成资产的方法。正常播放直接使用工程里的蓝图和材质。
 
@@ -244,43 +254,22 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 爆炸烟尘
 
-雪渡 RPG、手雷与独立蓝图默认共用 4 秒的粒子和体积烟效果。碰撞位置、法线、地表和风决定运动方向。起爆时短促白闪照亮周围，空气折射与喷土同时出现，火星遇到实体熄灭，碎块会在地面或墙面弹跳。低位尘土和雪粉向外铺开，黑烟沿喷土的分叉抬升、回卷、随风漂移。约 2.73 秒开始整体淡出。战术烟雾弹的视线遮蔽和爆炸伤害另行计算。
+雪渡实战和独立预览共用[爆炸序列](../../Source/HOMG2/Combat/CombatBlastSheet.cpp)。运行时只加载本项目中的 [BlastSheets](../../Content/Combat/FX/BlastSheets/)，换机器时要复制该目录或按[本机爆炸序列](../../../doc/Testing.md#本机爆炸序列)重新导入。缺少必需素材时日志会报错，相应爆炸无法显示。旧版爆炸开关已经移除。
 
-- [CombatEffectsComponent.cpp](../../Source/HOMG2/Combat/CombatEffectsComponent.cpp) 的 `RenderImpactLights` 复用短时点光源，所有爆炸闪光均关闭动态投影。命中陡峭接触面或蓝图的 `Solid Surface` 时，[M_ImpactFlash](../../Content/Combat/Support/M_ImpactFlash.uasset) 按爆点和法线保留正面直射光，在爆点后方 6 至 15 厘米内衰减到零。这个平面近似不处理墙角、孔洞和其他独立遮挡物。地面命中复用同一盏灯时清除遮光材质。
-- [CombatEjecta.cpp](../../Source/HOMG2/Combat/CombatEjecta.cpp) 生成喷流、碎块和火星。[CombatBlastVolume.cpp](../../Source/HOMG2/Combat/CombatBlastVolume.cpp) 根据喷流方向布置烟团，并补充贴地灰尘和较慢抬升的烟根。随机数只用于初始化运动参数。近景泥地 RPG 的一次录制中有 42 股喷流、186 个碎块、112 个火星和 64 个烟尘粒子。
-- [ImpactVolume.cpp](../../Source/HOMG2Volumes/Private/ImpactVolume.cpp) 调度 [ImpactGas.usf](../../Shaders/Combat/ImpactGas.usf)，将粒子写入三维密度场并计算向阳面和天空方向的遮光。每次起爆沿用选定的网格。爆点共享 96³ 涡流场，[显存与耗时](../../../doc/Testing.md#gpu-与显存)列出选档规则和测试条件。
-- [ProceduralBlast.ush](../../Shaders/Combat/ProceduralBlast.ush) 在粒子占据的空间内沿视线采样，按场景深度截断，合成烟尘、泥土与火光。修改后运行 [procedural_blast.py](../Combat/procedural_blast.py) 重新生成 `/Game/Combat/Support/M_ProceduralBlast`，步骤见[维护生成资产](../../../doc/Testing.md#维护生成资产)。
-- 视觉验收需要启用渲染。`-nullrhi` 仅用于不依赖画面的逻辑检查。观察实际挖坑、积雪和碎块碰撞时请用[雪渡地面命中](../../../doc/Testing.md#雪渡地面命中)的专项镜头。
+| 效果 | 片名 | 主画面跨度 | 主动画约长 | 最长一轮 |
+| --- | --- | --- | --- | --- |
+| 手雷 | Snap、Cinder | 9.89 米 | 4.52 秒 | 17.05 秒 |
+| RPG | Snap、Cinder | 12.04 米 | 6.25 秒 | 17.05 秒 |
+| 载具 | Smoulder、Ember | 11 米 | 8.94 秒 | 17.05 秒 |
+| 重炮 | Shell58、Shell63 | 41.6、54.2 米 | 10.05 秒 | 28 秒 |
+| 空袭 | Bomb25、Bomb61 | 53.8、64.2 米 | 12.05、11.01 秒 | 28 秒 |
 
-#### 完整流体诊断
-
-`-HOMG2HighCostBlast` 启用保留的完整流体求解器。下列参数、长尾烟寿命和读回检查只用于这个模式。RPG 和手雷的余烟上限分别为 42 秒和 23 秒。回合结束后余烟继续演化，重新部署时清空。详细网格见[完整体积流体诊断](../../../doc/Testing.md#完整体积流体诊断)。
-
-- `CombatBlastVolume.h` 中的 `HotPhaseDurationScale` 统一控制黄色火焰、火星和周围的暖光，持续时间为原来的 1.5 倍。火星遇到实体后仍会熄灭，浓烟也能遮住火焰。白闪、碎石和烟尘按原来的速度变化。
-- `Source/HOMG2Volumes` 在 PostConfigInit 注册计算着色器。主游戏模块保持原有加载顺序。`Shaders/Combat/ImpactGas.usf` 在起爆后的前 0.31 秒注入热烟，随后卷入的低位尘土最迟在 1.62 秒停止注入。中央烟气随浮力向上运动，较重的尘土相对气流下沉并沿地面向外铺开。停止注入后，GPU 归约抑制重采样造成的烟量增长。
-- `CombatBlastVolume.cpp` 从关卡获取太阳方向和局部表面高度，使用战斗风向移动计算域。近档 RPG 的采样分辨率为 96 × 96 × 80，手雷为 64 × 64 × 56。高度场是爆点周围 31.2 米见方的静态采样，仅存每列一处表面。多层室内、房檐和移动遮挡物仍会有近似误差。
-- 每场战斗共享一份 96 × 96 × 96 的三维涡流细节。三个方向的首尾采样面逐点相同。各个爆点独立输送局部位移，四个尺度的细节随烟体变形。远处或时间较长时，细小烟丝逐步混入空气。
-- `M_ImpactSmoke` 沿视线积分，分别使用朝太阳和朝天空的光学厚度计算受光。场景深度只截断视线，不重新分配整条射线上的采样点。二维噪声只负责错开相邻像素的采样起点。投影贴花仅用于爆点表面的灼痕。
-- 体积速度场在起爆后的前段注入两个时序错开的回卷层。中心上升流负责把热烟从内部顶出，上部回卷负责把烟团向外翻开，边缘回流和重力碎块负责形成回落层。诊断日志中的 column、rise、outward 和 return 分别记录中心烟量占比、中心上升速度、外侧向外速度和外侧回流速度。
-- 材质参数 `SootSunResponse` 控制炭黑颗粒受日光照射时的亮度。默认 0.31，取值越小，向阳面的亮边越暗。烟与扬尘混合时按两者的消光贡献过渡，亮边的衰减强于暗部漫反射。此参数不改变太阳、场景曝光、火焰发光或气体运动。
-- 使用编辑器 Python 脚本 `Scripts/Combat/impact_detail.py`、`impact_sparks.py`、`impact_smoke.py` 和 `ordnance_flow.py` 生成细节、火星、爆炸烟和尾烟材质。正常游玩使用已导入的资源。调整材质脚本后需重新生成对应资源。
-- 视觉计算需要 GPU。使用 `-nullrhi` 的测试仍可检查武器与伤害判定。只有显式传入 `-BlastInspect` 时才读回体素数据，检查三轴接缝、黑烟与尘土的重心、冷却、风向和衰减。
-
-从仓库根目录运行下面的编辑器测试可复核完整流体模式的翻卷、扩散方向、衰减、手雷及回合结束后的余烟。每次在 `game/Saved/Support/SupportUse` 下生成新的结果目录。视角 9 用于绕拍，11 用于近景，13 测试墙面碰撞，14 测试三团烟重叠。17、18、19 分别为路面俯视、火星近景和楼前雪地。加上 `-SparkClip` 可加密起爆阶段的采样。视角 8、9、18 和 19 可用 `-PlumeYaw=112` 指定跟拍起始方位，光照、弹道和随机种子保持不变。楼前建议用 `-PlumeYaw=-42` 避开屋顶。预览使用预设接敌条件和镜头，正常游戏不触发。
-
-```powershell
-$Editor = 'F:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
-$Project = (Resolve-Path game\HOMG2.uproject).Path
-$Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$Out = (New-Item -Path "game\Saved\Support\SupportUse\$Stamp" -ItemType Directory -Force).FullName
-$Render = @('-game','-RenderOffscreen','-windowed','-ForceRes','-ResX=640','-ResY=360','-unattended','-nop4','-nosound','-UseFixedTimeStep','-FPS=60','-CombatDeploymentCheck','-CombatTrace','-ProjectileQuick','-HOMG2HighCostBlast','-BlastInspect')
-foreach ($i in 8,12,14,15,16,20,21,22,23) {
-    & $Editor $Project @Render "-ProjectileView=$i" "-ProjectileFramesDir=$Out\frames\$i" "-abslog=$Out\plume_$i.log"
-    if ($LASTEXITCODE) { throw "View $i failed" }
-}
-python -B game\Scripts\Combat\check_impact.py --dir "$Out" --burst
-if ($LASTEXITCODE) { throw 'Smoke checks failed' }
-```
+- [播放组件](../../Source/HOMG2/Combat/CombatBlastVolume.cpp)按碰撞时刻选片，按弹种确定播放速度。先积分素材里的三段速度曲线，再按原始采样时刻定位相邻两帧。只有最后一段按序列进度溶解。相机切换、暂停和短时掉帧不重播已经发生的爆炸。
+- [主材质](../../Shaders/Combat/BlastSheet.ush)用双向光流插值，按热度和黑体色发光。普通爆炸与大烟柱分别处理预乘透明度。起爆光晕持续 0.32 秒，局部暖光延续至 1.8 秒。重炮、空袭和载具还有短暂冷凝壳。主画面朝向镜头，受烘焙视角限制。地面投影跟随太阳方向。
+- [烟团和碎块](../../Source/HOMG2/Combat/CombatEjecta.cpp)用独立种子，不消耗战斗随机数。普通地面爆炸依次叠加贴地烟浪、主体烟、烟冠、喷烟，并生成一组预热烟尘和一组延迟余烟。主画面结束后[余烟](../../Shaders/Combat/BlastPuff.ush)继续飘散。重型预设使用自己的长尾烟。爆炸发射器产生的碎块只供显示，墙体脱落、倒塌尘土和弹坑仍由破坏系统管理。
+- 每个组件最多保留 16 个爆点，先保留刚起爆的闪光，再保留主画面，最后保留余烟。同一阶段优先近处。回合结束后继续播放，重新部署或主动停止时清空。
+- [自动观战导演](../../Source/HOMG2/Snowford/SnowfordStagePlume.cpp)从实际显示的爆点估算遮挡。主画面按当前帧读取 Snap 或 Cinder 的透明度缩略图，独立烟团按相同种子、风向和时间预判。镜头避开浓烟并保留被摄爆点本身。早期导入的本机资产可[单独更新导演数据](../../../doc/Testing.md#本机爆炸序列)。
+- 烟雾弹走[独立烟幕材质](../../Shaders/Combat/ScreenSheet.ush)，采用三种雪地白烟，`-HOMG2ProceduralSmoke` 可单独切换为粒子烟。`FCombatSmoke` 控制烟幕半径和密度，13 至 18 秒消散。爆炸黑烟不改变 AI 视线、伤害、压制或地形碰撞。
 
 ### 倒地与救援
 

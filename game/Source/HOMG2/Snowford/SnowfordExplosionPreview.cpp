@@ -1,6 +1,7 @@
 #include "Snowford/SnowfordExplosionPreview.h"
 
 #include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Combat/CombatExplosion.h"
 #include "Combat/CombatEffectsComponent.h"
 #include "Components/InputComponent.h"
@@ -31,6 +32,9 @@ void ASnowfordExplosionPreviewController::BeginPlay()
     for(TActorIterator<ACameraActor> Camera(GetWorld());Camera;++Camera)
     {
         if(!Camera->ActorHasTag(TEXT("ExplosionPreviewCamera")))continue;
+        OriginalView=Camera->GetActorRotation();
+        OriginalLocation=Camera->GetActorLocation();
+        OriginalFOV=Camera->GetCameraComponent()->FieldOfView;
         SetViewTarget(*Camera);
         break;
     }
@@ -40,11 +44,21 @@ void ASnowfordExplosionPreviewController::BeginPlay()
         Explosion=*Candidate;
         break;
     }
+    FramePreset();
 #if WITH_EDITOR
     if(Explosion)
     {
         FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionSeed="),Explosion->VariationSeed);
         if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionFixed")))Explosion->bVaryPlayback=false;
+        if(FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionGrenade")))Explosion->bLargeBlast=false;
+        FString Style;
+        if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordExplosionStyle="),Style))
+        {
+            const int64 Value=StaticEnum<ECombatExplosionStyle>()->GetValueByNameString(Style);
+            if(Value!=INDEX_NONE && Value<StaticEnum<ECombatExplosionStyle>()->GetMaxEnumValue())
+                Explosion->ExplosionStyle=static_cast<ECombatExplosionStyle>(Value);
+            FramePreset();
+        }
     }
     // Baseline for a paired GPU profile in the same level, with the same
     // camera, warmed assets and render settings as the looping measurement.
@@ -98,6 +112,63 @@ void ASnowfordExplosionPreviewController::SetupInputComponent()
 {
     Super::SetupInputComponent();
     InputComponent->BindKey(EKeys::SpaceBar,IE_Pressed,this,&ASnowfordExplosionPreviewController::ReplayExplosion);
+    const FKey Keys[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::Seven};
+    for(int32 I=0;I<UE_ARRAY_COUNT(Keys);++I)
+    {
+        FInputKeyBinding Binding(FInputChord(Keys[I]),IE_Pressed);
+        Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(this,&ASnowfordExplosionPreviewController::SelectPreset,I+1);
+        InputComponent->KeyBindings.Add(MoveTemp(Binding));
+    }
+}
+
+void ASnowfordExplosionPreviewController::SelectPreset(int32 Number)
+{
+    if(!Explosion)return;
+    using EStyle=ECombatExplosionStyle;
+    const EStyle Styles[]={EStyle::Standard,EStyle::Standard,EStyle::Vehicle,EStyle::HeavyArtillery,
+        EStyle::AirBomb,EStyle::SmokeScreen,EStyle::SmokePuffs};
+    if(Number<1 || Number>UE_ARRAY_COUNT(Styles))return;
+    Explosion->bLargeBlast=Number!=1;
+    Explosion->ExplosionStyle=Styles[Number-1];
+    FramePreset();
+    ReplayExplosion();
+}
+
+void ASnowfordExplosionPreviewController::FramePreset()
+{
+    auto* Camera=Cast<ACameraActor>(GetViewTarget());
+    if(!Explosion || !Camera || !Camera->ActorHasTag(TEXT("ExplosionPreviewCamera")))return;
+    using EStyle=ECombatExplosionStyle;
+    const auto Style=Explosion->ExplosionStyle;
+#if WITH_EDITOR
+    // The supplied close-up clips use a 35.264 degree isometric pitch.
+    // Keep this review framing local to the requested preview session.
+    if(Style==EStyle::Standard && FParse::Param(FCommandLine::Get(),TEXT("SnowfordExplosionClose")))
+    {
+        const FRotator Angle(-35.264,OriginalView.Yaw,0.);
+        const float Scale=Explosion->bLargeBlast?1.f:1.15f/1.4f;
+        const FVector Aim=Explosion->GetActorLocation()+FVector(0.,0.,Scale*297.);
+        Camera->SetActorLocationAndRotation(Aim-Angle.Vector()*(3450.*Scale),Angle);
+        Camera->GetCameraComponent()->SetFieldOfView(15.8f);
+        return;
+    }
+#endif
+    const bool Screen=Style==EStyle::SmokeScreen || Style==EStyle::SmokePuffs;
+    const bool Heavy=Style==EStyle::AirBomb || Style==EStyle::HeavyArtillery;
+    const float FOV=Screen?43.f:Heavy?36.f:Style==EStyle::Vehicle?24.f:OriginalFOV;
+    Camera->GetCameraComponent()->SetFieldOfView(FOV);
+    // Use more distance for the 42–64 m columns so the upper rolls and
+    // ground stay in frame, including on a cut back to the close presets.
+    const FVector At=Explosion->GetActorLocation();
+    const float Range=Style==EStyle::AirBomb?2.74f:Heavy?2.36f:1.f;
+    Camera->SetActorLocation(At+(OriginalLocation-At)*Range);
+    if(Screen || Heavy || Style==EStyle::Vehicle)
+    {
+        const FVector Aim=At+FVector(0.,0.,Screen?190.:Style==EStyle::Vehicle?320.:
+            Style==EStyle::AirBomb?1690.:1430.);
+        Camera->SetActorRotation((Aim-Camera->GetActorLocation()).Rotation());
+    }
+    else Camera->SetActorRotation(OriginalView);
 }
 
 void ASnowfordExplosionPreviewController::ReplayExplosion()
@@ -105,8 +176,8 @@ void ASnowfordExplosionPreviewController::ReplayExplosion()
     if(!Explosion)return;
     Explosion->PlayExplosion();
     if(Explosion->IsExplosionPlaying())
-        UE_LOG(LogExplosionPreview,Display,TEXT("Played %s (%s), smoke width %.2f rise %.2f density %.2f"),*Explosion->GetName(),
-            *Explosion->GetClass()->GetPathName(),Explosion->SmokeWidthScale,Explosion->SmokeRiseScale,Explosion->SmokeDensityScale);
+        UE_LOG(LogExplosionPreview,Display,TEXT("Played %s style=%d large=%d"),*Explosion->GetName(),
+            int32(Explosion->ExplosionStyle),Explosion->bLargeBlast);
 }
 
 #if WITH_EDITOR

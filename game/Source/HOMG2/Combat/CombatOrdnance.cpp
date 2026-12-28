@@ -705,7 +705,7 @@ void ACombatBattleSimulation::AbortPreparation(FCombatFighter& F,const TCHAR* Re
 void ACombatBattleSimulation::TickOrdnance()
 {
     Smoke.RemoveAll([this](const FCombatSmoke& C){return Time-C.Born>=C.Lifetime;});
-    Blasts.RemoveAll([this](const FCombatBlast& B){return Time-B.Born>=B.Lifetime();});
+    Blasts.RemoveAll([this](const FCombatBlast& B){return Time-B.Born>=FCombatBlast::MaximumLifetime;});
     for(auto& F:Units)
     {
         if(!F.Throwing())continue;

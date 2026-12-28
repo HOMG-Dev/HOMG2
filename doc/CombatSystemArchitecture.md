@@ -43,7 +43,7 @@
 
 - `FCombatRouteProvider` 是地图接口。`FSnowfordRoutes` 以实际碰撞采样可行走图、遮挡和掩体，使用 A* 寻路。场景覆盖约 2 km × 2 km，现有战斗路网集中在村镇。改变室内剖视只影响显示与鼠标选点，射击仍会撞墙。
 - `Detonate` 先按现有遮挡处理伤害和压制，再由 `DamageSurroundings` 触发破坏并通知地图刷新路线、掩体与救援。详见 [破坏与动态掩体](Destruction.md)。
-- 战术烟雾弹经 `Obscuration` 和 `VisibleLine` 降低穿烟精度并阻断新目视，允许用近期情报继续压制。表现层的火箭尾迹、爆炸黑烟和扬尘不提供同样的遮蔽。`CombatEffectsComponent.cpp`、`CombatBlastVolume.cpp`、`HOMG2Volumes` 和 `ImpactGas.usf` 共同负责显示。`CombatAcoustics.cpp` 按实际听者位置调整远近声音。
+- 战术烟雾弹经 `Obscuration` 和 `VisibleLine` 降低穿烟精度并阻断新目视，允许用近期情报继续压制。表现层的火箭尾迹、爆炸黑烟和扬尘不提供同样的遮蔽。`CombatEffectsComponent.cpp` 负责尾迹和战术烟幕。`CombatBlastSheet.cpp`、`CombatBlastVolume.cpp` 和 `CombatEjecta.cpp` 按命中时间驱动爆炸序列、发光和余烟。`CombatAcoustics.cpp` 按实际听者位置调整远近声音。
 - 其他地图复用时实现 `FCombatRouteProvider`，注册出生、地标与破坏材质，适配角色资源和输入。将地图坐标和资产名留在地图层。旧菜单的 `UFieldMatchSession`、Mass 快照与 M2 网络结算仍自成路径，见 [框架](框架/README.md)。
 
 验证入口见 [编译与回归](Testing.md)。

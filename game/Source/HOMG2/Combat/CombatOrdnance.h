@@ -180,6 +180,8 @@ struct FCombatBlast
     // Exact hostile fighters that received damage from this blast. The
     // director uses this causal list when it follows the consequence.
     TArray<int32> Affected;
-    static constexpr float MaximumLifetime=42.f;
-    float Lifetime() const {return Kind==ECombatPayload::RPG?MaximumLifetime:23.f;}
+    // Cosmetic record only. The last residual puff can start 0.9 s after
+    // the delayed emitter fires, then live for up to 16 seconds.
+    static constexpr float ResidualDelay=.15f, EmitTime=.9f, PuffLife=16.f;
+    static constexpr float MaximumLifetime=ResidualDelay+EmitTime+PuffLife;
 };

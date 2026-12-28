@@ -1028,6 +1028,28 @@ FVector ACombatBattleSimulation::ProjectilePreviewTarget() const
 void ACombatBattleSimulation::ProjectilePreviewTick()
 {
     if(ProjectileView==25 || ProjectileView==26)return;
+    if(ProjectileView==27)
+    {
+        // Three real canisters, staggered so a pooled slot changes owners
+        // while another cloud is still active. No tactical smoke is injected.
+        if(SimFrame==4)for(auto& Unit:Units)Unit.Action=ECombatAction::Look;
+        // ProjectilePreviewTick is called at 5 Hz.
+        constexpr int32 ReleaseTicks[]={5,7,10};
+        for(int32 I=0;I<UE_ARRAY_COUNT(ReleaseTicks);++I)
+        {
+            if(SimFrame!=ReleaseTicks[I]*(ClockHz/5))continue;
+            FCombatThrow Can;
+            Can.Owner=3;
+            Can.Kind=ECombatPayload::Smoke;
+            Can.Release=Time;
+            const FVector Point=RoutesRef().Ground(FVector(3400.+(I-1)*1590.,I==1?435.:-275.,0.));
+            Can.Position=Can.Previous=Can.Start=Can.End=Point+FVector(0.,0.,Can.Radius());
+            Can.bResting=true;
+            Can.Fuse=.06f;
+            ReleaseProjectile(Can);
+        }
+        return;
+    }
     if(ProjectileView>=20 && ProjectileView<=24)
     {
         if(SimFrame==4)

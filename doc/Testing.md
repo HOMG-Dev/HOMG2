@@ -1,18 +1,10 @@
 # 编译与回归
 
-从仓库根目录用 PowerShell 运行。示例按本机 UE 5.8.4 安装路径编写，换机器只需调整 `$Engine`。日常播放使用已入库的关卡和资产，无需执行地图生成或打包。
+从仓库根目录用 PowerShell 运行。示例按本机 UE 5.8.4 安装路径编写，换机器只需调整 `$Engine`。日常播放使用已入库的关卡，爆炸另需本地[序列资产](#本机爆炸序列)。无需执行地图生成或打包。
 
 ## GPU 与显存
 
-雪渡对战和[独立爆炸资产](#独立爆炸资产)共用粒子和体积烟。每个表现组件最多显示离相机最近的 16 个爆炸烟团。每次分配烟团时，按当前视距和该组件的活动爆点数选择网格。RPG 取实际距离，手雷按实际距离的 1.5 倍选档。先判断低档，再判断中档。已在播放的烟团保留网格和种子，移动相机不会从头起爆。
-
-| 档位 | 新爆点选档条件 | 网格 | 每个爆点两张纹理 |
-| --- | --- | ---: | ---: |
-| 低 | 距离超过 125 米或至少 6 发 | 40³ | 0.98 MiB |
-| 中 | 距离超过 65 米或至少 3 发 | 56³ | 2.68 MiB |
-| 高 | 其余情况 | 80³ | 7.81 MiB |
-
-每个网格使用两张 `PF_FloatRGBA` 三维纹理存储密度与光照等信息。所有爆点共用一个 96³ 涡流场，约 6.75 MiB。表中为原始纹理大小，未计入复用池、临时缓冲、显存分配对齐和其他场景资源。用 `stat gpu`、`stat rhi`、`stat streaming sortby=name maxhistoryframes=1` 和 `ProfileGPU` 可进一步定位开销。
+雪渡对战和[独立爆炸资产](#独立爆炸资产)都使用[本机爆炸序列](#本机爆炸序列)。实战查 `Blast sheets loaded: impacts=2 screens=3`。独立预览初始显示 `screens=0`，切到白烟时才加载。每个组件最多显示 16 个爆点。主图、热度与光照、光流、地影四张图集在同组爆点间共享。每个爆点另有一组独立计时的实例烟团、碎块、余烬及无阴影暖光。普通爆炸无需三维烟场。96³ 静态涡流纹理只服务于枪械和战术烟幕。
 
 ### 几何缓存与实战帧率
 
@@ -117,7 +109,7 @@ Select-String -Path "$Out\$Name.log" -Pattern 'physical pages out of','pool over
 
 ### 雪渡主地图的爆炸显存
 
-在 `L_Snowford` 的默认 16 人对战检查闪光与植被投影。只跑独立爆炸关卡无法覆盖这项开销。[DeploymentPIE](../game/Source/HOMG2/Snowford/SnowfordPIETest.cpp) 会核对田草存在且投影实例数为 0。[SnowfordExplosionPreviewPIE](../game/Source/HOMG2/Snowford/SnowfordExplosionPreviewPIETest.cpp) 检查墙面闪光不投影、遮光材质的命中面参数正确、同一灯光复用于地面命中时已移除遮光材质。
+在 `L_Snowford` 的默认 16 人对战检查闪光与植被投影。只跑独立爆炸关卡无法覆盖这项开销。[DeploymentPIE](../game/Source/HOMG2/Snowford/SnowfordPIETest.cpp) 会核对田草存在且投影实例数为 0。[SnowfordExplosionPreviewPIE](../game/Source/HOMG2/Snowford/SnowfordExplosionPreviewPIETest.cpp) 检查墙面闪光关闭动态投影，主材质按命中面法线裁切，再次命中地面时清除墙面方向。
 
 实测使用 UE 5.8.4、RTX 3060 Ti、D3D12 SM6，游戏视口 1558 × 697。固定开局 323，第二发 RPG 在模拟时间 43.450 秒命中广场设施附近，取命中前 60 帧中位数及从命中开始 90 帧内的峰值。这组历史对照早于上节的阴影与光照缓存调整。表中为进程本地显存，单位 MiB。编辑器内游玩与 `-game` 模式分开比较。
 
@@ -140,16 +132,7 @@ Select-String -Path "$Out\$Name.log" -Pattern 'Display: blast ', 'Capture Ended'
 
 ### 预览关卡实测
 
-以下为阴影与光照缓存调整前的爆炸专项基线。UE 5.8.4 编辑器游戏模式，RTX 3060 Ti、Ryzen 7 7800X3D、D3D12 SM6、1280×720、限帧 60。场景为同一机位的雪地近景。下表时间单位为毫秒，除 P95 外均取中位数。GPU 和本地显存包含整个场景，透明通道也含其他透明物体。此处没有运行雪渡 8 对 8 模拟。
-
-| 同时起爆的 RPG | 全场 GPU | 全场 GPU P95 | 透明通道 | CPU 爆炸更新 | 本地显存 MiB |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 5.77 | 6.51 | 0.003 | 0.001 | 3019.03 |
-| 1 | 7.95 | 9.04 | 1.291 | 0.090 | 3038.91 |
-| 4 | 9.31 | 10.51 | 3.304 | 0.193 | 3046.16 |
-| 8 | 10.07 | 11.31 | 3.416 | 0.250 | 3048.03 |
-
-先设置下节的 `$Editor` 和 `$Project`。按以下方式录制，每个 CSV 包含 1450 个数据帧。用 `ExplosionPhase` 定位首个完整周期，预热后再跳过首轮，取接下来四个完整周期。本次对应从 0 开始计数的第 360 至 1319 帧。核对 `ExplosionPlumes` 与目标数量相同。P95 取 960 个值升序排列后第 913 个。八发首次激活的 `GameThread/ExplosionUpdate` 为 4.57 毫秒，后四轮峰值 1.83 毫秒。
+按下节设置 `$Editor` 和 `$Project`。下方场景以 60 Hz 反复测量起爆后的前 240 帧，每次记录 1450 帧。以 `ExplosionPhase` 定位第一个周期，跳过预热和首轮，再取连续四个完整周期。核对 `ExplosionPlumes` 等于目标数量。`GameThread/ExplosionUpdate` 是爆炸更新的 CPU 时间，GPU 和显存包含整个预览场景。此测试只覆盖最活跃的前 4 秒。检查完整消散使用[雪渡地面命中](#雪渡地面命中)的 `-BurstFullTake`。
 
 ```powershell
 $Map = '/Game/Combat/FX/L_SnowfordExplosionPreview'
@@ -160,21 +143,6 @@ foreach ($Count in 0,1,4,8) {
     if ($LASTEXITCODE -or !(Test-Path "game/Saved/Profiling/CSV/$Name")) { throw "未生成 $Name" }
 }
 ```
-
-### 完整体积流体诊断
-
-用 `-HOMG2HighCostBlast` 切换到完整流体求解器。该模式每个爆点使用三张 `PF_FloatRGBA` 三维纹理，保存速度、气体与传输光照。已有烟场会随相机距离重采样，按世界坐标保留运动。两个分界分别有 270 至 310 米、570 至 630 米的回差区间，避免在边界反复切档。下表仅适用于该模式。
-
-| 爆点类型与镜头距离 | 网格尺寸 | 三张常驻 3D 纹理估算 | 相对满精度 |
-| --- | ---: | ---: | ---: |
-| RPG，近于 300 米 | 96 × 96 × 80 | 16.88 MiB | 100% |
-| RPG，300 至 600 米 | 72 × 72 × 60 | 7.12 MiB | 42% |
-| RPG，远于 600 米 | 56 × 56 × 48 | 3.45 MiB | 20% |
-| 手雷，近于 300 米 | 64 × 64 × 56 | 5.25 MiB | 100% |
-| 手雷，300 至 600 米 | 48 × 48 × 42 | 2.21 MiB | 42% |
-| 手雷，远于 600 米 | 40 × 40 × 36 | 1.32 MiB | 25% |
-
-[烟场诊断步骤](../game/Scripts/Snowford/README.md#完整流体诊断)使用 `-HOMG2HighCostBlast -BlastInspect` 读回体素，检查衰减、重心和回卷。诊断读回会干扰性能测量。
 
 ## 构建
 
@@ -220,11 +188,34 @@ if ($LASTEXITCODE) { throw '单次打击日志检查失败' }
 
 ## 独立爆炸资产
 
-在编辑器打开 [L_SnowfordExplosionPreview](../game/Content/Combat/FX/L_SnowfordExplosionPreview.umap)，点击「播放」。[BP_ProceduralExplosion](../game/Content/Combat/FX/BP_ProceduralExplosion.uasset) 默认延迟 0.35 秒起爆，每 4 秒循环。按空格立即重播。[蓝图使用说明](../game/Scripts/Snowford/README.md#独立爆炸资产)列出风、地表和随机变化选项。
+在编辑器打开 [L_SnowfordExplosionPreview](../game/Content/Combat/FX/L_SnowfordExplosionPreview.umap)，点击「播放」。[BP_ProceduralExplosion](../game/Content/Combat/FX/BP_ProceduralExplosion.uasset) 默认延迟 0.35 秒起爆，RPG 和手雷一轮 17.05 秒，包含余烟。按空格立即重播。[蓝图使用说明](../game/Scripts/Snowford/README.md#独立爆炸资产)列出风、地表和随机变化选项。
+
+### 本机爆炸序列
+
+序列来源为用户提供的 Defilade 0.1.277-ea 本地效果包。运行时只加载 `/Game/Combat/FX/BlastSheets` 下的 UE 资产，不访问 Steam、视频或导入目录。该目录由 [game/.gitignore](../game/.gitignore) 排除。拷贝本机工程时保留此目录，仅克隆代码时按下方步骤导入。缺失时会记录错误，该类爆炸无法显示。打包配置会收集本机已安装的序列。对外分发前请核实素材授权，只加运行参数并不会从包内剔除贴图。
+
+要在其他机器上重建，先[编译编辑器](#构建)，用安装了 NumPy、OpenCV、Pillow 的系统 Python 执行第一个脚本。它校验选中贴图的 SHA-256、预乘标志、帧数和采样时刻，按帧分割并缩放图集，生成 `Saved/Support/BlastSheets` 下的临时文件。然后由编辑器导入。把下面的路径换成本地效果包目录。
+
+```powershell
+$Pack = 'F:/SteamLibrary/steamapps/common/Defilade/_analysis/Defilade_Explosion_Smoke_Reuse_Pack'
+python -B -X utf8 game/Scripts/Combat/prepare_blast_sheets.py $Pack
+if ($LASTEXITCODE) { throw '爆炸序列预处理失败' }
+$Import = (Resolve-Path game/Scripts/Combat/import_blast_sheets.py).Path
+& $Editor $Project -run=pythonscript "-script=$Import" -ReimportBlastSheets -nullrhi -unattended -nop4 -NoSound
+if ($LASTEXITCODE) { throw '导入爆炸序列失败' }
+```
+
+完整生成应有 11 个 `DA_Blast_*`、45 张 `T_Blast_*` 和 5 个材质，共 61 个资产。45 张纹理含一张分通道的烟团图集。仅修改 [BlastSheet.ush](../game/Shaders/Combat/BlastSheet.ush)、[BlastPuff.ush](../game/Shaders/Combat/BlastPuff.ush) 或 [ScreenSheet.ush](../game/Shaders/Combat/ScreenSheet.ush) 时，保留已导入的资源，把最后一个编辑器命令里的 `-ReimportBlastSheets` 换成 `-BlastMaterialOnly`。不需要重建地图、原材质或蓝图。
+
+Snap 和 Cinder 的数据资产各含 84 张 24 × 24 的透明度缩略图，供[导演](snowford-staging/07-部署与实测.md)预测遮挡。已有相同版本的 61 个资产时，先重新执行预处理，再把导入命令的 `-ReimportBlastSheets` 换成 `-BlastDirectorOnly` 即可更新这两份数据。全新安装直接执行上面的完整流程。
+
+- 预览关卡用[数字键 1–7](../game/Scripts/Snowford/README.md#独立爆炸资产)切换。命令行可给下方的录制命令加 `-SnowfordExplosionGrenade` 或 `-SnowfordExplosionStyle=Vehicle`、`HeavyArtillery`、`AirBomb`、`SmokeScreen`、`SmokePuffs`。每轮 60 Hz 录制帧数分别为标准和载具 1023、重炮和空袭 1680、两种烟幕 1080。固定种子 0 和 1 可查看同类型的两次不同起爆。标准预览加 `-SnowfordExplosionClose` 可用 35.264° 俯角近看手雷或 RPG，切换其他类型会恢复对应的预设机位。
+- [雪渡地面命中](#雪渡地面命中)的编辑器测试可用 `-BlastTake=0` 或 `-BlastTake=1` 对照同一命中点的 Snap 和 Cinder。移除此参数后由爆点位置和战斗时刻决定。加 `"-LogCmds=LogCombat Verbose"` 可查看 `Impact sheet` 和 `Smoke sheet`。
+- 复测战术白烟时使用 `-ProjectileView=27`，去掉 `-BurstView`。三枚测试烟雾弹在第 1.0、1.4、2.0 秒依次释放并经过短引信。确认三条 `cloud`、烟层依次消散，以及第 1230 帧路面重新可见。用 `-ProjectileQuick` 可减少截图。加 `-HOMG2ProceduralSmoke` 只替换为粒子烟。
 
 ### 自动化检查
 
-在[构建](#构建)一节设置好变量后运行。`SnowfordExplosionPreviewPIE` 检查起爆碎块、三维纹理、镜头移动时的烟团连续性、停止与重播、随机变化和固定种子复现、24 发时最多 16 个烟团及到期清理。`ImpactSmokeLOD` 检查完整流体模式的分档和回差。两项均应成功。
+在[构建](#构建)一节设置好变量后运行。`BlastSheetClock` 覆盖非均匀采样、起止时刻、两套速度曲线、火球与余烬的帧位和两秒后烟团进度。`BlastSheetContent` 检查 11 组序列、1016 帧、各组四张图集绑定、原始跨度和时长。`SnowfordExplosionPreviewPIE` 检查主材质已无旧烟场输入、七个预览按键、碎块与暖光、镜头切换、停止与重播、固定种子、超过 4 秒不重启、主画面停播后仍有余烟、完整周期后自动换片、24 发时最多 16 个爆点、余烟为新命中让位和到期清理。
 
 ```powershell
 $Map = '/Game/Combat/FX/L_SnowfordExplosionPreview'
@@ -234,21 +225,21 @@ New-Item -ItemType Directory -Path $Run | Out-Null
 if ($LASTEXITCODE) { throw '爆炸测试进程失败' }
 $Report = Get-Content "$Run\Report\index.json" -Raw -ErrorAction Stop | ConvertFrom-Json
 $Log = Get-Content "$Run\PIE.log" -Raw -ErrorAction Stop
-foreach ($Case in 'ImpactSmokeLOD','SnowfordExplosionPreviewPIE') {
+foreach ($Case in 'BlastSheetClock','BlastSheetContent','SnowfordExplosionPreviewPIE') {
     if (!$Log.Contains("Result={Success} Name={$Case}")) { throw "$Case 未通过" }
 }
-if ($Report.failed -or $Report.notRun -or $Report.succeededWithWarnings -or $Report.succeeded -lt 2) { throw '请核对爆炸测试报告' }
+if ($Report.failed -or $Report.notRun -or $Report.succeededWithWarnings -or $Report.succeeded -lt 3) { throw '请核对爆炸测试报告' }
 ```
 
-要一并复查部署、指令和指定打击，将过滤器改为 `HOMG2.FX+HOMG2.Snowford`，添加 `-CombatTrace -SnowfordPIEShots`。核对以上两项与[三项雪渡测试](#验证指令与真实视口)，再用 `check_battle.py --orders-pie` 检查本次日志。
+要一并复查部署、指令和指定打击，将过滤器改为 `HOMG2.FX+HOMG2.Snowford`，添加 `-CombatTrace -SnowfordPIEShots`。核对以上三项与[三项雪渡测试](#验证指令与真实视口)，再用 `check_battle.py --orders-pie` 检查本次日志。
 
 ### 固定机位、绕拍与连续起爆
 
-以下命令从第 0 帧起爆，录制 60 fps、4 秒的 PNG 序列。每次使用新目录。绕拍时给编辑器追加 `-SnowfordExplosionOrbit=115`。连续看三轮时将 `$Count` 改为 720。用 `-SnowfordExplosionSeed=1` 指定起始变化值，附加 `-SnowfordExplosionFixed` 让同一爆点重复同一轮运动。
+以下命令从第 0 帧起爆，录制 60 fps 的完整 RPG 动画和残烟。每次使用新目录。绕拍时给编辑器追加 `-SnowfordExplosionOrbit=115`。连续看三轮时将 `$Count` 改为 3069。用 `-SnowfordExplosionSeed=1` 指定起始变化值，附加 `-SnowfordExplosionFixed` 让同一爆点重复同一轮运动。
 
 ```powershell
 $Map = '/Game/Combat/FX/L_SnowfordExplosionPreview'
-$Count = 240
+$Count = 1023
 $Frames = (New-Item -ItemType Directory -Path (Join-Path $Out ("Explosion-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))).FullName
 & $Editor $Project $Map -game -RenderOffscreen -windowed -ForceRes -ResX=960 -ResY=960 -unattended -nop4 -NoSound -NoSplash -DisablePython -UseFixedTimeStep -FPS=60 "-SnowfordExplosionFrames=$Frames" "-SnowfordExplosionFrameCount=$Count" -SnowfordExplosionImpactFrame=0 "-abslog=$Frames\Capture.log" '-LogCmds=LogCombat Verbose'
 if ($LASTEXITCODE) { throw '录制失败' }
@@ -259,11 +250,11 @@ foreach ($Index in 0..($Count - 1)) {
 }
 ```
 
-`Particle blast seed=` 记录起爆时的变化值。录制器在最后一张图写完后才退出，日志末尾可能出现下一轮的起爆记录。需要检查原有音效时，去掉 `-NoSound`，单独使用 `-AudioMixer -SnowfordExplosionAudioOnly` 和新目录录制 `Explosion.wav`。实时录音时去掉固定步长参数，保持相同的起爆帧并核对录音时长。
+日志中 `Impact sheet` 会记录所选贴图、种子、覆盖跨度、主动画和余烟的总时长。录制器在最后一张图写完后才退出，日志末尾可能出现下一轮的起爆记录。需要检查原有音效时，去掉 `-NoSound`，单独使用 `-AudioMixer -SnowfordExplosionAudioOnly` 和新目录录制 `Explosion.wav`。实时录音时去掉固定步长参数，保持相同的起爆帧并核对录音时长。
 
 ### 雪渡地面命中
 
-用主地图的专项镜头检查弹道、接触面、喷土和弹坑。`-ProjectileView=21` 为泥地 RPG，`23` 为泥地手雷。去掉 `-ProjectileQuick` 以获得连续画面。日志中应有实际 `impact`、`GroundFX crater` 与 `blast` 记录。普通对局保留自主射击的随机散布。
+用主地图的专项镜头检查弹道、接触面、火球、余烟和弹坑。`-ProjectileView=21` 为泥地 RPG，`23` 为泥地手雷。去掉 `-ProjectileQuick` 以获得连续画面。日志中应有实际 `impact`、`GroundFX crater` 与 `blast` 记录。普通对局保留自主射击的随机散布。
 
 ```powershell
 $Field = (New-Item -ItemType Directory -Path (Join-Path $Out ("Field21-" + (Get-Date -Format 'yyyyMMdd-HHmmss')))).FullName
@@ -272,19 +263,15 @@ if ($LASTEXITCODE) { throw '雪渡地面命中录制失败' }
 Select-String -Path "$Field\Field21.log" -Pattern 'Display: impact ','GroundFX crater','Display: blast '
 ```
 
+同一发 RPG 的村口机位可将上面的输出尺寸改为 2560 × 1440，使用 `-BurstRange=2770 -BurstAngle=35 -PlumeYaw=78 -BurstX=-2620 -BurstY=3570 -CombatSeed=323` 并保留 `-ProjectileView=21 -BurstView`。村口低机位改用 `-BurstRange=2560 -BurstAngle=14 -PlumeYaw=72`。树旁雪地用 `-BurstRange=2880 -BurstAngle=39 -PlumeYaw=56 -BurstX=8650 -BurstY=3820`。每次单独创建输出目录。当前三组机位都在第 63 帧命中，先查日志核对。以第 63 帧为起点，Cinder 的第 75、93、123、183 帧分别对应 0.2、0.5、1、2 秒。对照时保持相同机位、种子、分辨率与画质档位。
+
+加 `-BurstFullTake`，在 `-BurstView` 的 20 至 23 号机位每隔一帧保存一张，文件名保留原始 60 Hz 帧号。最后保存到 1109 帧，覆盖完整余烟及清空后的地面。叠加 `-ProjectileQuick` 可稀疏抽查。`-GroundReveal` 会主动清烟，检查消散时请去掉这个参数。
+
 ### 维护生成资产
 
-仅在改动相应源文件时运行对应命令。材质生成脚本会把 [ProceduralBlast.ush](../game/Shaders/Combat/ProceduralBlast.ush) 写入 `M_ProceduralBlast`。最后一条命令会保存蓝图并重建独立预览关卡，源地图 `L_Snowford` 只读。已有预览关卡且省略 `-RebuildPreview` 时仅更新蓝图。
+爆炸材质和图集按[本机爆炸序列](#本机爆炸序列)生成。下方命令用于重新生成独立预览蓝图及其场景，源地图 `L_Snowford` 只读。已有预览关卡且省略 `-RebuildPreview` 时仅更新蓝图。
 
 ```powershell
-# 修改闪光的命中面遮光范围时，只需重建 M_ImpactFlash。
-$Flash = (Resolve-Path game/Scripts/Combat/impact_flash.py).Path
-& $Editor $Project -run=pythonscript "-script=$Flash" -nullrhi -unattended -nop4 -NoSound
-if ($LASTEXITCODE) { throw '生成闪光遮光材质失败' }
-
-$Script = (Resolve-Path game/Scripts/Combat/procedural_blast.py).Path
-& $Editor $Project -run=pythonscript "-script=$Script" -nullrhi -unattended -nop4 -NoSound
-if ($LASTEXITCODE) { throw '生成体积材质失败' }
 & $Editor $Project -run=SnowfordExplosionPreview -RebuildPreview -nullrhi -unattended -nop4 -NoSound
 if ($LASTEXITCODE) { throw '生成预览蓝图和地图失败' }
 ```
@@ -347,7 +334,7 @@ if ($LASTEXITCODE) { throw '逐发检查失败' }
 
 爆炸验证见[雪渡地面命中](#雪渡地面命中)和[爆炸烟尘](../game/Scripts/Snowford/README.md#爆炸烟尘)。只有在编辑器的 `-CombatDeploymentCheck -ProjectileView` 测试镜头中跳过自主火箭弹的随机散布，保留碰撞检查。普通对局和常规 PIE 均使用原有散布。
 
-烟场回归使用 `check_impact.py --burst` 覆盖县道、雪地 RPG、手雷和三团同时存在的场景。它检查早期尖锋和碎块回落，也检查起爆后 0.75 至 2 秒的黑烟重心是否继续升高、烟柱是否仍有厚度和回流、浅尘的重心是否留在黑烟下方。烟量单调衰减从 1.75 秒采样点开始检查，此时卷入的新尘已经停止。
+自动观战回归时在[自动化检查](#自动化检查)中使用筛选器 `HOMG2.FX+HOMG2.Snowford`，追加 `-CombatTrace -SnowfordDirectorDebug`。核对 11 项结果。预览测试还会检查镜头前后的遮挡差异、第 7 秒的余烟、预判不改变动画进度，以及同屏超过 16 发时只计算实际绘制的爆点。实战使用[导演自检](../game/Scripts/Snowford/README.md#自动观战导演)，对照 `beat_sample` 的 `plumes`、`light_from`、`light_to` 和连续画面。
 
 对照《Defilade》时使用固定视角 21 并保留全画面。参考原片以 30 帧每秒播放，雪渡以 60 帧每秒连续录制。第一次明显白闪是参考第 1056 帧和雪渡截图第 63 帧。参考逐帧前进时，雪渡每次取后两帧，比较到爆闪后 3 秒。参考镜头随后会推进并抬出烟顶，因此逐帧对照片用于核对时序，固定视角也用来区分出画和消散。雪渡录制参数可用 `-ProjectileView=21 -BurstView -BurstAngle=38 -PlumeYaw=70 -BurstRange=3200`，并去掉 `-ProjectileQuick`。
 
@@ -356,7 +343,7 @@ if ($LASTEXITCODE) { throw '逐发检查失败' }
 | 改动 | 检查 |
 | --- | --- |
 | 室内接敌或拖救 | `-CombatCQBProbe`、`-CombatEvacTest`、`-CombatDropTest` 和 `-CombatRescueWindowTest` 的组合见 [专项命令](../game/Scripts/Snowford/README.md#复测) |
-| 爆炸、弹坑或精度 | [实际碰撞和落点检查](../game/Scripts/Snowford/README.md#爆炸折射与地表破坏) 与 [破坏文档](Destruction.md) |
+| 爆炸、弹坑或精度 | [实际碰撞和落点检查](../game/Scripts/Snowford/README.md#爆炸与地表破坏) 与 [破坏文档](Destruction.md) |
 | 声音、混音 | [战斗声音](../game/Scripts/Snowford/README.md#战斗声音) 使用 `-AudioMixer` 和 `-CombatMixCheck`，去掉 `-NoSound` |
 | 材质、地图生成和冬季植被 | [重新生成与检查](../game/Scripts/Snowford/README.md#重新生成)。全量重导入会覆盖同名地图和生成资产 |
 | 旧战场和双客户端 | [Field 工具](../game/Scripts/Field/README.md) 使用独立的菜单和地图 |

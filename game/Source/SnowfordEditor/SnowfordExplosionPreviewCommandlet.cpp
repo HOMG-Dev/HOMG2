@@ -29,7 +29,8 @@ namespace
 const TCHAR* const LoopBlueprintPath=TEXT("/Game/Combat/FX/BP_ProceduralExplosion");
 const TCHAR* const MapPath=TEXT("/Game/Combat/FX/L_SnowfordExplosionPreview");
 const FVector Impact(4400.,1350.,8.);
-constexpr double StageRadius=2600.;
+// Include the hillside seen behind the full-size air-bomb columns.
+constexpr double StageRadius=18000.;
 
 bool SaveNewAsset(UObject* Asset,const FString& Filename)
 {
@@ -120,9 +121,6 @@ int32 USnowfordExplosionPreviewCommandlet::Main(const FString& Params)
     LoopDefaults->VariationSeed=0;
     LoopDefaults->bPlaySound=false;
     LoopDefaults->AutoPlayDelay=.35f;
-    LoopDefaults->SmokeWidthScale=1.f;
-    LoopDefaults->SmokeRiseScale=.78f;
-    LoopDefaults->SmokeDensityScale=1.36f;
     // A freshly compiled class cached its native defaults before the edits.
     // Refresh the copy list before spawning into this same process's world.
     LoopClass->UpdateCustomPropertyListForPostConstruction();
@@ -164,20 +162,17 @@ int32 USnowfordExplosionPreviewCommandlet::Main(const FString& Params)
     Camera->SetActorLabel(TEXT("Explosion review camera"));
     World->EditorViews[LVT_Perspective]=FLevelViewportInfo(Eye,Angle,DEFAULT_ORTHOZOOM);
     auto* Explosion=World->SpawnActor<ACombatExplosion>(LoopBlueprint->GeneratedClass,Impact,FRotator::ZeroRotator);
-    if(!Explosion || !Explosion->bAutoPlay || !Explosion->bLoopPlayback || Explosion->bPlaySound ||
-        Explosion->SmokeWidthScale!=LoopDefaults->SmokeWidthScale || Explosion->SmokeRiseScale!=LoopDefaults->SmokeRiseScale ||
-        Explosion->SmokeDensityScale!=LoopDefaults->SmokeDensityScale)
+    if(!Explosion || !Explosion->bAutoPlay || !Explosion->bLoopPlayback || Explosion->bPlaySound)
     {
         UE_LOG(LogBuildExplosionPreview,Error,TEXT("Preview did not inherit the loop Blueprint defaults"));
         World->DestroyWorld(false);
         return 1;
     }
-    Explosion->GroundColour=LoadObject<UTexture2D>(nullptr,TEXT("/Game/Maps/Snowford/Surfaces/T_AtlasVillage.T_AtlasVillage"));
     Explosion->Tags.Add(TEXT("ExplosionPreviewSubject"));
     Explosion->SetActorLabel(TEXT("Snowford explosion (Space to replay)"));
 
     FAssetCompilingManager::Get().FinishAllCompilation();
-    const bool bSaved=Scenery>0 && Explosion->GroundColour && SaveNewAsset(World,MapFile);
+    const bool bSaved=Scenery>0 && SaveNewAsset(World,MapFile);
     UE_LOG(LogBuildExplosionPreview,Display,TEXT("Preview contains %d scenery and lighting actors"),Scenery);
     World->DestroyWorld(false);
     return bSaved?0:1;
