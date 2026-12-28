@@ -70,7 +70,7 @@ void ASnowfordController::SetOrderTool(EDeploymentControl Control)
     {
         auto* B=GetBattle();
         if(!B)return;
-        const auto Info=Orders.Rockets(B->Units);
+        const auto Info=Orders.Rockets(B->View().Units);
         if(Control==EDeploymentControl::CancelRocket)
         {
             if(Info.Assigned==INDEX_NONE)return;
@@ -79,7 +79,7 @@ void ASnowfordController::SetOrderTool(EDeploymentControl Control)
             Orders.bError=false;
             Orders.Notice=Info.AssignedCount>1?
                 FString::Printf(TEXT("已取消 %d 个指定打击"),Info.AssignedCount):FString(TEXT("已取消指定打击"));
-            Orders.NoticeUntil=B->Time+1.5f;
+            Orders.NoticeUntil=B->View().Time+1.5f;
             return;
         }
         if(Info.Available<=0 || Info.Assigned!=INDEX_NONE)return;
@@ -118,13 +118,13 @@ ECombatPlacement ASnowfordController::ResolveOrderTarget(const ACombatBattleSimu
     {
         if(Hit.Control==EDeploymentControl::Objective)
         {
-            Ground=Battle.Zones[Hit.Id].Center;
+            Ground=Battle.View().Zones[Hit.Id].Center;
             return ECombatPlacement::Clear;
         }
-        if(Hit.IsUnit() && Battle.Units.IsValidIndex(Hit.Id))
+        if(Hit.IsUnit() && Battle.View().Units.IsValidIndex(Hit.Id))
         {
             // A label is a shortcut to the ground beneath it at click time.
-            Ground=Battle.Units[Hit.Id].Foot;
+            Ground=Battle.View().Units[Hit.Id].Foot;
             return ECombatPlacement::Clear;
         }
     }
@@ -135,7 +135,7 @@ void ASnowfordController::GiveOrder(FVector2D Pixel,ECombatOrder Kind,TOptional<
 {
     auto* B=GetBattle();
     const auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(!B || B->IsDeploying() || B->bFinished || !View || Orders.Selected.IsEmpty())return;
+    if(!B || B->IsDeploying() || B->View().bFinished || !View || Orders.Selected.IsEmpty())return;
     auto Result=ECombatPlacement::Clear;
     FVector Ground=FVector::ZeroVector;
     if(PressArea.IsSet())Ground=*PressArea;
@@ -147,7 +147,7 @@ void ASnowfordController::GiveOrder(FVector2D Pixel,ECombatOrder Kind,TOptional<
     if(Result==ECombatPlacement::Clear)
         Result=B->IssueOrder(Orders.Team,Orders.Selected,Kind,Ground);
     Orders.bError=Result!=ECombatPlacement::Clear;
-    Orders.NoticeUntil=B->Time+1.6f;
+    Orders.NoticeUntil=B->View().Time+1.6f;
     if(Orders.bError)
     {
         Orders.Notice=Result==ECombatPlacement::Occupied?TEXT("空间不足，请选开阔处"):
@@ -176,7 +176,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
     if(!Left && !Right && !Shortcut)return false;
     auto* B=GetBattle();
     auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(!B || !View || B->IsDeploying() || B->bFinished)return false;
+    if(!B || !View || B->IsDeploying() || B->View().bFinished)return false;
     const bool Down=P.Event==IE_Pressed || P.Event==IE_DoubleClick;
     if(Shortcut)
     {
@@ -265,7 +265,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
         if(!Orders.bAdd)Orders.Selected.Reset();
         if(Orders.IsBox())
         {
-            for(const auto& F:B->Units)
+            for(const auto& F:B->View().Units)
                 if(InSelectionBox(F.Id))Orders.Selected.AddUnique(F.Id);
         }
         else if(Hit.IsUnit() && B->CanCommand(Hit.Id,Orders.Team))
@@ -284,14 +284,14 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
 void ASnowfordController::TickOrders(float Dt)
 {
     const auto* B=GetBattle();
-    if(!B || B->bFinished)
+    if(!B || B->View().bFinished)
     {
         CancelOrderGesture();
         Orders={};
         return;
     }
     Orders.Selected.RemoveAll([&](int32 Id){return !B->CanCommand(Id,Orders.Team);});
-    if((Orders.Targeting() && Orders.Selected.IsEmpty()) || (Orders.TargetingRocket() && Orders.Rockets(B->Units).Available<=0))
+    if((Orders.Targeting() && Orders.Selected.IsEmpty()) || (Orders.TargetingRocket() && Orders.Rockets(B->View().Units).Available<=0))
         CancelOrderGesture();
     int32 Width=0,Height=0;
     GetViewportSize(Width,Height);
@@ -321,7 +321,7 @@ void ASnowfordController::UpdateCameraManager(float DeltaSeconds)
     TArray<FOrderMarker,TInlineAllocator<FCombatRoster::SquadSize>> Points;
     auto* B=GetBattle();
     const auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(B && View && View->bShowHUD && !B->bFinished && !B->IsDeploying() && !Orders.Selected.IsEmpty())
+    if(B && View && View->bShowHUD && !B->View().bFinished && !B->IsDeploying() && !Orders.Selected.IsEmpty())
     {
         if(Orders.Aiming() && Orders.TargetingRocket())TargetRocket(*B,false);
         else if(Orders.Aiming())
@@ -339,9 +339,9 @@ void ASnowfordController::UpdateCameraManager(float DeltaSeconds)
         for(int32 Id:Orders.Selected)
         {
             if(!B->CanCommand(Id,Orders.Team))continue;
-            const auto Target=Orders.Destination(B->Units[Id]);
+            const auto Target=Orders.Destination(B->View().Units[Id]);
             if(Target.IsSet() && !Points.ContainsByPredicate([&](const auto& Item){return Item.Point==*Target;}))
-                Points.Add({*Target,Orders.TargetWallNormal(B->Units[Id])});
+                Points.Add({*Target,Orders.TargetWallNormal(B->View().Units[Id])});
         }
     }
 

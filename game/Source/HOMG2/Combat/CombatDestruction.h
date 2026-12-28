@@ -12,6 +12,7 @@ class UStaticMesh;
 struct FCombatDestructionState;
 struct FCombatFighter;
 
+UENUM(BlueprintType)
 enum class ECombatStructure : uint8
 {
     Ignore, Timber, Light, Metal, Vehicle, Pole, Fixture, Stone, Tree, Masonry, Building, Panel, Cable

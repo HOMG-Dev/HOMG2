@@ -23,7 +23,7 @@ void ASnowfordController::CheckDeploymentInput()
 {
     auto* B=GetBattle();
     auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(!B || !View || B->Units.Num()!=FCombatRoster::Total)return;
+    if(!B || !View || B->View().Units.Num()!=FCombatRoster::Total)return;
 #if WITH_EDITOR
     if(DeploymentFrame<30 && FAssetCompilingManager::Get().GetNumRemainingAssets()!=0)return;
 #endif
@@ -74,7 +74,7 @@ void ASnowfordController::CheckDeploymentInput()
     };
     const auto Moved=[&](int32 Id)
     {
-        const auto& F=B->Units[Id];
+        const auto& F=B->View().Units[Id];
         return !F.Foot.Equals(TestFormation[Id],50.) && F.Foot==F.PreviousFoot
             && F.Foot.Equals(B->Figures[Id]->GetActorLocation(),1.);
     };
@@ -120,7 +120,7 @@ void ASnowfordController::CheckDeploymentInput()
         {
             const double T=FMath::Max(0.,Seconds-2.117);
             const double Phase=FMath::SmoothStep(0.,18.,T);
-            Centre=FVector(3400.,0.,250.+Phase*371.)+B->Wind*(T*.655);
+            Centre=FVector(3400.,0.,250.+Phase*371.)+B->View().Wind*(T*.655);
             Distance=1940.+Phase*1500.;
             const double Azimuth=ViewIndex==8?-94.:ViewIndex==9?
                 -20.-225.*FMath::SmoothStep(0.,11.,T):20.;
@@ -129,7 +129,7 @@ void ASnowfordController::CheckDeploymentInput()
         if(ViewIndex==11)
         {
             const double T=FMath::Clamp(Seconds-2.117,0.,6.);
-            Centre=FVector(3475.,-10.,143.+T*43.)+B->Wind*T*.53;
+            Centre=FVector(3475.,-10.,143.+T*43.)+B->View().Wind*T*.53;
             Distance=1090.+T*201.;
             Look=FRotator(-9.,-108.+T*3.,0.);
         }
@@ -148,21 +148,21 @@ void ASnowfordController::CheckDeploymentInput()
         if(ViewIndex==15)
         {
             const double T=FMath::Max(0.,Seconds-4.85);
-            Centre=FVector(-625.,0.,128.+T*25.)+B->Wind*T*.52;
+            Centre=FVector(-625.,0.,128.+T*25.)+B->View().Wind*T*.52;
             Distance=1280.+T*99.;
             Look=FRotator(-14.-T*1.27,-94.,0.);
         }
         if(ViewIndex==17 || ViewIndex==18)
         {
             const double T=FMath::Max(0.,Seconds-2.117);
-            Centre=FVector(3400.,0.,118.+FMath::Min(T,6.)*37.)+B->Wind*(T*.50);
+            Centre=FVector(3400.,0.,118.+FMath::Min(T,6.)*37.)+B->View().Wind*(T*.50);
             Distance=(ViewIndex==17?1790.:1340.)+T*72.;
             Look=ViewIndex==17?FRotator(-49.,123.,0.):FRotator(-21.,-88.,0.);
         }
         if(ViewIndex==19)
         {
             const double T=FMath::Max(0.,Seconds-1.05);
-            Centre=FVector(1740.,-734.,151.+FMath::Min(T,6.)*45.)+B->Wind*(T*.54);
+            Centre=FVector(1740.,-734.,151.+FMath::Min(T,6.)*45.)+B->View().Wind*(T*.54);
             Distance=1920.+T*70.;
             Look=FRotator(-38.,-126.,0.);
         }
@@ -201,7 +201,7 @@ void ASnowfordController::CheckDeploymentInput()
                 auto* FX=B->FindComponentByClass<UCombatEffectsComponent>();
                 auto* Ground=B->FindComponentByClass<UCombatGroundComponent>();
                 Check(FX && Ground && Blocked==(I<5),TEXT("gun effect contact"));
-                if(FX && Ground)FX->Gunshot({0,Start,Blocked?Hit.ImpactPoint:End,B->Time},Start,I>1,I==6,Hit,*Map,*Ground);
+                if(FX && Ground)FX->Gunshot({0,Start,Blocked?Hit.ImpactPoint:End,B->View().Time},Start,I>1,I==6,Hit,*Map,*Ground);
             }
         }
         // Optional side light for comparing the same impact from different
@@ -214,7 +214,7 @@ void ASnowfordController::CheckDeploymentInput()
             const FVector Origin=ViewIndex==19?FVector(1655.,-513.,93.):FVector(3400.,0.,22.);
             const double Lift=188.+147.*(1.-FMath::Exp(-T*1.3))+FMath::Min(T,12.)*28.;
             const double Drift=.59+.12*FMath::SmoothStep(4.,17.,T);
-            Centre=Origin+FVector(0.,0.,Lift)+B->Wind*(T*Drift);
+            Centre=Origin+FVector(0.,0.,Lift)+B->View().Wind*(T*Drift);
             const double Follow=FMath::SmoothStep(1.8,6.5,T);
             Centre.Z+=115.*Follow;
             Distance=2010.+FMath::Min(T,15.)*96.+FMath::Max(0.,T-15.)*42.+213.*Follow;
@@ -232,20 +232,20 @@ void ASnowfordController::CheckDeploymentInput()
         if(ViewIndex==6)
         {
             Centre=FVector(-2220.,0.,160.);
-            if(B->Projectiles.Num())
+            if(B->View().Projectiles.Num())
             {
-                const auto& P=B->Projectiles[0];
+                const auto& P=B->View().Projectiles[0];
                 Centre=P.DisplayPoint(B->ProjectileAlpha())-P.Velocity.GetSafeNormal()*134.;
             }
-            else if(B->Blasts.Num())Centre=B->Blasts[0].Origin;
+            else if(B->View().Blasts.Num())Centre=B->View().Blasts[0].Origin;
             Distance=540.;
             Look=FRotator(-24.,-78.,0.);
         }
         if(ViewIndex==7)
         {
             Centre=FVector(-2180.,0.,168.);
-            if(B->Projectiles.Num())Centre=B->Projectiles[0].DisplayPoint(B->ProjectileAlpha());
-            else if(B->Blasts.Num())Centre=B->Blasts[0].Origin;
+            if(B->View().Projectiles.Num())Centre=B->View().Projectiles[0].DisplayPoint(B->ProjectileAlpha());
+            else if(B->View().Blasts.Num())Centre=B->View().Blasts[0].Origin;
             Centre.Z+=16.;
             Distance=321.;
             Look=FRotator(-16.,-87.,0.);
@@ -367,12 +367,12 @@ void ASnowfordController::CheckDeploymentInput()
             Orders.Selected={0};
             if(!Close)Orders.Selected.Append({1,2});
             GiveOrder(Project(FVector(Close?-2630.:-3450.,0.,16.)),ECombatOrder::Move);
-            Check(B->Units[0].Order.Kind==ECombatOrder::Move,TEXT("contact: move accepted"));
+            Check(B->View().Units[0].Order.Kind==ECombatOrder::Move,TEXT("contact: move accepted"));
         }
         if(Frame==366 && !Close)
         {
             GiveOrder(Project(FVector(-3800.,0.,16.)),ECombatOrder::Attack);
-            Check(B->Units[0].Order.Attacking(),TEXT("contact: area accepted"));
+            Check(B->View().Units[0].Order.Attacking(),TEXT("contact: area accepted"));
         }
         const int32 Count=Close?180:315;
         if(Frame>=72 && Frame<72+2*Count && Frame%2==0 && !FScreenshotRequest::IsScreenshotRequested())
@@ -409,7 +409,7 @@ void ASnowfordController::CheckDeploymentInput()
             const bool Assault=Frame==286;
             const FVector Goal(Assault?-2340.:-3760.,0.,16.);
             GiveOrder(Project(Goal),Assault?ECombatOrder::Attack:ECombatOrder::Move);
-            const auto& Order=B->Units[0].Order;
+            const auto& Order=B->View().Units[0].Order;
             Check(Order.Active() && Order.Attacking()==Assault,TEXT("orders: valid marker"));
             UE_LOG(LogCombat,Display,TEXT("Order clip target %s"),*Project(Order.Anchor).ToString());
         }
@@ -474,8 +474,8 @@ void ASnowfordController::CheckDeploymentInput()
         if(T==698)Left(true);
         if(T==708)
         {
-            Check(B->Time==0 && B->IsInside(0,B->Units[1].Foot) && B->IsInside(0,B->Units[10].Foot)
-                && FVector::Dist2D(B->Units[3].Foot,FVector(-3240,0,16))<80.,TEXT("film formation"));
+            Check(B->View().Time==0 && B->IsInside(0,B->View().Units[1].Foot) && B->IsInside(0,B->View().Units[10].Foot)
+                && FVector::Dist2D(B->View().Units[3].Foot,FVector(-3240,0,16))<80.,TEXT("film formation"));
             Left(false);
         }
 #if WITH_EDITOR
@@ -501,14 +501,14 @@ void ASnowfordController::CheckDeploymentInput()
     if(Frame==1)IFileManager::Get().MakeDirectory(*Dir,true);
     if(Frame==25)
     {
-        for(const auto& F:B->Units)TestFormation.Add(F.Foot);
-        Check(B->IsDeploying() && B->Time==0 && !B->bFinished,TEXT("default entry"));
+        for(const auto& F:B->View().Units)TestFormation.Add(F.Foot);
+        Check(B->IsDeploying() && B->View().Time==0 && !B->View().bFinished,TEXT("default entry"));
     }
     if(Frame<30)return;
     if(Frame==34)
     {
         bool Access=true;
-        for(const auto& F:B->Units)
+        for(const auto& F:B->View().Units)
         {
             for(auto Source:{Control::Roster,Control::Soldier})
             {
@@ -522,7 +522,7 @@ void ASnowfordController::CheckDeploymentInput()
         TestPointer=FVector2D(Width*.56,Height*.64);
     }
     if(Frame==65)Shot(TEXT("Overview"));
-    if(Frame==66)Click(Project(B->Units[7].Foot+FVector(0,0,72)));
+    if(Frame==66)Click(Project(B->View().Units[7].Foot+FVector(0,0,72)));
     if(Frame==68)
     {
         Check(Deployment.Selected==7,TEXT("direct body selection"));
@@ -530,7 +530,7 @@ void ASnowfordController::CheckDeploymentInput()
     }
     if(Frame==72)
     {
-        Check(Deployment.Selected==3 && B->Units[Deployment.Selected].Kit.IsHeavy(),TEXT("blue heavy selection"));
+        Check(Deployment.Selected==3 && B->View().Units[Deployment.Selected].Kit.IsHeavy(),TEXT("blue heavy selection"));
         Shot(TEXT("Heavy"));
     }
     if(Frame==74)BeginDrag(Control::Soldier,3,Project(Road));
@@ -544,10 +544,10 @@ void ASnowfordController::CheckDeploymentInput()
     {
         // World units per pixel change with resolution and zoom. Verify that
         // the committed foot projects back to the exact cursor pixel.
-        const auto Placed=Project(B->Units[3].Foot);
+        const auto Placed=Project(B->View().Units[3].Foot);
         Check(B->CanUndoDeployment() && Moved(3) && FMath::Abs(Placed.X-TestPointer.X)<=1.01
             && FMath::Abs(Placed.Y-TestPointer.Y)<=1.01,TEXT("accurate ground position"));
-        TestPosition=B->Units[3].Foot;
+        TestPosition=B->View().Units[3].Foot;
         BeginDrag(Control::Roster,10,Project(TestPosition));
     }
     if(Frame==86)
@@ -556,7 +556,7 @@ void ASnowfordController::CheckDeploymentInput()
         Shot(TEXT("Blocked"));
         Left(false);
     }
-    if(Frame==88)BeginDrag(Control::Roster,10,Project(B->Zones[0].Center+FVector(0,0,1030)));
+    if(Frame==88)BeginDrag(Control::Roster,10,Project(B->View().Zones[0].Center+FVector(0,0,1030)));
     if(Frame==90)
     {
         Check(Deployment.Placement!=ECombatPlacement::Clear && !Moved(10),TEXT("reject rooftop"));
@@ -588,7 +588,7 @@ void ASnowfordController::CheckDeploymentInput()
     if(Frame==98)
     {
         Click(At(Control::Undo));
-        Check(Moved(3) && B->Units[3].Foot==TestPosition,TEXT("restore can be undone"));
+        Check(Moved(3) && B->View().Units[3].Foot==TestPosition,TEXT("restore can be undone"));
         Click(At(Control::Undo));
         Check(!Moved(3) && !B->CanUndoDeployment(),TEXT("undo history"));
         FVector Foot;
@@ -599,14 +599,14 @@ void ASnowfordController::CheckDeploymentInput()
     if(Frame==116)BeginDrag(Control::Roster,10,Project(Hall));
     if(Frame==119)
     {
-        Check(Moved(10) && B->IsInside(0,B->Units[10].Foot),TEXT("deploy into cutaway first floor"));
+        Check(Moved(10) && B->IsInside(0,B->View().Units[10].Foot),TEXT("deploy into cutaway first floor"));
         Shot(TEXT("HallDrag"));
     }
     if(Frame==120)Left(false);
     if(Frame==124)
     {
         Check(Moved(10) && Deployment.Selected==10 && B->HasCustomDeployment(),TEXT("red heavy deployed"));
-        TestPosition=B->Units[10].Foot;
+        TestPosition=B->View().Units[10].Foot;
         TestPointer=FVector2D(Width*.6,Height*.64);
     }
     if(Frame==139)Shot(TEXT("Interior"));
@@ -623,7 +623,7 @@ void ASnowfordController::CheckDeploymentInput()
         Check(EyeHeight==2410.,TEXT("square focus"));
         BeginDrag(Control::Roster,4,Project(FVector(-310,1780,14)));
         Left(false);
-        Check(Moved(4) && B->IsInside(1,B->Units[4].Foot),TEXT("quick drag between frames"));
+        Check(Moved(4) && B->IsInside(1,B->View().Units[4].Foot),TEXT("quick drag between frames"));
     }
     if(Frame==179)Shot(TEXT("Square"));
     if(Frame==180)Key(EKeys::Zero,IE_Pressed);
@@ -631,33 +631,33 @@ void ASnowfordController::CheckDeploymentInput()
     if(Frame==191)
     {
         B->StepSimulation();
-        Check(B->Time==0 && B->Shots.IsEmpty() && B->Projectiles.IsEmpty()
-            && !B->bFinished && B->Winner==INDEX_NONE && !B->Units.ContainsByPredicate([](const auto& F)
+        Check(B->View().Time==0 && B->View().Shots.IsEmpty() && B->View().Projectiles.IsEmpty()
+            && !B->View().bFinished && B->View().Winner==INDEX_NONE && !B->View().Units.ContainsByPredicate([](const auto& F)
             {return F.Shots || F.Moving() || F.Health!=100 || F.Suppression || F.Ammo!=F.Kit.Capacity();}),
             TEXT("deployment freezes decisions, ammunition, elimination and clock"));
         TestFormation.Reset();
-        for(const auto& F:B->Units)TestFormation.Add(F.Foot);
+        for(const auto& F:B->View().Units)TestFormation.Add(F.Foot);
         TestPointer=At(Control::Start);
         Left(true);
     }
     if(Frame==193)
     {
         Left(false);
-        Check(!B->IsDeploying() && B->Time==0 && B->Units[10].Foot==TestPosition,TEXT("start uses formation"));
-        Check(B->PlaceSoldier(10,Road,true)!=ECombatPlacement::Clear && B->Units[10].Foot==TestPosition,
+        Check(!B->IsDeploying() && B->View().Time==0 && B->View().Units[10].Foot==TestPosition,TEXT("start uses formation"));
+        Check(B->PlaceSoldier(10,Road,true)!=ECombatPlacement::Clear && B->View().Units[10].Foot==TestPosition,
             TEXT("placement locked in combat"));
     }
     if(Frame==214)
     {
-        Check(B->Time>0 && !B->IsDeploying() && At(Control::Start).X<0,TEXT("live simulation"));
+        Check(B->View().Time>0 && !B->IsDeploying() && At(Control::Start).X<0,TEXT("live simulation"));
         Shot(TEXT("Fight"));
     }
     if(Frame==225)Key(EKeys::BackSpace,IE_Pressed);
     if(Frame==226)Key(EKeys::BackSpace,IE_Released);
     if(Frame==233)
     {
-        bool Restored=B->IsDeploying() && B->HasCustomDeployment() && B->Time==0;
-        for(const auto& F:B->Units)Restored &= F.Foot==TestFormation[F.Id] && F.Foot==F.PreviousFoot;
+        bool Restored=B->IsDeploying() && B->HasCustomDeployment() && B->View().Time==0;
+        for(const auto& F:B->View().Units)Restored &= F.Foot==TestFormation[F.Id] && F.Foot==F.PreviousFoot;
         Check(Restored,TEXT("restart reuses confirmed positions"));
         Click(At(Control::Restore));
         Check(!B->HasCustomDeployment(),TEXT("defaults remain available after restart"));
@@ -688,7 +688,7 @@ void ASnowfordController::CheckDeploymentInput()
         // the sill blocks the right door, while the far tile strip is visible.
         BeginDrag(Control::Roster,10,Project(FVector(902,-1800,41)));
         Left(false);
-        Check(Deployment.Placement==ECombatPlacement::Blocked && !B->IsInside(0,B->Units[10].Foot),
+        Check(Deployment.Placement==ECombatPlacement::Blocked && !B->IsInside(0,B->View().Units[10].Foot),
             TEXT("near wall rejects occluded floor"));
         BeginDrag(Control::Roster,1,Project(FVector(-312,-1800,41)));
         Left(false);
@@ -701,12 +701,12 @@ void ASnowfordController::CheckDeploymentInput()
                 if(B->CheckDeployment(10,Target,Floor)!=ECombatPlacement::Clear)continue;
                 BeginDrag(Control::Roster,10,Project(Target));
                 Left(false);
-                if(B->IsInside(0,B->Units[10].Foot))break;
+                if(B->IsInside(0,B->View().Units[10].Foot))break;
             }
-            if(B->IsInside(0,B->Units[10].Foot))break;
+            if(B->IsInside(0,B->View().Units[10].Foot))break;
         }
         TestPointer=FVector2D(-1,-1);
-        Check(B->IsInside(0,B->Units[1].Foot) && B->IsInside(0,B->Units[10].Foot),
+        Check(B->IsInside(0,B->View().Units[1].Foot) && B->IsInside(0,B->View().Units[10].Foot),
             TEXT("oblique camera deployment"));
     }
     if(Frame==335)Shot(TEXT("HallView"));

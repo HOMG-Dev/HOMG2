@@ -37,7 +37,7 @@ void ASnowfordHUD::DrawHUD()
     if(!Canvas||!PC)return;
     ACombatBattleSimulation* B=PC->GetBattle();
     Regions.Reset();
-    if(!B||B->Units.Num()!=FCombatRoster::Total)return;
+    if(!B||B->View().Units.Num()!=FCombatRoster::Total)return;
     if(B->IsDeploying())
     {
         DrawDeployment(*PC,*B);
@@ -70,8 +70,8 @@ void ASnowfordHUD::DrawHUD()
     };
 
     TArray<FBox2D> Taken;
-    if(!B->bFinished)DrawOrderLines(*PC,*B,Taken);
-    FSnowfordDirectorDebug Debug;
+    if(!B->View().bFinished)DrawOrderLines(*PC,*B,Taken);
+    FBattleDirectorDebug Debug;
     const bool bDebug=PC->GetDirectorDebug(Debug);
     const float DebugScale=FMath::Min(S,Width/554.f);
     const float DebugWidth=514.f*DebugScale;
@@ -123,13 +123,13 @@ void ASnowfordHUD::DrawHUD()
         if(!Debug.Story.IsEmpty())Line(Debug.Story,16,78,478,12,Accent,true);
         const auto Person=[&](int32 Id,const FString& Caption,float Left)
         {
-            if(B->Units.IsValidIndex(Id))Line(Caption,Left,Header-17,231,11.5f,TeamBright[B->Units[Id].Team],true);
+            if(B->View().Units.IsValidIndex(Id))Line(Caption,Left,Header-17,231,11.5f,TeamBright[B->View().Units[Id].Team],true);
         };
         Person(Debug.Primary,Debug.PrimaryLabel,16);
         Person(Debug.Secondary,Debug.SecondaryLabel,262);
         if(!bExpanded)return;
         static const TCHAR* Tabs[]={TEXT("故事线"),TEXT("交火"),TEXT("选镜"),TEXT("可读性"),TEXT("运镜"),TEXT("节奏"),TEXT("投射")};
-        static_assert(UE_ARRAY_COUNT(Tabs)==FSnowfordDirectorDebug::PageCount);
+        static_assert(UE_ARRAY_COUNT(Tabs)==FBattleDirectorDebug::PageCount);
         Box(DebugX+3*Scale,DebugY+Header*Scale,511*Scale,31*Scale,Ink(35,49,61,.88f));
         for(int32 Index=0;Index<UE_ARRAY_COUNT(Tabs);++Index)
         {
@@ -167,11 +167,11 @@ void ASnowfordHUD::DrawHUD()
                 Box(Center-Sign*20*D+(I*5-(FCombatRoster::SquadSize*5-4)*.5f)*D,Top+30*D,4*D,3*D,I<Ready?TeamBright[Team]:Ink(74,79,83));
             Box(CX+Sign*55*D,Top+9*D,D,28*D,Ink(223,232,241,.23f));
         }
-        const int Sec=FMath::FloorToInt(B->Time);
+        const int Sec=FMath::FloorToInt(B->View().Time);
         Text(TEXT("歼灭战"),CX,Top+13*D,11.5f,Paper,true);
         Text(FString::Printf(TEXT("%02d:%02d"),Sec/60,Sec%60),CX,Top+31*D,10.5f,Ink(206,217,225));
     }
-    if(!PC->bDrawStatus && !B->bFinished)
+    if(!PC->bDrawStatus && !B->View().bFinished)
     {
         DrawOrderControls(*PC,*B);
         DrawDirectorDebug();
@@ -185,7 +185,7 @@ void ASnowfordHUD::DrawHUD()
     const bool Wide=PC->GetEyeHeight()>13000.;
     for(int I=0;I<2;++I)
     {
-        const auto& Zone=B->Zones[I];
+        const auto& Zone=B->View().Zones[I];
         if(I==0 && !B->IsInside(0,Zone.Center))continue;
         const FLinearColor Mark=Paper.CopyWithNewOpacity(.78f);
         FVector2D Pos;
@@ -202,7 +202,7 @@ void ASnowfordHUD::DrawHUD()
         }
     }
     // Both rifle tracers and support projectiles are depth tested in the world.
-    if(PC->GetEyeHeight()>3000.)for(const auto& P:B->Projectiles)
+    if(PC->GetEyeHeight()>3000.)for(const auto& P:B->View().Projectiles)
     {
         FVector2D XY;
         if(!Projected(P.DisplayPoint(B->ProjectileAlpha()),XY)||!InBounds(XY,10*S))continue;
@@ -213,9 +213,9 @@ void ASnowfordHUD::DrawHUD()
         Taken.Add(FBox2D(XY-FVector2D(18*S,25*S),XY+FVector2D(18*S,4*S)));
     }
     const bool Inspect=PC->IsInputKeyDown(EKeys::LeftAlt) && !PC->IsInputKeyDown(EKeys::RightMouseButton);
-    for(const auto& U:B->Units)
+    for(const auto& U:B->View().Units)
     {
-        if(U.bDead && B->Time-U.DownAt>3.5f)continue;
+        if(U.bDead && B->View().Time-U.DownAt>3.5f)continue;
         FVector2D XY;
         const auto* Body=B->Figures[U.Id]->Body.Get();
         FVector Head=U.Active()?U.Foot+FVector(0,0,193.-U.Crouch*55.):U.Foot+FVector(0,0,55);
@@ -257,7 +257,7 @@ void ASnowfordHUD::DrawHUD()
             }
         float X=Center.X-W*.5,Y=Center.Y-H*.5;
         const auto Team=F.Team;
-        if(F.Active() && !B->bFinished)
+        if(F.Active() && !B->View().bFinished)
         {
             Regions.Add({FBox2D(FVector2D(X,Y),FVector2D(X+W,Y+H)),{EDeploymentControl::Soldier,F.Id}});
             if(PC->OrderState().Selected.Contains(F.Id) || PC->InSelectionBox(F.Id))
@@ -300,18 +300,18 @@ void ASnowfordHUD::DrawHUD()
         if(F.Active())
             Box(X,Y+H-2*S,W*F.Health/100.f,2*S,F.Health<40?Gold:TeamBright[Team]);
     }
-    if(B->bFinished)
+    if(B->View().bFinished)
     {
         DrawCommandPanel(CX-156*S,Height-92*S,312*S,65*S,S);
-        Text(B->Winner<0?TEXT("双方全灭 · 平局"):B->Winner==0?TEXT("蓝方获胜 · 红方全灭"):TEXT("红方获胜 · 蓝方全灭"),CX,Height-71*S,16,
-            B->Winner<0?Paper:TeamBright[B->Winner],true);
+        Text(B->View().Winner<0?TEXT("双方全灭 · 平局"):B->View().Winner==0?TEXT("蓝方获胜 · 红方全灭"):TEXT("红方获胜 · 蓝方全灭"),CX,Height-71*S,16,
+            B->View().Winner<0?Paper:TeamBright[B->View().Winner],true);
         Text(TEXT("按退格键返回部署"),CX,Height-43*S,10,Paper);
     }
-    else if(B->Time<6 && PC->OrderState().Selected.IsEmpty() && !PC->OrderState().IsBox())
+    else if(B->View().Time<6 && PC->OrderState().Selected.IsEmpty() && !PC->OrderState().IsBox())
     {
         DrawCommandPanel(CX-238*S,Height-50*S,476*S,34*S,S);
         Text(TEXT("左键框选蓝方     右键下令     按住右键转向     退格键重新部署"),CX,Height-33*S,10.5f,Paper);
     }
-    if(!B->bFinished)DrawOrderControls(*PC,*B);
+    if(!B->View().bFinished)DrawOrderControls(*PC,*B);
     DrawDirectorDebug();
 }

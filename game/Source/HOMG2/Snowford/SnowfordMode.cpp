@@ -1,4 +1,5 @@
 #include "Snowford/SnowfordMode.h"
+#include "Snowford/SnowfordDirectorAdapter.h"
 
 #include "Snowford/SnowfordCamera.h"
 #include "Snowford/SnowfordBattle.h"
@@ -85,7 +86,7 @@ static void RehearseFormation(ACombatBattleSimulation& Battle)
         Pattern<1 || Pattern>3)return;
     Battle.BeginDeployment();
     int32 Placed=0;
-    for(const auto& Unit:Battle.Units)
+    for(const auto& Unit:Battle.View().Units)
     {
         const double Side=Unit.Team==0?-1.:1.;
         const int32 Index=FCombatRoster::NumberFor(Unit.Id);
@@ -109,7 +110,7 @@ static void RehearseFormation(ACombatBattleSimulation& Battle)
         if(Slot>=0 && Battle.PlaceSoldier(Unit.Id,Map->Nodes[Slot].Foot,true)==ECombatPlacement::Clear)++Placed;
     }
     Battle.StartEncounter();
-    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector stage_layout pattern=%d placed=%d total=%d"),Pattern,Placed,Battle.Units.Num());
+    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector stage_layout pattern=%d placed=%d total=%d"),Pattern,Placed,Battle.View().Units.Num());
 }
 #endif
 
@@ -119,6 +120,12 @@ void ASnowfordMode::StartPlay()
     if(!Battle)
     {
         Battle=GetWorld()->SpawnActor<ASnowfordBattle>();
+        if(Battle && Battle->View().Units.Num()!=FCombatRoster::Total)
+        {
+            Battle->Destroy();
+            Battle=nullptr;
+            return;
+        }
         if(Battle && WantsDeployment())Battle->BeginDeployment();
 #if WITH_EDITOR
         else if(Battle)RehearseFormation(*Battle);
@@ -162,30 +169,30 @@ void ASnowfordController::ApplyFrameLimit()
     UE_LOG(LogTemp,Display,TEXT("Snowford MaxFPS=%g source=command"),GEngine->GetMaxFPS());
 }
 
-FSnowfordDirectorDebug ASnowfordController::ReadDirectorPage(int32 Page) const
+FBattleDirectorDebug ASnowfordController::ReadDirectorPage(int32 Page) const
 {
     auto Out=Director.DescribeShot();
     Out.Page=Page;
     if(!bDirectorEnabled)Out.Move=TEXT("自动导演已关闭");
     if(const auto* Battle=GetBattle())
     {
-        Out.BattleTime=Battle->Time;
+        Out.BattleTime=Battle->View().Time;
         const auto Label=[Battle](int32 Id,const TCHAR* RoleLabel)
         {
-            if(!Battle->Units.IsValidIndex(Id))return FString();
-            const auto& Unit=Battle->Units[Id];
+            if(!Battle->View().Units.IsValidIndex(Id))return FString();
+            const auto& Unit=Battle->View().Units[Id];
             return FString::Printf(TEXT("%s  %s%d号 · %s  ID%d"),RoleLabel,
                 Unit.Team?TEXT("红"):TEXT("蓝"),Unit.Number+1,Unit.Label(),Id);
         };
         Out.PrimaryLabel=Label(Out.Primary,Out.PrimaryRole);
         Out.SecondaryLabel=Label(Out.Secondary,Out.SecondaryRole);
         if(bDirectorEnabled)
-            Out.Details=Director.DescribePage(Page,GetWorld()->GetTimeSeconds(),*Battle);
+            Out.Details=Director.DescribePage(Page,GetWorld()->GetTimeSeconds(),FSnowfordObservation(*Battle));
     }
     return Out;
 }
 
-bool ASnowfordController::GetDirectorDebug(FSnowfordDirectorDebug& Out) const
+bool ASnowfordController::GetDirectorDebug(FBattleDirectorDebug& Out) const
 {
     if(!bDirectorDebug)return false;
     const bool bFrozen=Director.IsActive() && FrozenDirectorPages.IsValidIndex(DirectorPage);
@@ -224,7 +231,7 @@ void ASnowfordController::BeginPlay()
     bDirectorDebug=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorDebug"));
     int32 RequestedPage=1;
     if(bDirectorDebug && FParse::Value(FCommandLine::Get(),TEXT("SnowfordDirectorPage="),RequestedPage))
-        DirectorPage=FMath::Clamp(RequestedPage,1,FSnowfordDirectorDebug::PageCount)-1;
+        DirectorPage=FMath::Clamp(RequestedPage,1,FBattleDirectorDebug::PageCount)-1;
     ApplyFrameLimit();
     int32 StartupMode=0;
     if(FParse::Value(FCommandLine::Get(),TEXT("SnowfordFast="),StartupMode))SnowfordFast(StartupMode);
@@ -431,7 +438,7 @@ bool ASnowfordController::InputKey(const FInputKeyEventArgs& P)
         P.Key==EKeys::Left || P.Key==EKeys::Right ||
         P.Key==EKeys::Up || P.Key==EKeys::Down || P.Key==EKeys::Insert || P.Key==EKeys::End))
     {
-        const int32 Pages=FSnowfordDirectorDebug::PageCount;
+        const int32 Pages=FBattleDirectorDebug::PageCount;
         if(P.Event==IE_Pressed && (P.Key==EKeys::PageUp || P.Key==EKeys::PageDown))
         {
             DirectorPage=(DirectorPage+Pages+(P.Key==EKeys::PageUp?-1:1))%Pages;
@@ -545,7 +552,7 @@ void ASnowfordController::FreeLook(float Dt)
     Radius=EyeHeight*ManualRadiusScale/FMath::Max(.01,-FRotator(BasePitch,0.,0.).Vector().Z);
     if(!Storey)
         if(const auto* Encounter=GetBattle())
-            RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. && FVector::Dist2D(Pivot,Encounter->Zones[0].Center)<1750.));
+            RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. && FVector::Dist2D(Pivot,Encounter->View().Zones[0].Center)<1750.));
     UpdateRig();
     ClearSightline();
 }
@@ -623,7 +630,10 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
 #if WITH_EDITOR
     const double TickStart=DirectorAuditSeconds>0.f?FPlatformTime::Seconds():0.;
 #endif
-    const bool bDirectorTicked=Director.Tick(*this,GetBattle(),DeltaSeconds,DirectorNow,
+    FSnowfordCameraHost CameraHost(*this);
+    TOptional<FSnowfordObservation> Observation;
+    if(const auto* Simulation=GetBattle())Observation.Emplace(*Simulation);
+    const bool bDirectorTicked=Director.Tick(CameraHost,Observation?&Observation.GetValue():nullptr,DeltaSeconds,DirectorNow,
         bDirectorEnabled && !bManualHeld);
     if(bDirectorDebug && !bDirectorTicked)
     {
@@ -631,6 +641,18 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
         DirectorScroll=0;
     }
 #if WITH_EDITOR
+    static const bool bCompare=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorCompare"));
+    if(bCompare && DirectorAuditSeconds>0.f && Observation)
+    {
+        const auto& State=Observation->View();
+        UE_LOG(LogTemp,Display,TEXT("SFCompare frame=%d time=%.9g seed=%d winner=%d finished=%d shots=%d projectiles=%d blasts=%d smoke=%d"),
+            State.SimFrame,State.Time,State.Seed-1,State.Winner,int32(State.bFinished),State.Shots.Num(),
+            State.Projectiles.Num(),State.Blasts.Num(),State.Smoke.Num());
+        for(const auto& Unit:State.Units)
+            UE_LOG(LogTemp,Display,TEXT("SFCompare frame=%d id=%d active=%d target=%d action=%d ammo=%d pos=%.17g,%.17g,%.17g"),
+                State.SimFrame,Unit.Id,int32(Unit.Active()),Unit.Target,int32(Unit.Action),int32(Unit.Ammo),
+                Unit.Foot.X,Unit.Foot.Y,Unit.Foot.Z);
+    }
     if(DirectorAuditSeconds>0.f && DirectorAuditElapsed>=3.f)
     {
         // Wall time inside Tick, including any optional traces. dt is the
@@ -670,7 +692,7 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
             !TakeHandle.IsValid())
         {
             TakeStamp=FPlatformTime::Seconds()-TakeStart;
-            TakeBattleTime=GetBattle()?GetBattle()->Time:0.f;
+            TakeBattleTime=GetBattle()?GetBattle()->View().Time:0.f;
             TakeHandle=UGameViewportClient::OnScreenshotCaptured().AddUObject(
                 this,&ASnowfordController::WriteTakeFrame);
             FScreenshotRequest::RequestScreenshot(false,true);
@@ -743,7 +765,7 @@ void ASnowfordController::RecordOutput(bool Start)
 void ASnowfordController::AuditTick(float Dt)
 {
     ACombatBattleSimulation* B=GetBattle();
-    if(!B||B->Units.Num()!=FCombatRoster::Total)return;
+    if(!B||B->View().Units.Num()!=FCombatRoster::Total)return;
     if(bRecord && FParse::Param(FCommandLine::Get(),TEXT("CombatMixCheck")))
     {
         CheckCombatMix(*B);
@@ -752,17 +774,17 @@ void ASnowfordController::AuditTick(float Dt)
     if(bAudit)
     {
         static const bool LivePhysics=FParse::Param(FCommandLine::Get(),TEXT("CombatPhysics"));
-        B->bFastForward=!LivePhysics;
+        B->SetFastForward(!LivePhysics);
         if(!LivePhysics)
-            for(int J=0;J<20*ACombatBattleSimulation::ClockHz&&!B->bFinished;++J)B->StepSimulation();
+            for(int J=0;J<20*ACombatBattleSimulation::ClockHz&&!B->View().bFinished;++J)B->StepSimulation();
         // Optional watchdog for offline diagnostics only. An unfinished
         // sample has no winner and never affects the playable rules.
         float CheckLimit=0.f;
         FParse::Value(FCommandLine::Get(),TEXT("CombatAuditLimit="),CheckLimit);
-        const bool Incomplete=!B->bFinished && CheckLimit>0.f && B->Time>=CheckLimit;
+        const bool Incomplete=!B->View().bFinished && CheckLimit>0.f && B->View().Time>=CheckLimit;
         if(Incomplete)
-            UE_LOG(LogCombat,Display,TEXT("incomplete %.2f remaining %d %d"),B->Time,B->CountActive(0),B->CountActive(1));
-        if(B->bFinished || Incomplete)
+            UE_LOG(LogCombat,Display,TEXT("incomplete %.2f remaining %d %d"),B->View().Time,B->CountActive(0),B->CountActive(1));
+        if(B->View().bFinished || Incomplete)
         {
             if (--CheckRounds>0) B->ResetEncounter();
             else FPlatformMisc::RequestExit(false);
@@ -772,9 +794,9 @@ void ASnowfordController::AuditTick(float Dt)
     if(RecordIndex==0)
     {
         if(FAssetCompilingManager::Get().GetNumRemainingAssets()!=0)return;
-        B->bFastForward=true;
-        while (B->Time<AuditAt&&!B->bFinished) B->StepSimulation();
-        B->bFastForward=false;
+        B->SetFastForward(true);
+        while (B->View().Time<AuditAt&&!B->View().bFinished) B->StepSimulation();
+        B->SetFastForward(false);
         FocusBattle(SceneIndex<=3?SceneIndex:1);
         if(SceneIndex==4){EyeHeight=DesiredHeight=4550.;Pivot=FVector(0,-200,0);}
         if(SceneIndex==5){EyeHeight=DesiredHeight=1670.;Pivot=FVector(330,-1120,0);}
@@ -796,14 +818,14 @@ void ASnowfordController::AuditTick(float Dt)
         OriginAim=Pivot;OriginHeight=EyeHeight;OriginYaw=Look.Yaw;
         if(PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
     }
-    if(bListen)ShotNumber=FMath::Max(0,FMath::RoundToInt((B->Time-ListenFromMs*.001f)*30.f));
+    if(bListen)ShotNumber=FMath::Max(0,FMath::RoundToInt((B->View().Time-ListenFromMs*.001f)*30.f));
     const double Alpha=FrameCount>1?FMath::Clamp(double(ShotNumber)/(FrameCount-1),0.,1.):.5;
     if(SceneIndex==28)
     {
         // The opt-in road evacuation recording follows the patient without moving any actor.
-        const auto& D=B->Units[0];
-        const auto& H=B->Units[1];
-        const double Follow=FMath::SmoothStep(2.6,4.8,double(B->Time));
+        const auto& D=B->View().Units[0];
+        const auto& H=B->View().Units[1];
+        const double Follow=FMath::SmoothStep(2.6,4.8,double(B->View().Time));
         const FVector Focus=FMath::Lerp(FVector(-1000,-35,0),(D.Foot+H.Foot)*.5,Follow);
         Look.Yaw=14.+Alpha*14.;
         const FVector Goal=Focus-FRotator(0.,Look.Yaw,0.).Vector()*75.;
@@ -813,7 +835,7 @@ void ASnowfordController::AuditTick(float Dt)
     }
     else if (SceneIndex>=10&&SceneIndex<=23)
     {
-        const auto& F=B->Units[SceneIndex-10];
+        const auto& F=B->View().Units[SceneIndex-10];
         Pivot=B->Figures[F.Id]->GetActorLocation();
         DesiredHeight=EyeHeight=FMath::Lerp(625.,478.,Alpha);
         Look.Yaw=F.Team==0?-127.:-48.;
@@ -854,16 +876,16 @@ void ASnowfordController::AuditTick(float Dt)
     }
     if(bListen)
     {
-        if(AudioStart<0.f && B->Time>=ListenFromMs*.001f)
+        if(AudioStart<0.f && B->View().Time>=ListenFromMs*.001f)
         {
-            AudioStart=B->Time;
+            AudioStart=B->View().Time;
             UE_LOG(LogTemp,Display,TEXT("Audio in %.4f"),AudioStart);
             RecordOutput(true);
         }
-        if((AudioStart>=0.f && B->Time-AudioStart>=FrameCount/30.f) || B->bFinished)
+        if((AudioStart>=0.f && B->View().Time-AudioStart>=FrameCount/30.f) || B->View().bFinished)
         {
             if(AudioStart>=0.f)RecordOutput(false);
-            UE_LOG(LogTemp,Display,TEXT("Audio out %.4f"),B->Time);
+            UE_LOG(LogTemp,Display,TEXT("Audio out %.4f"),B->View().Time);
             FPlatformMisc::RequestExit(false);
         }
         return;
@@ -875,10 +897,10 @@ void ASnowfordController::AuditTick(float Dt)
             if(FParse::Param(FCommandLine::Get(),TEXT("CombatAudio")) && (!ShotNumber || ShotNumber>=FrameCount))
                 RecordOutput(!ShotNumber);
             if(ShotNumber>=FrameCount) {FPlatformMisc::RequestExit(false);return;}
-            if(!ShotNumber)UE_LOG(LogTemp,Display,TEXT("Film in %.4f"),B->Time);
+            if(!ShotNumber)UE_LOG(LogTemp,Display,TEXT("Film in %.4f"),B->View().Time);
             FScreenshotRequest::RequestScreenshot(RecordDir/FString::Printf(TEXT("Frame_%04d.png"),ShotNumber),false,false);
             ++ShotNumber;
-            if(ShotNumber==FrameCount)UE_LOG(LogTemp,Display,TEXT("Film out %.4f"),B->Time);
+            if(ShotNumber==FrameCount)UE_LOG(LogTemp,Display,TEXT("Film out %.4f"),B->View().Time);
         }
         return;
     }
@@ -886,7 +908,7 @@ void ASnowfordController::AuditTick(float Dt)
     {
         const int32 U=SceneIndex>=10?FMath::Clamp(SceneIndex-10,0,13):2;
         auto* A=B->Figures[U].Get();
-        UE_LOG(LogTemp,Display,TEXT("SnowfordView shot %d %.2fs H=%.0f incline=%.1f body=%s muzzle=%s"),SceneIndex,B->Time,EyeHeight,Look.Pitch+90.,
+        UE_LOG(LogTemp,Display,TEXT("SnowfordView shot %d %.2fs H=%.0f incline=%.1f body=%s muzzle=%s"),SceneIndex,B->View().Time,EyeHeight,Look.Pitch+90.,
             *A->GetActorRotation().ToCompactString(),*A->GetActorTransform().InverseTransformPosition(A->Muzzle()).ToCompactString());
         FScreenshotRequest::RequestScreenshot(RecordDir/FString::Printf(TEXT("View_%02d.png"),SceneIndex),false,false);
     }
@@ -961,7 +983,7 @@ void ASnowfordController::UpdateRig()
     Rig->SetActorLocationAndRotation(Pivot+Back+FVector(0,0,EyeHeight), Look);
 }
 
-void ASnowfordController::ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bool bCut)
+void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut)
 {
     if(!Rig)return;
     bFloorPlan=false;
@@ -978,7 +1000,7 @@ void ASnowfordController::ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bo
     if(!Storey)
         if(const auto* Encounter=GetBattle())
             RefreshHall(Encounter->HasIndoorPresence() || (EyeHeight<3800. &&
-                FVector::Dist2D(Pivot,Encounter->Zones[0].Center)<1750.));
+                FVector::Dist2D(Pivot,Encounter->View().Zones[0].Center)<1750.));
     UpdateRig();
     ClearSightline();
     if(bCut && PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
@@ -1085,7 +1107,7 @@ void ASnowfordController::CheckCamera()
     const FVector Right=Rig->GetActorRightVector();
     UE_LOG(LogTemp,Display,TEXT("SnowfordInput %d %.3f %.3f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.7f %.7f %.7f %.7f %.7f %.3f"),
         RecordIndex,EyeHeight,DesiredHeight,Look.Pitch,Look.Yaw,Look.Roll,Pivot.X,Pivot.Y,
-        Eye.X,Eye.Y,Eye.Z-Pivot.Z,Forward.X,Forward.Y,Forward.Z,Right.X,Right.Y,GetBattle()?GetBattle()->Time:0.);
+        Eye.X,Eye.Y,Eye.Z-Pivot.Z,Forward.X,Forward.Y,Forward.Z,Right.X,Right.Y,GetBattle()?GetBattle()->View().Time:0.);
     if(RecordIndex>=400)FPlatformMisc::RequestExit(false);
 }
 #endif

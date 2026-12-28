@@ -32,10 +32,10 @@ FDeploymentTarget ASnowfordHUD::Pick(FVector2D Screen) const
     // upright body instead, including a small ergonomic margin for distant units.
     const auto* PC=Cast<ASnowfordController>(PlayerOwner);
     const auto* B=PC?PC->GetBattle():nullptr;
-    if(!B || B->bFinished)return {};
+    if(!B || B->View().bFinished)return {};
     double Best=TNumericLimits<double>::Max();
     FDeploymentTarget Result;
-    for(const auto& F:B->Units)
+    for(const auto& F:B->View().Units)
     {
         if(!F.Active())continue;
         FVector2D A,Z,Side;
@@ -110,10 +110,10 @@ bool ASnowfordController::HandleDeploymentInput(const FInputKeyEventArgs& P)
         Deployment.PressAt=Deployment.Pointer;
         if(Hit.Control!=EDeploymentControl::None)
             if(auto* Viewport=GetWorld()->GetGameViewport())Viewport->SetHideCursorDuringCapture(false);
-        if(Hit.IsUnit() && B->Units.IsValidIndex(Hit.Id))
+        if(Hit.IsUnit() && B->View().Units.IsValidIndex(Hit.Id))
         {
             Deployment.Selected=Hit.Id;
-            Deployment.Origin=B->Units[Hit.Id].Foot;
+            Deployment.Origin=B->View().Units[Hit.Id].Foot;
             Deployment.NoticeLeft=0;
         }
     }
@@ -189,7 +189,7 @@ void ASnowfordController::UpdatePlacement(bool bCommit)
     {
         if(Result==ECombatPlacement::Clear)
         {
-            const auto& F=B->Units[Deployment.Selected];
+            const auto& F=B->View().Units[Deployment.Selected];
             Deployment.Notify(FString::Printf(TEXT("%s %02d  已就位"),F.Team?TEXT("红方"):TEXT("蓝方"),F.Number+1));
         }
         else Deployment.Notify(FSnowfordDeployment::Reason(Result),true);
@@ -219,8 +219,8 @@ void ASnowfordController::ActivateDeploymentControl(EDeploymentControl Control)
 void ASnowfordController::FocusSoldier()
 {
     auto* B=GetBattle();
-    if(!Rig || !B || !B->Units.IsValidIndex(Deployment.Selected))return;
-    Pivot=B->Units[Deployment.Selected].Foot;
+    if(!Rig || !B || !B->View().Units.IsValidIndex(Deployment.Selected))return;
+    Pivot=B->View().Units[Deployment.Selected].Foot;
     EyeHeight=DesiredHeight=1860.;
     bFloorPlan=B->IsInside(0,Pivot);
     Look=FRotator(bFloorPlan?-72.:SnowfordCamera::Tilt(EyeHeight)-90.,-90.,0);

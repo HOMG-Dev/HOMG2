@@ -18,7 +18,7 @@ void ASnowfordController::CheckCombatMix(ACombatBattleSimulation& Battle)
     if(RecordIndex<0)return;
     auto* Device=GetWorld()->GetAudioDeviceRaw();
     auto* FX=Battle.FindComponentByClass<UCombatEffectsComponent>();
-    if(!Device || Device->IsNonRealtime() || !FX || Battle.Figures.Num()!=FCombatRoster::Total || !Battle.Units[3].Kit.IsHeavy())
+    if(!Device || Device->IsNonRealtime() || !FX || Battle.Figures.Num()!=FCombatRoster::Total || !Battle.View().Units[3].Kit.IsHeavy())
     {
         UE_LOG(LogTemp,Error,TEXT("MixCheck requires real-time -AudioMixer and the standard Snowford encounter"));
         RecordIndex=-1;

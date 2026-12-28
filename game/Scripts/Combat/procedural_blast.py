@@ -11,7 +11,7 @@ mat = (ue.load_asset(path) if assets.does_asset_exist(path) else
        ue.AssetToolsHelpers.get_asset_tools().create_asset(name, root, ue.Material, ue.MaterialFactoryNew()))
 mat.set_editor_properties(dict(shading_model=ue.MaterialShadingModel.MSM_UNLIT,
                                blend_mode=ue.BlendMode.BLEND_TRANSLUCENT, two_sided=True,
-                               disable_depth_test=True, cast_ray_traced_shadows=False))
+                               disable_depth_test=True, enable_responsive_aa=True, cast_ray_traced_shadows=False))
 # The actor class can already be referencing the graph in a commandlet.
 existing = list(edit.get_material_expressions(mat))
 

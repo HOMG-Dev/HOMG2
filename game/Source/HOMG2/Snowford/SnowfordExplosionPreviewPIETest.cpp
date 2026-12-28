@@ -13,7 +13,7 @@
 #include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Snowford/SnowfordExplosionPreview.h"
-#include "Snowford/SnowfordPhotography.h"
+#include "Director/Photography.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
@@ -213,7 +213,7 @@ public:
             Test.TestTrue(TEXT("The camera finds only the fired round at the same point and time"),
                 Slot && !Effects->FindActiveBlast(Other));
             if(!Slot)return true;
-            SnowfordLens::FStagePlume Plume;
+            BattleLens::FStagePlume Plume;
             Plume.Blast=&Hit;
             Plume.Volume=Slot;
             Plume.Age=.32f;

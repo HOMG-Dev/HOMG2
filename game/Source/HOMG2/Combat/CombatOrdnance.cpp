@@ -1,7 +1,6 @@
 #include "Combat/CombatOrdnance.h"
 
 #include "Combat/CombatBattle.h"
-#include "Combat/CombatEffectsComponent.h"
 #include "Combat/CombatGround.h"
 #include "Engine/World.h"
 
@@ -74,18 +73,18 @@ struct FSupportReview
     int32 SmokeReserve() const
     {
         int32 Count=0;
-        for(const auto& U:Battle.Units)
+        for(const auto& U:Battle.View().Units)
             if(U.Team==Side && U.Active())Count+=U.Kit.Smokes;
         return Count;
     }
 
     const FCombatContact* Sighting(int32 EnemyId,float MaxAge) const
     {
-        if(!Battle.Units.IsValidIndex(EnemyId))return nullptr;
-        const auto& Enemy=Battle.Units[EnemyId];
+        if(!Battle.View().Units.IsValidIndex(EnemyId))return nullptr;
+        const auto& Enemy=Battle.View().Units[EnemyId];
         if(Enemy.Team==Side || !Enemy.Active())return nullptr;
         const auto& C=Squad.Contacts[Enemy.Number];
-        return C.Enemy==EnemyId && C.bVisual && Battle.Time-C.Stamp<=MaxAge ? &C : nullptr;
+        return C.Enemy==EnemyId && C.bVisual && Battle.View().Time-C.Stamp<=MaxAge ? &C : nullptr;
     }
 
     const FCombatContact* AttackSighting(const FCombatFighter& F,EPayload Kind,int32 EnemyId) const
@@ -96,7 +95,7 @@ struct FSupportReview
         // Smoke permits area suppression on the last visual report. The
         // snapshot expires and never follows a hidden soldier.
         if(Kind==EPayload::RPG && Cloud>.35f)return C;
-        return Cloud<=.35f && Battle.Time-C->Stamp<=(Kind==EPayload::RPG?6.f:.95f)?C:nullptr;
+        return Cloud<=.35f && Battle.View().Time-C->Stamp<=(Kind==EPayload::RPG?6.f:.95f)?C:nullptr;
     }
 
     bool AlreadyCovered(const FCombatFighter& F,EPayload Kind,FVector Point) const
@@ -106,11 +105,11 @@ struct FSupportReview
             return Other.Kind!=EPayload::Smoke &&
                 FVector::DistSquared(Other.ReservedArea(),Point)<FMath::Square(FMath::Max(BlastRadius(Kind),BlastRadius(Other.Kind))*1.1f);
         };
-        for(const auto& Ally:Battle.Units)
+        for(const auto& Ally:Battle.View().Units)
             if(Ally.Team==Side && Ally.Id!=F.Id && Ally.Active() &&
                Ally.Pending.Owner!=INDEX_NONE && SameArea(Ally.Pending))return true;
-        for(const auto& P:Battle.Projectiles)
-            if(Battle.Units.IsValidIndex(P.Owner) && Battle.Units[P.Owner].Team==Side && SameArea(P))return true;
+        for(const auto& P:Battle.View().Projectiles)
+            if(Battle.View().Units.IsValidIndex(P.Owner) && Battle.View().Units[P.Owner].Team==Side && SameArea(P))return true;
         return false;
     }
 
@@ -138,10 +137,10 @@ struct FSupportReview
             return Need;
         }
         if(!InReach(*Primary))return Need;
-        const auto& Fire=Squad.ObservedFire[Battle.Units[EnemyId].Number];
+        const auto& Fire=Squad.ObservedFire[Battle.View().Units[EnemyId].Number];
         const bool WellSupplied=Kind==EPayload::RPG && F.Kit.Rounds>1;
         Need.bFiringPosition=Fire.Enemy==EnemyId && Fire.bVisual &&
-            Battle.Time-Fire.Stamp+Windup<=(Kind==EPayload::RPG?(WellSupplied?9.f:5.f):5.f) &&
+            Battle.View().Time-Fire.Stamp+Windup<=(Kind==EPayload::RPG?(WellSupplied?9.f:5.f):5.f) &&
             FVector::DistSquared(Fire.Last,Primary->Last)<FMath::Square(265.);
         Need.bOrdered=Ordered;
         const bool Acquired=F.Action==ECombatAction::Aim ||
@@ -157,10 +156,10 @@ struct FSupportReview
         {
             if(!AttackSighting(F,Kind,C.Enemy) || !InReach(C))continue;
             ++Need.Targets;
-            for(const auto& U:Battle.Units)
+            for(const auto& U:Battle.View().Units)
             {
                 if(U.Team!=Side || !U.Active() || U.LastIncomingFrom!=C.Enemy)continue;
-                const float Age=Battle.Time-U.LastIncoming;
+                const float Age=Battle.View().Time-U.LastIncoming;
                 // One stray round or our own burst cannot trigger a counter-attack.
                 if(Age+Windup<=2.8f && (U.bIncomingHit || (U.IncomingRounds>=2 && U.Suppression>=18.f)))
                 {
@@ -176,11 +175,11 @@ struct FSupportReview
     {
         if(U.Team!=Side || U.bDead || Reserve<=0)return {};
         const bool Evac=Squad.Casualty==U.Id && !U.Active() && Squad.Evac.Dropped<0 &&
-            Battle.Units.IsValidIndex(Squad.Helper) && Battle.Units[Squad.Helper].Active();
+            Battle.View().Units.IsValidIndex(Squad.Helper) && Battle.View().Units[Squad.Helper].Active();
         const bool Withdraw=U.Action==ECombatAction::Retreat;
         const bool Advancing=!Squad.bWithdrawing && U.Group==Squad.MovingGroup &&
             (U.Action==ECombatAction::Bound || U.Action==ECombatAction::Move || U.Action==ECombatAction::Flank);
-        const float Age=Battle.Time-U.LastIncoming;
+        const float Age=Battle.View().Time-U.LastIncoming;
         const bool Critical=Evac || (Age<1.55f && (U.Suppression>=34.f || U.bIncomingHit));
         if(!Evac && !U.bIncomingHit && U.IncomingRounds<2)return {};
         // A burst often stops a crossing before the throw animation finishes.
@@ -194,7 +193,7 @@ struct FSupportReview
         const auto* Source=Sighting(U.LastIncomingFrom,2.5f);
         // A fresh casualty gives a short-lived direction for the rescue.
         // A long-abandoned firing position does not justify another screen.
-        if(!Source && !(Evac && Battle.Time-U.DownAt+Windup<4.f))return {};
+        if(!Source && !(Evac && Battle.View().Time-U.DownAt+Windup<4.f))return {};
         const FVector Danger=Source?Source->Last:U.WoundSource;
         const FVector From=U.Foot+FVector(0,0,100),To=Danger+FVector(0,0,140);
         if(FVector::Dist2D(Danger,U.Foot)<1250. || Map.IsIndoor(U.Foot) ||
@@ -211,9 +210,9 @@ struct FSupportReview
         if(Lead<900. || Lead>3050. || Lead>FVector::Dist2D(Danger,U.Foot)*.9 || Map.IsIndoor(End))return false;
         // Include forming screens and smoke still in flight, even if the
         // current frame's optical density is zero.
-        for(const auto& Cloud:Battle.Smoke)
-            if(Battle.Time-Cloud.Born<15.f && FVector::Dist2D(End,Cloud.Origin)<1450.)return false;
-        for(const auto& P:Battle.Projectiles)
+        for(const auto& Cloud:Battle.View().Smoke)
+            if(Battle.View().Time-Cloud.Born<15.f && FVector::Dist2D(End,Cloud.Origin)<1450.)return false;
+        for(const auto& P:Battle.View().Projectiles)
             if(P.Kind==EPayload::Smoke && FVector::Dist2D(End,P.End)<1450.)return false;
         const FCombatSmoke Planned{End,0.f};
         return Planned.Opacity(U.Foot+FVector(0,0,100),Danger+FVector(0,0,140),2.f)>=FCombatSmoke::BlockThreshold;
@@ -243,8 +242,8 @@ float FCombatSmoke::Opacity(FVector A,FVector B,float Time) const
 float ACombatBattleSimulation::Obscuration(FVector A,FVector B) const
 {
     float Transmission=1.f;
-    for(const FCombatSmoke& Cloud:Smoke)
-        Transmission*=1.f-Cloud.Opacity(A,B,Time);
+    for(const FCombatSmoke& Cloud:State.Smoke)
+        Transmission*=1.f-Cloud.Opacity(A,B,State.Time);
     return 1.f-Transmission;
 }
 
@@ -256,8 +255,8 @@ bool ACombatBattleSimulation::VisibleLine(FVector A,FVector B) const
 bool ACombatBattleSimulation::TryPlayerStrike(FCombatFighter& F)
 {
     if(!F.Strike.Active() || F.Throwing())return false;
-    const auto& Q=Squads[F.Team];
-    if(RefreshStrikeLane(F)!=ERocketCheck::Clear || Time<F.NextThrow || Time<Q.NextAttack || !RocketPositionSafe(F))return false;
+    const auto& Q=State.Squads[F.Team];
+    if(RefreshStrikeLane(F)!=ERocketCheck::Clear || State.Time<F.NextThrow || State.Time<Q.NextAttack || !RocketPositionSafe(F))return false;
     const FVector Target=*F.Strike.Target;
     const FSupportReview Review{*this,RoutesRef(),Q,F.Team};
     if(Review.AlreadyCovered(F,EPayload::RPG,Target))return false;
@@ -269,16 +268,16 @@ bool ACombatBattleSimulation::TryPlayerStrike(FCombatFighter& F)
 // Failing any launcher check leaves the normal machine-gun burst available.
 bool ACombatBattleSimulation::TryRocketAttack(FCombatFighter& F)
 {
-    if(!F.Kit.IsHeavy() || F.Kit.Rounds<=0 || !F.Active() || Time<3.f ||
+    if(!F.Kit.IsHeavy() || F.Kit.Rounds<=0 || !F.Active() || State.Time<3.f ||
         F.Action!=ECombatAction::Aim || !F.Position.bReady || !F.Position.Valid() ||
-        FVector::Dist2D(F.Foot,F.Position.Fire)>10. || Time>=F.ExposeUntil ||
+        FVector::Dist2D(F.Foot,F.Position.Fire)>10. || State.Time>=F.ExposeUntil ||
         F.Health<22.f || F.Suppression>52.f || F.Stamina<19.f || F.bDressing ||
-        F.Pressure.Pinned(Time) || Time<F.NextThrow || Time<F.StopUntil ||
-        Time<F.TuckUntil)return false;
-    const auto& Q=Squads[F.Team];
-    if(Q.Helper==F.Id || Time<Q.NextAttack)return false;
+        F.Pressure.Pinned(State.Time) || State.Time<F.NextThrow || State.Time<F.StopUntil ||
+        State.Time<F.TuckUntil)return false;
+    const auto& Q=State.Squads[F.Team];
+    if(Q.Helper==F.Id || State.Time<Q.NextAttack)return false;
     int32 Reservations=0;
-    for(const auto& U:Units)if(U.Team==F.Team && U.Active() && U.Throwing())++Reservations;
+    for(const auto& U:State.Units)if(U.Team==F.Team && U.Active() && U.Throwing())++Reservations;
     if(Reservations>=2)return false;
     if(F.Strike.Active())return TryPlayerStrike(F);
     const FSupportReview Review{*this,RoutesRef(),Q,F.Team};
@@ -294,17 +293,22 @@ bool ACombatBattleSimulation::TryRocketAttack(FCombatFighter& F)
 
 void ACombatBattleSimulation::StartBurst(FCombatFighter& F,ECombatAction Mode)
 {
-    if(TryRocketAttack(F))return;
+    FCombatWeaponSystem{State,RoutesRef(),*this,Witnesses,bTrace}.StartBurst(F,Mode);
+}
+
+void FCombatWeaponSystem::StartBurst(FCombatFighter& F,ECombatAction Mode)
+{
+    if(Host.TryRocketAttack(F))return;
     const FVector From=F.Foot+FVector(0,0,145.);
     const FVector Aim=F.BurstTarget.Last+FVector(0,0,146.);
-    if(Obscuration(From,Aim)>=FCombatSmoke::BlockThreshold)Mode=ECombatAction::BlindFire;
-    F.BurstSize=F.Burst=Random.RandRange(F.Kit.MinBurst(),FMath::Min(F.Kit.MaxBurst(),F.Ammo));
-    F.bDirectRoomFire=!F.Position.Valid() && RoutesRef().IsIndoor(F.Foot) &&
-        RoutesRef().IsIndoor(F.BurstTarget.Last) &&
+    if(Host.Obscuration(From,Aim)>=FCombatSmoke::BlockThreshold)Mode=ECombatAction::BlindFire;
+    F.BurstSize=F.Burst=State.Rng().RandRange(F.Kit.MinBurst(),FMath::Min(F.Kit.MaxBurst(),F.Ammo));
+    F.bDirectRoomFire=!F.Position.Valid() && Routes.IsIndoor(F.Foot) &&
+        Routes.IsIndoor(F.BurstTarget.Last) &&
         FVector::Dist2D(F.Foot,F.BurstTarget.Last)<=FCombatPressure::CloseRange;
     F.bDefensiveFire=!F.Position.Valid() && !F.bDirectRoomFire;
-    F.NextShot=Time+FixedStep*((F.Id*7+F.Shots*3+F.Number)%17);
-    SetAction(F,Mode);
+    F.NextShot=State.Time+ACombatBattleSimulation::FixedStep*((F.Id*7+F.Shots*3+F.Number)%17);
+    Host.SetAction(F,Mode);
 }
 
 FVector FCombatThrow::RocketScatter(FRandomStream& Stream,float Range,float Pressure,float Age,float Cloud)
@@ -328,21 +332,21 @@ FVector FCombatThrow::RocketScatter(FRandomStream& Stream,float Range,float Pres
 bool ACombatBattleSimulation::BlastAreaSafe(int32 Side,FVector Center,double Limit,float Arrival) const
 {
     const auto Near=[&](FVector P){return FVector::DistSquared2D(P,Center)<Limit*Limit;};
-    for(const auto& Ally:Units)
+    for(const auto& Ally:State.Units)
     {
         if(Ally.Team!=Side || Ally.bDead)continue;
         if(Near(Ally.Foot) || (Ally.Position.Valid() && Near(Ally.Position.Hide)))return false;
         if(Ally.HasRoute() && (Near(Ally.Path[Ally.Step]) ||
-            Near(Ally.Foot+Ally.Move*FMath::Clamp(Arrival-Time,0.f,1.5f))))return false;
+            Near(Ally.Foot+Ally.Move*FMath::Clamp(Arrival-State.Time,0.f,1.5f))))return false;
     }
-    const auto& Evac=Squads[Side].Evac;
+    const auto& Evac=State.Squads[Side].Evac;
     return Evac.Slot<0 || (!Near(Evac.MedicSpot) && !Near(Evac.PatientSpot));
 }
 
 bool ACombatBattleSimulation::AlliesSafe(const FCombatThrow& Throw) const
 {
     if(Throw.Kind==EPayload::Smoke)return true;
-    const auto& OwnerUnit=Units[Throw.Owner];
+    const auto& OwnerUnit=State.Units[Throw.Owner];
     FVector Impact=Throw.End;
     if(Throw.IsRocket())
     {
@@ -366,7 +370,7 @@ bool ACombatBattleSimulation::AlliesSafe(const FCombatThrow& Throw) const
             FVector::DistSquared2D(Impact,Throw.End)>FMath::Square(BlastRadius(Throw.Kind)*1.5)))return false;
         // Low shots and misses can travel behind the aim point. Check feet,
         // torsos and heads along the full predicted path, including that tail.
-        for(const auto& Ally:Units)
+        for(const auto& Ally:State.Units)
         {
             if(Ally.Id==Throw.Owner || Ally.Team!=OwnerUnit.Team || Ally.bDead)continue;
             FVector A,B;
@@ -405,12 +409,12 @@ bool ACombatBattleSimulation::PlanAutomaticThrow(const FCombatFighter& F,FCombat
     if(Launcher)
     {
         const float Cloud=Obscuration(F.Foot+FVector(0,0,143),Point+FVector(0,0,100));
-        const float Age=FMath::Max(0.f,Time-Squads[F.Team].Contacts[Units[Beneficiary].Number].Stamp);
+        const float Age=FMath::Max(0.f,State.Time-State.Squads[F.Team].Contacts[State.Units[Beneficiary].Number].Stamp);
         // Keep a finite, reproducible aiming error even in full visibility.
         // Rechecking an obstructed target in the same planning window cannot
         // roll a new scatter point until something changes.
-        FRandomStream Spread(int32(HashCombineFast(HashCombineFast(Seed,F.Id*113+Beneficiary),
-            HashCombineFast(F.Kit.Rounds,FMath::FloorToInt(Time*.83f)))));
+        FRandomStream Spread(int32(HashCombineFast(HashCombineFast(State.Seed,F.Id*113+Beneficiary),
+            HashCombineFast(F.Kit.Rounds,FMath::FloorToInt(State.Time*.83f)))));
         Choice.RocketAim=Report;
         Choice.bAimThroughSmoke=Cloud>.35f;
 #if WITH_EDITOR
@@ -422,7 +426,7 @@ bool ACombatBattleSimulation::PlanAutomaticThrow(const FCombatFighter& F,FCombat
             Point+=FCombatThrow::RocketScatter(Spread,Range,F.Suppression,Age,Cloud);
         }
         if(bTrace && Choice.bAimThroughSmoke)UE_LOG(LogCombat,Display,TEXT("rpg_memory %.3f %d %.3f %.3f %.2f"),
-            Time,F.Id,Age,Cloud,FVector::Dist2D(Point,Report)*.01);
+            State.Time,F.Id,Age,Cloud,FVector::Dist2D(Point,Report)*.01);
     }
     const FVector Forward=(Point-F.Foot).GetSafeNormal2D();
     const FVector Origin=Launcher?Eye+Forward*91.:F.Foot+Forward*27.+FVector(0,0,171.);
@@ -515,8 +519,8 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
     Choice.Beneficiary=Beneficiary;
     Choice.Purpose=Request;
     // Preserve the preparation time when the projectile records its actual release.
-    Choice.StoryStamp=Time;
-    Choice.Release=Time+FCombatThrow::WindupFor(Kind);
+    Choice.StoryStamp=State.Time;
+    Choice.Release=State.Time+FCombatThrow::WindupFor(Kind);
     // All targets are snapshots. An in-flight projectile never follows an actor.
     if(Choice.IsPlayerStrike())
     {
@@ -527,11 +531,11 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
     }
     else if(!PlanAutomaticThrow(F,Choice,Point,Range))return false;
     if(bTrace && Launcher)UE_LOG(LogCombat,Display,TEXT("rpg_plan %.3f %d %s %.1f %.4f %.4f %d"),
-        Time,F.Id,Choice.bFromPeek?TEXT("peek"):F.AtCover()?TEXT("cover"):TEXT("pause"),Range*.01f,
+        State.Time,F.Id,Choice.bFromPeek?TEXT("peek"):F.AtCover()?TEXT("cover"):TEXT("pause"),Range*.01f,
         Point.X*.01,Point.Y*.01,Choice.bAimThroughSmoke);
     if(Choice.bFromPeek)F.ExposeUntil=FMath::Max(F.ExposeUntil,Choice.Release+.18f);
     F.Pending=Choice;
-    Witnesses.Payload(ECombatWitnessKind::Prepare,Time,Choice);
+    Witnesses.Payload(ECombatWitnessKind::Prepare,State.Time,Choice);
     F.AimPoint=Choice.End;
     F.ActionEnd=Choice.Release+.42f;
     if(!Choice.IsPlayerStrike() || F.Position.Valid())F.Path.Reset();
@@ -539,20 +543,20 @@ bool ACombatBattleSimulation::PrepareThrow(FCombatFighter& F,EPayload Kind,FVect
     SetAction(F,Launcher?ECombatAction::Launch:Kind==EPayload::Smoke?
         ECombatAction::ThrowSmoke:ECombatAction::ThrowFrag);
     if(bTrace)UE_LOG(LogCombat,Display,TEXT("prepare %.3f %d %s %s %d %.2f %.2f"),
-        Time,F.Id,PayloadName(Kind),RequestName(Request),Beneficiary,Choice.End.X*.01,Choice.End.Y*.01);
+        State.Time,F.Id,PayloadName(Kind),RequestName(Request),Beneficiary,Choice.End.X*.01,Choice.End.Y*.01);
     return true;
 }
 
 void ACombatBattleSimulation::PlanSupport(int32 Side)
 {
-    auto& Q=Squads[Side];
+    auto& Q=State.Squads[Side];
     // Command already runs at 5 Hz. Evaluate every decision, including
     // single-tick opportunities while an existing peek is lined up.
-    if(Time<1.17f)return;
+    if(State.Time<1.17f)return;
     int32 Reservations=0;
     bool SmokeReserved=false;
     TArray<int32,TInlineAllocator<FCombatRoster::SquadSize>> Available,Requested;
-    for(const auto& F:Units)
+    for(const auto& F:State.Units)
     {
         if(F.Team!=Side || !F.Active())continue;
         if(F.Throwing())
@@ -563,27 +567,27 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
         }
         if(F.Strike.Active())Requested.Add(F.Id);
         if(F.Id==Q.Helper || F.Health<(F.Kit.Rounds>0?22:32) || F.Suppression>52 || F.Stamina<19 ||
-           F.bDressing || Time<F.NextThrow || Time<F.StopUntil || Time<F.TuckUntil ||
-           !F.Position.bReady || F.Pressure.Pinned(Time))continue;
+           F.bDressing || State.Time<F.NextThrow || State.Time<F.StopUntil || State.Time<F.TuckUntil ||
+           !F.Position.bReady || F.Pressure.Pinned(State.Time))continue;
         const bool Hidden=F.AtCover() && (F.Action==ECombatAction::Hide ||
             (F.Kit.Rounds>0 && (F.Action==ECombatAction::Hold || F.Action==ECombatAction::Look)));
         const bool ReadyToThrow=F.Action==ECombatAction::Aim && (F.Kit.Rounds>0 || F.Kit.Frags>0) && !F.Moving() &&
             F.Position.Valid() && FVector::Dist2D(F.Foot,F.Position.Fire)<=10. &&
-            Time<F.ExposeUntil;
+            State.Time<F.ExposeUntil;
         if(!Hidden && !ReadyToThrow)continue;
         Available.Add(F.Id);
     }
     if(Reservations>=2)return;
     for(int32 Id:Requested)
-        if(TryPlayerStrike(Units[Id]))return;
-    if(Time<3.f || Available.IsEmpty())return;
+        if(TryPlayerStrike(State.Units[Id]))return;
+    if(State.Time<3.f || Available.IsEmpty())return;
     const FSupportReview Review{*this,RoutesRef(),Q,Side};
     const int32 Reserve=Review.SmokeReserve();
-    if(Time>=Q.NextSmoke && Reserve>0 && !SmokeReserved)
+    if(State.Time>=Q.NextSmoke && Reserve>0 && !SmokeReserved)
     {
         struct FCandidate {int32 Unit;FScreenNeed Need;};
         TArray<FCandidate,TInlineAllocator<FCombatRoster::SquadSize>> Requests;
-        for(const auto& U:Units)
+        for(const auto& U:State.Units)
         {
             const auto Need=Review.Screen(U,Reserve,FCombatThrow::WindupFor(EPayload::Smoke));
             if(Need.Priority>0)Requests.Add({U.Id,Need});
@@ -591,7 +595,7 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
         Requests.Sort([](const FCandidate& A,const FCandidate& B){return A.Need.Priority>B.Need.Priority;});
         for(const auto& Request:Requests)
         {
-            const auto& U=Units[Request.Unit];
+            const auto& U=State.Units[Request.Unit];
             const auto& Need=Request.Need;
             const FVector Axis=(Need.Danger-U.Foot).GetSafeNormal2D();
             const FVector Lateral(-Axis.Y,Axis.X,0.);
@@ -603,7 +607,7 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
             {
                 auto Cost=[&](int32 Id)
                 {
-                    const auto& Ally=Units[Id];
+                    const auto& Ally=State.Units[Id];
                     return FVector::Dist2D(Desired,Ally.Foot)-Ally.Kit.Smokes*210.+
                            (Ally.Group==U.Group?235.:0.)+(Ally.bOverwatch?480.:0.)+
                            (Ally.Kit.Rounds>0?520.:0.);
@@ -612,7 +616,7 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
             });
             for(int32 Id:Available)
             {
-                auto& Thrower=Units[Id];
+                auto& Thrower=State.Units[Id];
                 if(Id==U.Id || Thrower.Health<32 || Thrower.Kit.Smokes<=0 || Thrower.Action!=ECombatAction::Hide)continue;
                 // Candidates are world points in the thrower's reach in any direction.
                 // A shorter screen can work when the ideal one is over a roof or out of range.
@@ -628,12 +632,12 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
             }
         }
     }
-    if(Time<Q.NextAttack)return;
+    if(State.Time<Q.NextAttack)return;
     struct FOption {int32 Unit,Enemy;EPayload Kind;FVector Point;double Score;};
     TArray<FOption,TInlineAllocator<FCombatRoster::SquadSize*FCombatRoster::SquadSize*2>> Options;
     for(int32 Id:Available)
     {
-        const auto& F=Units[Id];
+        const auto& F=State.Units[Id];
         for(const auto& C:Q.Contacts)
         {
             if(!Review.Sighting(C.Enemy,18.f))continue;
@@ -662,7 +666,7 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
                 if(!Need.WorthSpending(Remaining))continue;
                 const double Value=Need.Targets*118.+(Need.bPressured?96.:0.)+
                     (Kind==EPayload::RPG?92.:0.)+(Need.bFiringPosition?36.:0.)+
-                    (InAttackArea(F.Order,Point)?70.:0.)-D*.0018-(Time-C.Stamp)*28.-F.Suppression*.42;
+                    (InAttackArea(F.Order,Point)?70.:0.)-D*.0018-(State.Time-C.Stamp)*28.-F.Suppression*.42;
                 Options.Add({Id,C.Enemy,Kind,Point,Value});
             }
         }
@@ -670,12 +674,12 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
     Options.Sort([](const FOption& A,const FOption& B){return A.Score>B.Score;});
     for(const auto& Option:Options)
     {
-        auto& F=Units[Option.Unit];
+        auto& F=State.Units[Option.Unit];
         FVector Point=Option.Point;
         if(Option.Kind==EPayload::Frag)
         {
             const float Error=75.f+F.Suppression*1.4f;
-            const FVector Offset(Random.FRandRange(-Error,Error),Random.FRandRange(-Error,Error),0.);
+            const FVector Offset(State.Rng().FRandRange(-Error,Error),State.Rng().FRandRange(-Error,Error),0.);
             Point=RoutesRef().Ground(Point+Offset);
         }
         if(!Review.Attack(F,Option.Kind,Option.Enemy,Point,FCombatThrow::WindupFor(Option.Kind),InAttackArea(F.Order,Point))
@@ -686,10 +690,10 @@ void ACombatBattleSimulation::PlanSupport(int32 Side)
 
 void ACombatBattleSimulation::CancelThrow(FCombatFighter& F,const TCHAR* Reason)
 {
-    Witnesses.Payload(ECombatWitnessKind::Cancel,Time,F.Pending);
+    Witnesses.Payload(ECombatWitnessKind::Cancel,State.Time,F.Pending);
     if(bTrace && F.Pending.Owner!=INDEX_NONE)
         UE_LOG(LogCombat,Display,TEXT("cancel_throw %.3f %d %s %s %d"),
-            Time,F.Id,Reason,PayloadName(F.Pending.Kind),F.Kit.Remaining(F.Pending.Kind));
+            State.Time,F.Id,Reason,PayloadName(F.Pending.Kind),F.Kit.Remaining(F.Pending.Kind));
     F.Pending={};
 }
 
@@ -697,16 +701,16 @@ void ACombatBattleSimulation::AbortPreparation(FCombatFighter& F,const TCHAR* Re
 {
     const bool Retract=F.Pending.bFromPeek;
     CancelThrow(F,Reason);
-    F.NextThrow=Time+1.f;
+    F.NextThrow=State.Time+1.f;
     if(Retract)PullBack(F);
     else SetAction(F,F.AtCover()?ECombatAction::Hide:ECombatAction::Look);
 }
 
 void ACombatBattleSimulation::TickOrdnance()
 {
-    Smoke.RemoveAll([this](const FCombatSmoke& C){return Time-C.Born>=C.Lifetime;});
-    Blasts.RemoveAll([this](const FCombatBlast& B){return Time-B.Born>=FCombatBlast::MaximumLifetime;});
-    for(auto& F:Units)
+    State.Smoke.RemoveAll([this](const FCombatSmoke& C){return State.Time-C.Born>=C.Lifetime;});
+    State.Blasts.RemoveAll([this](const FCombatBlast& B){return State.Time-B.Born>=FCombatBlast::MaximumLifetime;});
+    for(auto& F:State.Units)
     {
         if(!F.Throwing())continue;
         auto& Pending=F.Pending;
@@ -716,9 +720,9 @@ void ACombatBattleSimulation::TickOrdnance()
             AbortPreparation(F,TEXT("strike_interrupted"));
             continue;
         }
-        if(Pending.Owner!=INDEX_NONE && Time>=Pending.Release)
+        if(Pending.Owner!=INDEX_NONE && State.Time>=Pending.Release)
         {
-            auto& Q=Squads[F.Team];
+            auto& Q=State.Squads[F.Team];
             const bool Screen=Pending.Kind==EPayload::Smoke;
             const FSupportReview Review{*this,RoutesRef(),Q,F.Team};
             FScreenNeed ScreenNeed;
@@ -732,7 +736,7 @@ void ACombatBattleSimulation::TickOrdnance()
             }
             else if(Screen)
             {
-                const auto& Subject=Units[Pending.Beneficiary];
+                const auto& Subject=State.Units[Pending.Beneficiary];
                 ScreenNeed=Review.Screen(Subject,Review.SmokeReserve(),0.f);
                 Needed=ScreenNeed.Priority>0 && ScreenNeed.Purpose==Pending.Purpose &&
                     Review.Covers(Subject,ScreenNeed.Danger,Pending.End);
@@ -748,7 +752,7 @@ void ACombatBattleSimulation::TickOrdnance()
             }
             // For a live throw, use the animated grip on the release frame.
             // Offscreen simulations use the same planned release pose.
-            if(!bFastForward && Figures.IsValidIndex(F.Id))
+            if(!State.bFastForward && Figures.IsValidIndex(F.Id))
             {
                 const FVector Grip=Figures[F.Id]->ReleasePoint(Pending.Kind);
                 if(!Grip.ContainsNaN() && FVector::Dist(Grip,Pending.Start)<160.)
@@ -759,7 +763,7 @@ void ACombatBattleSimulation::TickOrdnance()
             else if(!Needed)CancelReason=TEXT("need_gone");
             else if(F.Suppression>70 || F.bDressing || F.Health<(Pending.IsRocket()?22:32))CancelReason=TEXT("suppressed");
             else if(Pending.bFromPeek && (!F.Position.Valid() || FVector::Dist2D(F.Foot,F.Position.Fire)>10. ||
-                Time>F.ExposeUntil || F.Pressure.Pinned(Time)))CancelReason=TEXT("peek_lost");
+                State.Time>F.ExposeUntil || F.Pressure.Pinned(State.Time)))CancelReason=TEXT("peek_lost");
             else if(!Strike && !Pending.bFromPeek && !F.AtCover())CancelReason=TEXT("cover_lost");
             else if(F.Kit.Remaining(Pending.Kind)<=0)CancelReason=TEXT("empty");
             else if(!AlliesSafe(Pending))CancelReason=TEXT("ally_in_blast");
@@ -769,48 +773,48 @@ void ACombatBattleSimulation::TickOrdnance()
                 AbortPreparation(F,CancelReason?CancelReason:TEXT("inventory_changed"));
                 continue;
             }
-            Pending.Release=Time;
+            Pending.Release=State.Time;
             ReleaseProjectile(Pending);
             if(Strike)
             {
                 F.Strike.Target.Reset();
-                F.Strike.LastLaunch=Time;
+                F.Strike.LastLaunch=State.Time;
             }
             if(Screen)
             {
-                Q.NextSmoke=Time+11.f;
-                Q.ScreenGroup=Units[Pending.Beneficiary].Group;
+                Q.NextSmoke=State.Time+11.f;
+                Q.ScreenGroup=State.Units[Pending.Beneficiary].Group;
                 Q.ScreenFrom=Pending.Arrival()+1.f;
                 Q.ScreenUntil=Q.ScreenFrom+7.f;
                 if(bTrace)
                 {
-                    const auto& Protected=Units[Pending.Beneficiary];
+                    const auto& Protected=State.Units[Pending.Beneficiary];
                     const FVector Danger=ScreenNeed.Danger;
                     const FVector Axis=(Danger-Protected.Foot).GetSafeNormal2D();
                     const double Lead=(Pending.End-Protected.Foot).Dot(Axis);
                     UE_LOG(LogCombat,Display,TEXT("screen %.3f %d %d %.2f %.2f %.2f %.2f %.2f %.2f %.1f %.1f"),
-                        Time,F.Id,Protected.Id,Pending.End.X*.01,Pending.End.Y*.01,
+                        State.Time,F.Id,Protected.Id,Pending.End.X*.01,Pending.End.Y*.01,
                         Protected.Foot.X*.01,Protected.Foot.Y*.01,Danger.X*.01,Danger.Y*.01,
                         FVector::Dist2D(F.Foot,Pending.End)*.01,Lead*.01);
                 }
             }
-            else Q.NextAttack=Time+(Pending.IsRocket()?.55f:1.2f);
-            F.NextThrow=Time+(Pending.IsRocket()?(AttackNeed.bSmokeSuppression?2.55f:2.15f):Screen?6.f:3.2f);
+            else Q.NextAttack=State.Time+(Pending.IsRocket()?.55f:1.2f);
+            F.NextThrow=State.Time+(Pending.IsRocket()?(AttackNeed.bSmokeSuppression?2.55f:2.15f):Screen?6.f:3.2f);
             F.Stamina=FMath::Max(0.f,F.Stamina-3.f);
             const TCHAR* Reason=Strike?TEXT("designation"):Screen?(ScreenNeed.bCritical?TEXT("danger"):TEXT("incoming")):
                 AttackNeed.Reason();
             if(bTrace)UE_LOG(LogCombat,Display,TEXT("release %.3f %d %s %s %d %d %.2f %.2f %.2f %s %d"),
-                Time,F.Id,PayloadName(Pending.Kind),RequestName(Pending.Purpose),Pending.Beneficiary,
+                State.Time,F.Id,PayloadName(Pending.Kind),RequestName(Pending.Purpose),Pending.Beneficiary,
                 F.Kit.Remaining(Pending.Kind),Pending.End.X*.01,Pending.End.Y*.01,Pending.Arrival()-Pending.Release,Reason,AttackNeed.Targets);
             Pending.Owner=INDEX_NONE;
         }
-        if(Time>=F.ActionEnd)
+        if(State.Time>=F.ActionEnd)
         {
             const bool Retract=Pending.bFromPeek;
             F.Pending={};
             if(Retract){PullBack(F);continue;}
-            F.TuckUntil=Time+.34f;
-            F.NextShot=FMath::Max(F.NextShot,Time+.44f);
+            F.TuckUntil=State.Time+.34f;
+            F.NextShot=FMath::Max(F.NextShot,State.Time+.44f);
             SetAction(F,F.AtCover()?ECombatAction::Hide:ECombatAction::Look);
         }
     }
@@ -818,46 +822,51 @@ void ACombatBattleSimulation::TickOrdnance()
 
 void ACombatBattleSimulation::ApplyWound(FCombatFighter& F,float Damage,FVector Source,int32 Attacker)
 {
+    FCombatWeaponSystem{State,RoutesRef(),*this,Witnesses,bTrace}.ApplyWound(F,Damage,Source,Attacker);
+}
+
+void FCombatWeaponSystem::ApplyWound(FCombatFighter& F,float Damage,FVector Source,int32 Attacker)
+{
     F.Health=FMath::Max(0.f,F.Health-Damage);
     F.bDressing=true;
-    F.LastHit=Time;
+    F.LastHit=State.Time;
     if(F.Health>0.f)return;
     DownFighter(F,Source);
-    for(auto& Ally:Units)
+    for(auto& Ally:State.Units)
         if(Ally.Team==F.Team && Ally.Active() && FVector::Dist2D(Ally.Foot,F.Foot)<2700.)
             Ally.Organisation=FMath::Max(0.f,Ally.Organisation-10);
-    UE_LOG(LogCombat,Display,TEXT("t=%.1f down %d by %d at %.0fm"),Time,F.Id,Attacker,
-        FVector::Dist2D(Units[Attacker].Foot,F.Foot)*.01);
+    UE_LOG(LogCombat,Display,TEXT("t=%.1f down %d by %d at %.0fm"),State.Time,F.Id,Attacker,
+        FVector::Dist2D(State.Units[Attacker].Foot,F.Foot)*.01);
 }
 
 void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
 {
-    if(!bFastForward)Effects->Report(Throw.Kind,Throw.Position,true);
+    Witnesses.Impacted(Throw);
     if(Throw.Kind==EPayload::Smoke)
     {
-        Smoke.Add({Throw.Position,Time});
-        Smoke.Last().Owner=Throw.Owner;
-        Smoke.Last().StoryStamp=Throw.StoryStamp;
-        if(bTrace)UE_LOG(LogCombat,Display,TEXT("cloud %.3f %d %.2f %.2f"),Time,Throw.Owner,Throw.Position.X*.01,Throw.Position.Y*.01);
+        State.Smoke.Add({Throw.Position,State.Time});
+        State.Smoke.Last().Owner=Throw.Owner;
+        State.Smoke.Last().StoryStamp=Throw.StoryStamp;
+        if(bTrace)UE_LOG(LogCombat,Display,TEXT("cloud %.3f %d %.2f %.2f"),State.Time,Throw.Owner,Throw.Position.X*.01,Throw.Position.Y*.01);
         return;
     }
-    Blasts.Add({Throw.Position,Time,Throw.Kind,Throw.ImpactNormal});
-    Blasts.Last().Owner=Throw.Owner;
-    Blasts.Last().Release=Throw.Release;
-    Blasts.Last().StoryStamp=Throw.StoryStamp;
-    const int32 Side=Units[Throw.Owner].Team;
+    State.Blasts.Add({Throw.Position,State.Time,Throw.Kind,Throw.ImpactNormal});
+    State.Blasts.Last().Owner=Throw.Owner;
+    State.Blasts.Last().Release=Throw.Release;
+    State.Blasts.Last().StoryStamp=Throw.StoryStamp;
+    const int32 Side=State.Units[Throw.Owner].Team;
     const float Radius=BlastRadius(Throw.Kind);
     const FVector Center=Throw.Position+FVector(0,0,22);
     int32 Hits=0,Blocked=0;
     uint32 FallenMask=0;
-    for(auto& E:Units)
+    for(auto& E:State.Units)
     {
         if(!E.Active() || E.Team==Side)continue;
         const double Distance=FVector::Dist(Throw.Position,E.Foot);
         if(Distance>Radius*1.55)continue;
         if(!RoutesRef().Sees(Center,E.Foot+FVector(0,0,E.HeadHeight()*.62))){++Blocked;continue;}
         const float Stress=FMath::Clamp(float(1.-Distance/(1.55*Radius)),0.f,1.f);
-        E.LastIncoming=Time;
+        E.LastIncoming=State.Time;
         E.LastIncomingFrom=INDEX_NONE;
         E.IncomingRounds=0;
         E.bIncomingHit=false;
@@ -865,17 +874,17 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
         E.Organisation=FMath::Max(0.f,E.Organisation-Stress*25.f);
         if(Distance>=Radius)continue;
         const float Damage=FCombatBlastProfile::For(Throw.Kind).PeakDamage*float(1.-Distance/Radius);
-        Blasts.Last().Affected.Add(E.Id);
+        State.Blasts.Last().Affected.Add(E.Id);
         ApplyWound(E,Damage,Throw.Position,Throw.Owner);
         if(!E.Active())FallenMask|=FCombatWitness::Bit(E.Id);
         ++Hits;
     }
-    Witnesses.Payload(ECombatWitnessKind::Impact,Time,Throw,&Blasts.Last(),FallenMask);
+    Witnesses.Payload(ECombatWitnessKind::Impact,State.Time,Throw,&State.Blasts.Last(),FallenMask);
     // Damage is evaluated on the pre-impact scene. From the next simulation
     // step onwards the new ground is authoritative, including in fast-forward.
-    if(ImpactGround->Excavate(Blasts.Last(),Seed-1))
+    if(ImpactGround->Excavate(State.Blasts.Last(),State.Seed-1))
     {
-        const auto& B=Blasts.Last();
+        const auto& B=State.Blasts.Last();
         auto Reseat=[&](FVector& P)
         {
             if(FVector::DistSquared2D(P,B.Origin)>FMath::Square(B.CraterRadius*2.1f) ||
@@ -887,9 +896,9 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
             auto& Foot=RoutesRef().Cover[Index].Foot;
             const double Previous=Foot.Z;
             Reseat(Foot);
-            if(Foot.Z!=Previous)OriginalCoverHeights.FindOrAdd(Index,Previous);
+            if(Foot.Z!=Previous)State.OriginalCoverHeights.FindOrAdd(Index,Previous);
         }
-        for(auto& U:Units)
+        for(auto& U:State.Units)
         {
             Reseat(U.Foot);
             Reseat(U.PreviousFoot);
@@ -897,26 +906,26 @@ void ACombatBattleSimulation::Detonate(const FCombatThrow& Throw)
             for(auto& P:U.Path)Reseat(P);
         }
     }
-    DamageSurroundings(Blasts.Last());
+    DamageSurroundings(State.Blasts.Last());
     if(bTrace)UE_LOG(LogCombat,Display,TEXT("blast %.3f %d %s %.2f %.2f %d %d"),
-        Time,Throw.Owner,PayloadName(Throw.Kind),Throw.Position.X*.01,Throw.Position.Y*.01,Hits,Blocked);
+        State.Time,Throw.Owner,PayloadName(Throw.Kind),Throw.Position.X*.01,Throw.Position.Y*.01,Hits,Blocked);
 }
 
 void ACombatBattleSimulation::ClearOrdnance()
 {
     // Let the final impact dissipate after victory. Reset clears everything.
-    if(!bFinished)
+    if(!State.bFinished)
     {
-        Effects->Reset();
-        Smoke.Reset();
-        Blasts.Reset();
-        RocketWake.Reset();
+        Witnesses.OrdnanceCleared();
+        State.Smoke.Reset();
+        State.Blasts.Reset();
+        State.RocketWake.Reset();
     }
-    Projectiles.Reset();
-    for(auto& F:Units)
+    State.Projectiles.Reset();
+    for(auto& F:State.Units)
     {
-        if(bTrace && F.Strike.Active())UE_LOG(LogCombat,Display,TEXT("strike_cancel %.3f %d"),Time,F.Id);
+        if(bTrace && F.Strike.Active())UE_LOG(LogCombat,Display,TEXT("strike_cancel %.3f %d"),State.Time,F.Id);
         F.Strike={};
-        CancelThrow(F,bFinished?TEXT("end"):TEXT("reset"));
+        CancelThrow(F,State.bFinished?TEXT("end"):TEXT("reset"));
     }
 }

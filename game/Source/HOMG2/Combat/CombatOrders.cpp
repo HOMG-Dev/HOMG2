@@ -2,8 +2,8 @@
 
 bool ACombatBattleSimulation::CanCommand(int32 Id,int32 Side) const
 {
-    return !bDeploying && !bFinished && Units.IsValidIndex(Id) &&
-        Units[Id].Team==Side && Units[Id].Active();
+    return !State.bDeploying && !State.bFinished && State.Units.IsValidIndex(Id) &&
+        State.Units[Id].Team==Side && State.Units[Id].Active();
 }
 
 bool ACombatBattleSimulation::InAttackArea(const FCombatOrder& Order,FVector Point) const
@@ -42,36 +42,42 @@ ECombatPlacement ACombatBattleSimulation::CheckOrderAnchor(ECombatOrder Kind,FVe
 ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int32>& Ids,
     ECombatOrder Kind,FVector Point)
 {
+    return FCombatOrderSystem{State,RoutesRef(),*this,bTrace}.IssueOrder(Side,Ids,Kind,Point);
+}
+
+ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& Ids,
+    ECombatOrder Kind,FVector Point)
+{
     TArray<int32> Members;
     for(int32 Id:Ids)
-        if(CanCommand(Id,Side))Members.AddUnique(Id);
+        if(Host.CanCommand(Id,Side))Members.AddUnique(Id);
     if(Members.IsEmpty() || Members.Num()>FCombatRoster::SquadSize)return ECombatPlacement::NoGround;
     int32 Objective=INDEX_NONE;
     TArray<FVector> Slots;
     FVector Anchor=FVector::ZeroVector;
-    const auto& Map=RoutesRef();
+    const auto& Map=Routes;
     if(Kind!=ECombatOrder::Auto)
     {
         bool AroundObstacle=false;
-        const auto Ground=CheckOrderAnchor(Kind,Point,Anchor,AroundObstacle);
+        const auto Ground=Host.CheckOrderAnchor(Kind,Point,Anchor,AroundObstacle);
         if(Ground!=ECombatPlacement::Clear)return Ground;
         if(Kind==ECombatOrder::Attack)
-            for(int32 I=0;I<UE_ARRAY_COUNT(Zones);++I)
-                if(IsInside(I,Anchor)){Objective=I;break;}
+            for(int32 I=0;I<UE_ARRAY_COUNT(State.Zones);++I)
+                if(Host.IsInside(I,Anchor)){Objective=I;break;}
         const bool Indoor=Map.IsIndoor(Anchor);
         const double Spacing=Indoor?193.:455.;
         auto Reserve=[&](FVector Candidate)
         {
             FVector Foot;
-            if(CheckGround(Candidate,Foot)!=ECombatPlacement::Clear || Map.IsIndoor(Foot)!=Indoor)return;
+            if(Host.CheckGround(Candidate,Foot)!=ECombatPlacement::Clear || Map.IsIndoor(Foot)!=Indoor)return;
             if(Kind==ECombatOrder::Attack)
             {
-                if(Objective!=INDEX_NONE && !IsInside(Objective,Foot))return;
+                if(Objective!=INDEX_NONE && !Host.IsInside(Objective,Foot))return;
                 if(Objective==INDEX_NONE && FVector::DistSquared2D(Foot,Anchor)>FMath::Square(FCombatOrder::AreaRadius))return;
             }
             for(const FVector& Existing:Slots)
                 if(FVector::DistSquared2D(Foot,Existing)<FMath::Square(Spacing*.83))return;
-            for(const auto& Other:Units)
+            for(const auto& Other:State.Units)
             {
                 if(!Other.Active() || Other.Team!=Side || Members.Contains(Other.Id))continue;
                 const FVector OtherGoal=Other.Order.Active()?Other.Order.Slot:Other.Foot;
@@ -83,7 +89,7 @@ ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int
         // Disperse around the clicked location, testing actual reachable ground.
         // Prefer the side facing the group's centre. No random draws affect combat.
         FVector Centre=FVector::ZeroVector;
-        for(int32 Id:Members)Centre+=Units[Id].Foot;
+        for(int32 Id:Members)Centre+=State.Units[Id].Foot;
         const double Bearing=(Centre/Members.Num()-Anchor).Rotation().Yaw;
         for(int32 Ring=1; Ring<=4 && Slots.Num()<Members.Num();++Ring)
         {
@@ -135,7 +141,7 @@ ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int
             for(int32 J=0;J<Slots.Num();++J)
             {
                 if(!(Mask&(1<<J)))continue;
-                const double D=Cost[Mask^(1<<J)]+FVector::Dist2D(Units[Members[Member]].Foot,Slots[J]);
+                const double D=Cost[Mask^(1<<J)]+FVector::Dist2D(State.Units[Members[Member]].Foot,Slots[J]);
                 if(D<Cost[Mask]){Cost[Mask]=D;Choice[Mask]=J;}
             }
         }
@@ -148,7 +154,7 @@ ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int
         }
         for(int32 I=0;I<Members.Num();++I)
         {
-            const auto& F=Units[Members[I]];
+            const auto& F=State.Units[Members[I]];
             const FVector Goal=Slots[Allocation[I]];
             if(Map.CanPass(F.Foot,Goal))continue;
             const auto Path=Map.Plan(F.Foot,Goal,{},TOptional<FVector>(),Objective,true);
@@ -158,31 +164,31 @@ ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int
     }
     for(int32 I=0;I<Members.Num();++I)
     {
-        auto& F=Units[Members[I]];
+        auto& F=State.Units[Members[I]];
         if(Kind==ECombatOrder::Auto)
         {
-            CancelRocketStrike(Side,F.Id);
+            Host.CancelRocketStrike(Side,F.Id);
             if(!F.Order.Active())continue;
         }
         F.Order={Kind,Anchor,Slots.IsEmpty()?FVector::ZeroVector:Slots[Allocation[I]],Objective};
         F.bOverwatch=false;
         F.SearchUntil=0;
         // Do not tear down the path or pose of an in-flight throw, burst or evacuation.
-        if(Squads[F.Team].Helper!=F.Id && !F.Throwing() && !F.Exposing()
+        if(State.Squads[F.Team].Helper!=F.Id && !F.Throwing() && !F.Exposing()
             && F.Action!=ECombatAction::Retract && F.Action!=ECombatAction::Bandage && F.Action!=ECombatAction::Reload)
         {
             // Reissuing an order must not evict someone from a firing position
             // or cancel a short dash to safety while under fire.
-            const bool InDanger=Time-F.Seen.Stamp<9.f || Time-F.LastIncoming<3.f;
+            const bool InDanger=State.Time-F.Seen.Stamp<9.f || State.Time-F.LastIncoming<3.f;
             if(InDanger && F.Position.Valid())
             {
-                F.NextBound=FMath::Max(F.NextBound,Time+1.f);
+                F.NextBound=FMath::Max(F.NextBound,State.Time+1.f);
             }
-            else LetGo(F);
+            else Host.LetGo(F);
             F.Move=FVector::ZeroVector;
             F.BoundUntil=0;
         }
-        if(bTrace)UE_LOG(LogCombat,Display,TEXT("order %.2f %d %d %d %.1f %.1f"),Time,F.Id,
+        if(Trace)UE_LOG(LogCombat,Display,TEXT("order %.2f %d %d %d %.1f %.1f"),State.Time,F.Id,
             int32(Kind),Objective,F.Order.Slot.X*.01,F.Order.Slot.Y*.01);
     }
     return ECombatPlacement::Clear;

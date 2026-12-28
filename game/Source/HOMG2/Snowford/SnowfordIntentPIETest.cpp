@@ -22,18 +22,18 @@ public:
         if(!W || !W->HasBegunPlay())return false;
         auto* PC=Cast<ASnowfordController>(W->GetFirstPlayerController());
         auto* B=PC?PC->GetBattle():nullptr;
-        if(!B || B->Units.Num()!=FCombatRoster::Total)return false;
+        if(!B || B->EditForTest().Units.Num()!=FCombatRoster::Total)return false;
         using Order=ECombatOrder;
         using Action=ECombatAction;
-        B->bFastForward=true;
+        B->SetFastForward(true);
         const auto Reset=[&]()
         {
             B->ResetEncounter();
-            for(auto& U:B->Units){U.bDead=true;U.Health=0;}
+            for(auto& U:B->EditForTest().Units){U.bDead=true;U.Health=0;}
         };
         const auto Place=[&](int Id,FVector P,bool Still=false)
         {
-            auto& F=B->Units[Id];
+            auto& F=B->EditForTest().Units[Id];
             F.Health=100;
             F.bDead=false;
             FVector Ground;
@@ -44,7 +44,7 @@ public:
         };
         const auto Step=[&](double Seconds)
         {
-            for(int I=0;I<FMath::RoundToInt(Seconds*B->ClockHz) && !B->bFinished;++I)B->StepSimulation();
+            for(int I=0;I<FMath::RoundToInt(Seconds*B->ClockHz) && !B->View().bFinished;++I)B->StepSimulation();
         };
         const auto Road=[](double X){return FVector(X,0.,16.);};
         const auto Command=[&](Order Kind,FVector Point)
@@ -59,8 +59,8 @@ public:
             Place(8,Road(-2720),true);
             Command(Kind,Road(-2750));
             Step(1.4);
-            auto& F=B->Units[0];
-            Test.TestTrue(TEXT("Immediate threat beats a distant area"),F.Target==7 && F.Pressure.Pinned(B->Time));
+            auto& F=B->EditForTest().Units[0];
+            Test.TestTrue(TEXT("Immediate threat beats a distant area"),F.Target==7 && F.Pressure.Pinned(B->View().Time));
             Step(1.4);
             Test.TestTrue(TEXT("Close contact stops the march and fires back"),F.Travel<280. && F.Shots>0 && !F.Moving());
             Test.AddInfo(FString::Printf(TEXT("Close %d travel=%.2fm shots=%d"),int32(Kind),F.Travel*.01,F.Shots));
@@ -68,7 +68,7 @@ public:
             {
                 const auto Anchor=F.Order.Anchor;
                 Place(7,FVector(-296,-1800,41.),true);
-                B->Units[8].bDead=true;
+                B->EditForTest().Units[8].bDead=true;
                 Step(1.);
                 Test.TestTrue(TEXT("Sight lost for a moment does not trigger a charge"),F.Travel<280.);
                 Step(19.);
@@ -84,16 +84,16 @@ public:
         Place(7,FVector(-296,-1800,41.),true);
         Command(Order::Move,Road(-2780));
         Step(2.);
-        Test.TestTrue(TEXT("Movement underway before contact"),B->Units[0].Moving() && B->Units[0].Travel>100.);
-        const FVector ContactPoint=B->Units[0].Foot;
-        const auto MoveAnchor=B->Units[0].Order.Anchor;
+        Test.TestTrue(TEXT("Movement underway before contact"),B->EditForTest().Units[0].Moving() && B->EditForTest().Units[0].Travel>100.);
+        const FVector ContactPoint=B->EditForTest().Units[0].Foot;
+        const auto MoveAnchor=B->EditForTest().Units[0].Order.Anchor;
         Place(7,Road(ContactPoint.X+650.),true);
         Step(2.2);
         Test.AddInfo(FString::Printf(TEXT("Danger interrupted move travel=%.2fm shots=%d"),
-            FVector::Dist2D(B->Units[0].Foot,ContactPoint)*.01,B->Units[0].Shots));
+            FVector::Dist2D(B->EditForTest().Units[0].Foot,ContactPoint)*.01,B->EditForTest().Units[0].Shots));
         Test.TestTrue(TEXT("A new close sighting interrupts an existing route"),
-            B->Units[0].Order.Anchor==MoveAnchor && !B->Units[0].Moving() &&
-            FVector::Dist2D(B->Units[0].Foot,ContactPoint)<365. && B->Units[0].Shots>0);
+            B->EditForTest().Units[0].Order.Anchor==MoveAnchor && !B->EditForTest().Units[0].Moving() &&
+            FVector::Dist2D(B->EditForTest().Units[0].Foot,ContactPoint)<365. && B->EditForTest().Units[0].Shots>0);
 
         Reset();
         Place(0,Road(-5700));
@@ -101,13 +101,13 @@ public:
         Place(8,Road(-7750),true);
         Command(Order::Move,Road(-2750));
         Step(1.4);
-        Test.TestTrue(TEXT("Two separated bearings are recognised"),B->Units[0].Pressure.CrossfireUntil>B->Time);
+        Test.TestTrue(TEXT("Two separated bearings are recognised"),B->EditForTest().Units[0].Pressure.CrossfireUntil>B->View().Time);
         Command(Order::Attack,Road(-2500));
         Step(1.2);
         Command(Order::Move,Road(-2550));
         Step(1.2);
         Test.TestTrue(TEXT("Reissuing orders cannot run through a crossfire"),
-            B->Units[0].Travel<=280. && !B->Units[0].Moving() && B->Units[0].Shots>0);
+            B->EditForTest().Units[0].Travel<=280. && !B->EditForTest().Units[0].Moving() && B->EditForTest().Units[0].Shots>0);
 
         Reset();
         Place(0,Road(-5700));
@@ -115,11 +115,11 @@ public:
         Place(8,Road(-2480),true);
         Command(Order::Attack,Road(-2170));
         Step(1.2);
-        Test.TestTrue(TEXT("Visible threats inside the ordered area take priority"),B->Units[0].Target==8);
-        const FVector Original=B->Units[0].Order.Anchor;
+        Test.TestTrue(TEXT("Visible threats inside the ordered area take priority"),B->EditForTest().Units[0].Target==8);
+        const FVector Original=B->EditForTest().Units[0].Order.Anchor;
         Place(8,Road(-992),true);
         Step(2.);
-        Test.TestTrue(TEXT("A moving enemy cannot drag the area"),B->Units[0].Order.Anchor==Original);
+        Test.TestTrue(TEXT("A moving enemy cannot drag the area"),B->EditForTest().Units[0].Order.Anchor==Original);
 
         // The opponent starts on the order itself and may be fired at only
         // through a real sightline. Keep a second opponent out of sight so the
@@ -130,12 +130,12 @@ public:
         Place(8,FVector(-296,-1800,41.),true);
         Command(Order::Attack,Road(-4880));
         Step(2.);
-        Test.TestTrue(TEXT("Known opposition starts an area clearance"),B->Units[0].Order.bClearing);
+        Test.TestTrue(TEXT("Known opposition starts an area clearance"),B->EditForTest().Units[0].Order.bClearing);
         Step(34.);
-        const auto& Attacker=B->Units[0];
+        const auto& Attacker=B->EditForTest().Units[0];
         Test.AddInfo(FString::Printf(TEXT("Clear area shots=%d defenderHP=%.1f arrived=%d remaining=%.2fm"),
-            Attacker.Shots,B->Units[7].Health,Attacker.Order.bArrived,FVector::Dist2D(Attacker.Foot,Attacker.Order.Anchor)*.01));
-        Test.TestTrue(TEXT("Clear the defended point, occupy it and stop"),!B->Units[7].Active() &&
+            Attacker.Shots,B->EditForTest().Units[7].Health,Attacker.Order.bArrived,FVector::Dist2D(Attacker.Foot,Attacker.Order.Anchor)*.01));
+        Test.TestTrue(TEXT("Clear the defended point, occupy it and stop"),!B->EditForTest().Units[7].Active() &&
             Attacker.Shots>0 && Attacker.Order.bArrived && !Attacker.Order.bClearing &&
             Attacker.Action==Action::Hold && !Attacker.Moving());
 
@@ -143,36 +143,36 @@ public:
         {
             Reset();
             Place(0,Road(-2890));
-            Place(7,Zone==0?B->Units[13].Foot:FVector(-296,-1800,41.),true);
-            Command(Order::Attack,B->Zones[Zone].Center);
-            const auto Slot=B->Units[0].Order.Slot;
+            Place(7,Zone==0?B->EditForTest().Units[13].Foot:FVector(-296,-1800,41.),true);
+            Command(Order::Attack,B->View().Zones[Zone].Center);
+            const auto Slot=B->EditForTest().Units[0].Order.Slot;
             Test.TestTrue(TEXT("Attack assigned a position inside the objective"),
-                B->Units[0].Order.Objective==Zone && B->IsInside(Zone,Slot));
+                B->EditForTest().Units[0].Order.Objective==Zone && B->IsInside(Zone,Slot));
             Step(44.);
-            const auto& F=B->Units[0];
+            const auto& F=B->EditForTest().Units[0];
             Test.AddInfo(FString::Printf(TEXT("Area %d inside=%d position=%s action=%s"),
                 Zone,B->IsInside(Zone,F.Foot),*F.Foot.ToString(),F.Label()));
             Test.TestTrue(TEXT("Area order secures a landmark without deciding the match"),
-                B->IsInside(Zone,F.Foot) && !B->bFinished && !F.Moving());
+                B->IsInside(Zone,F.Foot) && !B->View().bFinished && !F.Moving());
         }
         Reset();
         Place(0,FVector(-296,-1800,41.),true);
         Place(7,Road(-7000.),true);
         Step(185.);
         Test.TestTrue(TEXT("Both sides active beyond three minutes, no control victory"),
-            !B->bFinished && B->Time>180.f && B->Winner==INDEX_NONE);
-        B->Units[7].Health=0;
-        B->Units[7].DownAt=B->Time;
+            !B->View().bFinished && B->View().Time>180.f && B->View().Winner==INDEX_NONE);
+        B->EditForTest().Units[7].Health=0;
+        B->EditForTest().Units[7].DownAt=B->View().Time;
         Step(.1);
-        Test.TestTrue(TEXT("Last opponent down ends the match immediately"),B->bFinished && B->Winner==0);
+        Test.TestTrue(TEXT("Last opponent down ends the match immediately"),B->View().bFinished && B->View().Winner==0);
         Reset();
         Place(7,Road(-7300.),true);
         Step(.1);
-        Test.TestTrue(TEXT("Symmetric red elimination victory"),B->bFinished && B->Winner==1);
+        Test.TestTrue(TEXT("Symmetric red elimination victory"),B->View().bFinished && B->View().Winner==1);
         Reset();
         Step(.1);
-        Test.TestTrue(TEXT("Mutual elimination is a draw"),B->bFinished && B->Winner==INDEX_NONE);
-        B->bFastForward=false;
+        Test.TestTrue(TEXT("Mutual elimination is a draw"),B->View().bFinished && B->View().Winner==INDEX_NONE);
+        B->SetFastForward(false);
         return true;
     }
 };

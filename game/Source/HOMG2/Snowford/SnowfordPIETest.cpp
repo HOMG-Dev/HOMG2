@@ -36,7 +36,7 @@ public:
         auto* Client=World->GetGameViewport();
         auto* VP=Client?Client->GetGameViewport():nullptr;
         if(!PC || !B || !HUDView || !VP || !Client->GetGameViewportWidget().IsValid())return false;
-        if(Step<5 && (!B->IsDeploying() || B->Time!=0.f || !B->Shots.IsEmpty()))
+        if(Step<5 && (!B->IsDeploying() || B->View().Time!=0.f || !B->View().Shots.IsEmpty()))
         {
             Test.AddError(TEXT("PIE started the encounter before the Start button was released"));
             return true;
@@ -68,12 +68,12 @@ public:
             Test.TestTrue(TEXT("The field stands are present"),FieldInstances>0);
             Test.TestEqual(TEXT("Field grass does not cast dynamic shadows"),FieldCasters,0);
             Test.AddInfo(FString::Printf(TEXT("Field grass instances=%d casters=%d"),FieldInstances,FieldCasters));
-            Test.TestEqual(TEXT("Both squads ready"),B->Units.Num(),FCombatRoster::Total);
+            Test.TestEqual(TEXT("Both squads ready"),B->View().Units.Num(),FCombatRoster::Total);
             Test.TestFalse(TEXT("No scripted cursor"),PC->HasTestPointer());
             Test.TestTrue(TEXT("Start button receives its own clicks"),HUDView->Pick(Start).Control==EDeploymentControl::Start);
-            for(const auto& F:B->Units)Positions.Add(F.Foot);
+            for(const auto& F:B->View().Units)Positions.Add(F.Foot);
             Test.AddInfo(FString::Printf(TEXT("Editor PIE %s, viewport %dx%d, t=%.2f"),*World->GetMapName(),
-                VP->GetSizeXY().X,VP->GetSizeXY().Y,B->Time));
+                VP->GetSizeXY().X,VP->GetSizeXY().Y,B->View().Time));
             Since=Now;
             ++Step;
         }
@@ -84,9 +84,9 @@ public:
         }
         else if(Step==2 && Now-Since>=3.)
         {
-            for(const auto& F:B->Units)
+            for(const auto& F:B->View().Units)
                 Test.TestTrue(TEXT("Fighter waits in place"),Positions.IsValidIndex(F.Id) && Positions[F.Id]==F.Foot);
-            Test.AddInfo(FString::Printf(TEXT("Waited %.2f seconds before input. Combat clock %.2f"),Now-Since,B->Time));
+            Test.AddInfo(FString::Printf(TEXT("Waited %.2f seconds before input. Combat clock %.2f"),Now-Since,B->View().Time));
             const auto Slot=HUDView->TestPoint({EDeploymentControl::Roster,3});
             Mouse(Slot,true);
             Mouse(Slot,false);
@@ -107,7 +107,7 @@ public:
         else if(Step==4 && Now-Since>=1.)
         {
             Mouse(Start,true);
-            Test.TestTrue(TEXT("Press alone does not start the simulation"),B->IsDeploying() && B->Time==0.f);
+            Test.TestTrue(TEXT("Press alone does not start the simulation"),B->IsDeploying() && B->View().Time==0.f);
             Mouse(Start,false);
             Test.TestFalse(TEXT("Releasing Start begins combat"),B->IsDeploying());
             Since=Now;
@@ -115,9 +115,9 @@ public:
         }
         else if(Step==5 && Now-Since>=2.)
         {
-            Test.TestTrue(TEXT("Clock runs after Start"),B->Time>0 && !B->IsDeploying());
+            Test.TestTrue(TEXT("Clock runs after Start"),B->View().Time>0 && !B->IsDeploying());
             Test.TestTrue(TEXT("Start button removed during battle"),Start.X<0);
-            Test.AddInfo(FString::Printf(TEXT("After Start, simulated seconds %.2f"),B->Time));
+            Test.AddInfo(FString::Printf(TEXT("After Start, simulated seconds %.2f"),B->View().Time));
             Capture(TEXT("Combat"));
             return true;
         }

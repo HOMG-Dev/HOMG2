@@ -7,3 +7,6 @@
 /*.slnx
 # Locally converted third-party VFX. Regenerate from the supplied pack.
 /Content/Combat/FX/BlastSheets/
+
+# 虚幻盒子自动安装的 UnrealAgentLink 插件，不需要进版本库
+Plugins/UnrealAgentLink/

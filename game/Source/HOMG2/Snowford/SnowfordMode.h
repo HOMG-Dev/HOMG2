@@ -5,7 +5,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Snowford/SnowfordDeployment.h"
 #include "Snowford/SnowfordOrders.h"
-#include "Snowford/SnowfordDirector.h"
+#include "Director/BattleDirector.h"
 #if WITH_EDITOR
 #include "Snowford/SnowfordMotionCapture.h"
 #endif
@@ -25,7 +25,7 @@ struct FSnowfordCanopy
     bool Hidden=false;
 };
 
-/** Map-local exploration controls. The M1 menu and match keep their original modes. */
+/** Snowford overrides the global GameModeBase in World Settings. */
 UCLASS()
 class HOMG2_API ASnowfordMode : public AGameModeBase
 {
@@ -64,15 +64,14 @@ public:
     bool InSelectionBox(int32 Id) const;
     bool IsAutoDirectorActive() const { return Director.IsActive(); }
     bool IsAutoDirectorShowingGlobal() const { return Director.IsShowingGlobal(); }
-    bool GetDirectorDebug(FSnowfordDirectorDebug& Out) const;
+    bool GetDirectorDebug(FBattleDirectorDebug& Out) const;
     void SetDirectorScrollRange(int32 MaxScroll)
     {
         DirectorMaxScroll=MaxScroll;
         DirectorScroll=FMath::Min(DirectorScroll,MaxScroll);
     }
 private:
-    friend class FSnowfordDirector;
-    friend class SnowfordLens::FStudio;
+    friend struct FSnowfordCameraHost;
     int32 FastRenderMode=0;
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
@@ -138,16 +137,16 @@ private:
     void ShowStorey(int32 Index);
     void MoveTo(int32 Index);
     void UpdateRig();
-    void ApplyDirectorPose(const FSnowfordDirectorPose& Pose,bool bCut);
+    void ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut);
     bool bDirectorEnabled=true;
     bool bDirectorDebug=false;
     int32 DirectorPage=0,DirectorScroll=0,DirectorMaxScroll=0;
     bool bDirectorCompact=false,bDirectorRight=false;
-    TArray<FSnowfordDirectorDebug> FrozenDirectorPages;
-    FSnowfordDirectorDebug ReadDirectorPage(int32 Page) const;
+    TArray<FBattleDirectorDebug> FrozenDirectorPages;
+    FBattleDirectorDebug ReadDirectorPage(int32 Page) const;
     TOptional<float> PriorMaxFPS;
     void ApplyFrameLimit();
-    FSnowfordDirector Director;
+    FBattleDirector Director;
 #if WITH_EDITOR
     FSnowfordMotionCapture MotionCapture;
     FString ShotList;

@@ -1,5 +1,4 @@
 #include "Combat/CombatBattle.h"
-#include "Combat/CombatEffectsComponent.h"
 #include "Engine/World.h"
 #include "CollisionShape.h"
 
@@ -57,7 +56,7 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
         // separately so a moving actor can intercept a real projectile.
         if(!bForecast)
         {
-            for(const auto& U:Units)
+            for(const auto& U:State.Units)
             {
                 if(U.Id==P.Owner || !U.Active())continue;
                 const double Radius=P.Radius()+24.;
@@ -95,9 +94,9 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
             P.Velocity=Tangent*(Floor?(Hard?.41:.31):.64)+Normal*(Into*(Hard?.31:.21));
             P.Angular=P.Angular*.47+Normal.Cross(Tangent)*.035;
             ++P.Bounces;
-            if(!bForecast && !bFastForward)Effects->Bounce(P.Position,float(Into),Hard);
+            if(!bForecast)Witnesses.Bounced(P.Position,float(Into),Hard);
             if(!bForecast && bTrace)UE_LOG(LogCombat,Display,TEXT("bounce %.3f %d %d %.2f %.2f %.2f %.1f %.1f"),
-                Time,P.Owner,P.Bounces,P.Position.X*.01,P.Position.Y*.01,P.Position.Z*.01,Into,P.Velocity.Size());
+                State.Time,P.Owner,P.Bounces,P.Position.X*.01,P.Position.Y*.01,P.Position.Z*.01,Into,P.Velocity.Size());
         }
         else
         {
@@ -120,7 +119,7 @@ FVector ACombatBattleSimulation::PreviewLanding(const FCombatThrow& Live,TArray<
 {
     auto Probe=Live;
     if(Path)Path->Reset();
-    const float Left=FMath::Clamp(Probe.Release+Probe.Fuse-Time,0.f,Probe.Fuse);
+    const float Left=FMath::Clamp(Probe.Release+Probe.Fuse-State.Time,0.f,Probe.Fuse);
     if(Probe.IsRocket())
     {
         // The rocket can hit a wall before its aim point or carry on past it.
@@ -162,67 +161,64 @@ bool ACombatBattleSimulation::ClearArc(const FCombatThrow& P) const
 
 void ACombatBattleSimulation::ReleaseProjectile(const FCombatThrow& P)
 {
-    Projectiles.Add(P);
-    Witnesses.Payload(ECombatWitnessKind::Release,Time,P);
+    State.Projectiles.Add(P);
+    Witnesses.Payload(ECombatWitnessKind::Release,State.Time,P);
     if(bTrace && P.IsRocket())UE_LOG(LogCombat,Display,
         TEXT("rocket %.3f %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.5f"),
-        Time,P.Owner,P.Start.X*.01,P.Start.Y*.01,P.Start.Z*.01,
+        State.Time,P.Owner,P.Start.X*.01,P.Start.Y*.01,P.Start.Z*.01,
         P.End.X*.01,P.End.Y*.01,P.End.Z*.01,P.Velocity.Size()*.01,P.Flight);
-    if(!bFastForward)
+    Witnesses.Released(P);
+    if(P.IsRocket() && !State.bFastForward)
     {
-        Effects->Report(P.Kind,P.Position,false);
-        if(P.IsRocket())
-        {
-            const FVector Direction=P.Velocity.GetSafeNormal();
-            const FVector Breech=P.Position-Direction*127.;
-            RocketWake.Add({Breech,Breech-Direction*260.,Time,Time,true});
-        }
+        const FVector Direction=P.Velocity.GetSafeNormal();
+        const FVector Breech=P.Position-Direction*127.;
+        State.RocketWake.Add({Breech,Breech-Direction*260.,State.Time,State.Time,true});
     }
 }
 
 void ACombatBattleSimulation::TickProjectiles()
 {
-    for(int32 I=Projectiles.Num()-1;I>=0;--I)
+    for(int32 I=State.Projectiles.Num()-1;I>=0;--I)
     {
-        auto& P=Projectiles[I];
+        auto& P=State.Projectiles[I];
         P.Previous=P.Position;
         P.PreviousRotation=P.Rotation;
         const bool Impact=IntegrateProjectile(P,FixedStep,false);
-        if(P.IsRocket() && !bFastForward)
+        if(P.IsRocket() && !State.bFastForward)
         {
             // A straight shot leaves one continuous wake, even with two
             // rockets in flight in the same frame. Split it only for drawing.
-            auto* Trail=RocketWake.FindByPredicate([&](const FCombatWake& W)
+            auto* Trail=State.RocketWake.FindByPredicate([&](const FCombatWake& W)
             {
                 return !W.bExhaust && W.Born==P.Release && W.A==P.Start;
             });
             if(Trail)
             {
                 Trail->B=P.Position;
-                Trail->Until=Time;
+                Trail->Until=State.Time;
             }
-            else RocketWake.Add({P.Start,P.Position,P.Release,Time,false});
+            else State.RocketWake.Add({P.Start,P.Position,P.Release,State.Time,false});
         }
-        if(!Impact && Time-P.Release+UE_KINDA_SMALL_NUMBER<P.Fuse)continue;
+        if(!Impact && State.Time-P.Release+UE_KINDA_SMALL_NUMBER<P.Fuse)continue;
         const FCombatThrow Landed=P;
-        Projectiles.RemoveAt(I,1,EAllowShrinking::No);
+        State.Projectiles.RemoveAt(I,1,EAllowShrinking::No);
         if(Landed.IsRocket() && !Impact)
         {
-            Witnesses.Payload(ECombatWitnessKind::Expired,Time,Landed);
-            if(bTrace)UE_LOG(LogCombat,Display,TEXT("expired %.3f %d"),Time,Landed.Owner);
+            Witnesses.Payload(ECombatWitnessKind::Expired,State.Time,Landed);
+            if(bTrace)UE_LOG(LogCombat,Display,TEXT("expired %.3f %d"),State.Time,Landed.Owner);
             continue;
         }
         if(bTrace)UE_LOG(LogCombat,Display,TEXT("impact %.3f %d %.2f %.2f %.2f %d %.2f"),
-            Time,Landed.Owner,Landed.Position.X*.01,Landed.Position.Y*.01,Landed.Position.Z*.01,
+            State.Time,Landed.Owner,Landed.Position.X*.01,Landed.Position.Y*.01,Landed.Position.Z*.01,
             Landed.Bounces,FVector::Dist2D(Landed.Position,Landed.End)*.01);
         if(bTrace && Landed.RocketAim.IsSet())
         {
             const auto& Aim=Landed.RocketAim.GetValue();
             UE_LOG(LogCombat,Display,TEXT("rpg_accuracy %.3f %d %.4f %.4f %.4f %.4f %.4f %d"),
-                Time,Landed.Owner,Aim.X*.01,Aim.Y*.01,Landed.Position.X*.01,Landed.Position.Y*.01,
+                State.Time,Landed.Owner,Aim.X*.01,Aim.Y*.01,Landed.Position.X*.01,Landed.Position.Y*.01,
                 FVector::Dist2D(Aim,Landed.Position)*.01,Landed.bAimThroughSmoke);
         }
         Detonate(Landed);
     }
-    RocketWake.RemoveAll([this](const auto& W){return Time-W.Until>FCombatWake::Lifetime;});
+    State.RocketWake.RemoveAll([this](const auto& W){return State.Time-W.Until>FCombatWake::Lifetime;});
 }

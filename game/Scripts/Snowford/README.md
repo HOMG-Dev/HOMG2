@@ -1,6 +1,6 @@
 # 雪渡 · Snowford
 
-直接打开 `game/HOMG2.uproject`。工程用 UE 5.8.4 验证，启动关卡和游戏默认地图均为 `/Game/Maps/Snowford/L_Snowford`，打开时视口对准村中心。原菜单和 M1 试验场保留在 `/Game/Maps/M1`。本关在 World Settings 中单独使用 `ASnowfordMode`。
+直接打开 `game/HOMG2.uproject`。工程用 UE 5.8.4 验证，启动关卡和游戏默认地图均为 `/Game/Maps/Snowford/L_Snowford`，打开时视口对准村中心。全局默认模式为 `GameModeBase`，本关在 World Settings 中单独使用 `ASnowfordMode`。
 
 维护入口见 [文档索引](../../../doc/README.md)、[玩家指令与单发 RPG](../../../doc/PlayerOrders.md) 和 [编译与回归](../../../doc/Testing.md)。
 

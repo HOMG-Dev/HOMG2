@@ -365,7 +365,7 @@ void UCombatEffectsComponent::RenderGunEffects(const ACombatBattleSimulation& Si
             const FVector Axis=(R.Aim-R.Start).GetSafeNormal(UE_SMALL_NUMBER,FVector::ForwardVector);
             const auto Axes=FRotationMatrix::MakeFromZ(Axis).ToQuat();
             const float Drift=FMath::SmoothStep(.0f,.18f,T);
-            const FVector P=R.Start+(Sim.Wind*.43+FVector(0.,0.,45.))*(T*Drift);
+            const FVector P=R.Start+(Sim.View().Wind*.43+FVector(0.,0.,45.))*(T*Drift);
             const float Power=(R.Heavy?1.07f:1.19f)*FMath::Exp(-T*4.6f)*(1.f-FMath::SmoothStep(.27f,.64f,T));
             const float Growth=1.f-FMath::Exp(-19.f*T);
             const float Width=19.f+Growth*14.f+T*48.f;
@@ -384,7 +384,7 @@ void UCombatEffectsComponent::RenderGunEffects(const ACombatBattleSimulation& Si
         const FQuat Frame=FRotationMatrix::MakeFromZX(R.Normal,Tangent.IsNearlyZero()?
             (FMath::Abs(R.Normal.Z)<.93?FVector::UpVector:FVector::ForwardVector):Tangent).ToQuat();
         const float Drift=HitAge*FMath::SmoothStep(.032f,.33f,HitAge);
-        const FVector P=R.End+(FVector::VectorPlaneProject(Sim.Wind,R.Normal)*.45+FVector(0.,0.,28.))*Drift;
+        const FVector P=R.End+(FVector::VectorPlaneProject(Sim.View().Wind,R.Normal)*.45+FVector(0.,0.,28.))*Drift;
         const float Fan=(Loose?94.f:73.f)*(1.f-FMath::Exp(-36.f*HitAge));
         const float Width=FMath::Max(30.f+64.f*HitAge,HitAge<.19f?Fan:54.f+36.f*HitAge);
         Gas(R,R.Surface,Frame,P,FVector(5.,0.,43.)*Scale,FVector(Width,Width,65.+28.*HitAge)*Scale,HitAge,Scale,Power);

@@ -1,6 +1,7 @@
 #include "Combat/CombatEffectsComponent.h"
 
 #include "Combat/CombatBattle.h"
+#include "Combat/CombatGround.h"
 #include "Combat/CombatBlastVolume.h"
 #include "Combat/CombatAcoustics.h"
 #include "Components/AudioComponent.h"
@@ -14,6 +15,54 @@
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "UObject/ConstructorHelpers.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogCombatPresentation,Log,All);
+
+void FCombatPresentationEvents::Fired(const FCombatFighter& F,const FCombatShot& Shot,bool Hit,const FHitResult& Block) const
+{
+    if(IsRunningDedicatedServer() || IsRunningCommandlet() || Battle.View().bFastForward)return;
+    auto* Fighter=Battle.Figures[F.Id].Get();
+    Fighter->Discharge(Shot.To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
+    Battle.Effects->Gunshot(Shot,Fighter->Muzzle(),F.Kit.IsHeavy(),Hit,Block,Battle.RoutesRef(),*Battle.ImpactGround);
+    UE_LOG(LogCombatPresentation,Verbose,TEXT("fire %.3f id=%d"),Shot.At,F.Id);
+}
+
+void FCombatPresentationEvents::BurstInterrupted(int32 Id) const
+{
+    if(Battle.View().bFastForward)return;
+    Battle.Figures[Id]->StopReport();
+    UE_LOG(LogCombatPresentation,Verbose,TEXT("stop %.3f id=%d"),Battle.View().Time,Id);
+}
+
+void FCombatPresentationEvents::Released(const FCombatThrow& P) const
+{
+    if(Battle.View().bFastForward)return;
+    Battle.Effects->Report(P.Kind,P.Position,false);
+    UE_LOG(LogCombatPresentation,Verbose,TEXT("release %.3f kind=%d"),Battle.View().Time,int32(P.Kind));
+}
+
+void FCombatPresentationEvents::Impacted(const FCombatThrow& P) const
+{
+    if(Battle.View().bFastForward)return;
+    Battle.Effects->Report(P.Kind,P.Position,true);
+    UE_LOG(LogCombatPresentation,Verbose,TEXT("impact %.3f kind=%d"),Battle.View().Time,int32(P.Kind));
+}
+
+void FCombatPresentationEvents::Bounced(const FVector& Position,float Speed,bool Hard) const
+{
+    if(!Battle.View().bFastForward)Battle.Effects->Bounce(Position,Speed,Hard);
+}
+
+void FCombatPresentationEvents::Collapsed(TConstArrayView<FBox> Boxes,float Born) const
+{
+    for(const auto& Box:Boxes)Battle.Effects->CollapseDust(Box,Born);
+    if(!Boxes.IsEmpty())UE_LOG(LogCombatPresentation,Verbose,TEXT("collapse %.3f count=%d"),Born,Boxes.Num());
+}
+
+void FCombatPresentationEvents::OrdnanceCleared() const
+{
+    Battle.Effects->Reset();
+}
 
 UCombatEffectsComponent::UCombatEffectsComponent()
 {
@@ -125,7 +174,7 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
 {
     const float Now=Sim.EffectsTime();
     RenderFlow(Sim,Now);
-    RenderImpacts(Sim.Blasts,Now,Sim.Wind);
+    RenderImpacts(Sim.View().Blasts,Now,Sim.View().Wind);
     RenderGunEffects(Sim,Now);
     int32 MeshCount=0,VolumeCount=0,ScreenCount=0;
     StructuralDust.RemoveAll([Now](const auto& Cloud){return Now-Cloud.Value>6.4f;});
@@ -143,10 +192,10 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
             const FVector P(Centre.X+Ext.X*((I+.5)*2./Count-1.),Centre.Y+Ext.Y*(I%2?.21:-.21),
                 Cloud.Key.Min.Z+95.+Rise*92.+Age*30.);
             const FVector Radius(Ext.X/Count*1.72+Age*68.,Ext.Y*(.7+.51*Rise)+Age*44.,185.+Rise*195.);
-            Volume(VolumeCount++,P+Sim.Wind*(Age*.58),Radius,Age+.37f,Strength,true);
+            Volume(VolumeCount++,P+Sim.View().Wind*(Age*.58),Radius,Age+.37f,Strength,true);
         }
     }
-    for(const auto& P:Sim.Projectiles)
+    for(const auto& P:Sim.View().Projectiles)
     {
         auto* Mesh=Acquire(Bodies,MeshCount++);
         Mesh->SetStaticMesh(Models[int32(P.Kind)]);
@@ -154,13 +203,13 @@ void UCombatEffectsComponent::Update(const ACombatBattleSimulation& Sim)
         Mesh->SetWorldLocationAndRotation(P.DisplayPoint(Alpha),
             FQuat::Slerp(P.PreviousRotation,P.Rotation,double(Alpha)));
     }
-    for(const auto& C:Sim.Smoke)
+    for(const auto& C:Sim.View().Smoke)
     {
         if(Now<C.Born || Now-C.Born>=C.Lifetime)continue;
         auto* Can=Acquire(Bodies,MeshCount++);
         Can->SetStaticMesh(Models[int32(ECombatPayload::Smoke)]);
         Can->SetWorldLocationAndRotation(C.Origin-FVector(0,0,6.),FRotator(2.,12.,86.));
-        if(ScreenMaterial && ImpactEddies)RenderScreen(ScreenCount++,C,Now,Sim.Wind,ScreenSheets.IsEmpty());
+        if(ScreenMaterial && ImpactEddies)RenderScreen(ScreenCount++,C,Now,Sim.View().Wind,ScreenSheets.IsEmpty());
         else Volume(VolumeCount++,C.Center(Now),C.Extent(Now),Now-C.Born,C.Density(Now),false);
     }
     for(int I=MeshCount;I<Bodies.Num();++I)Bodies[I]->SetVisibility(false);
@@ -193,7 +242,7 @@ void UCombatEffectsComponent::Reset()
 void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,float Now)
 {
     int32 Used=0;
-    const FVector Wind=Sim.Wind;
+    const FVector Wind=Sim.View().Wind;
     const auto Draw=[&](int32 Mode,const FVector& Origin,const FVector& Axis,const FVector& Extent,
                         float Age,float Density,float Seed=0.f,float HalfLength=0.f,float TrailLength=0.f)
     {
@@ -223,7 +272,7 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
         M->SetScalarParameterValue(TEXT("TrailLength"),TrailLength);
     };
 
-    for(const auto& P:Sim.Projectiles)
+    for(const auto& P:Sim.View().Projectiles)
     {
         if(!P.IsRocket())continue;
         const FVector Dir=P.Velocity.GetSafeNormal();
@@ -232,7 +281,7 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
         Draw(3,P.DisplayPoint(Sim.ProjectileAlpha())-Dir*(24.+Length*.94),-Dir,
             FVector(Length,22.,22.),Age,2.25f);
     }
-    for(const auto& W:Sim.RocketWake)
+    for(const auto& W:Sim.View().RocketWake)
     {
         const FVector Dir=(W.B-W.A).GetSafeNormal();
         const float Age=FMath::Max(0.f,Now-(W.Born+W.Until)*.5f);
@@ -247,7 +296,7 @@ void UCombatEffectsComponent::RenderFlow(const ACombatBattleSimulation& Sim,floa
             continue;
         }
         FVector Tip=W.B;
-        for(const auto& P:Sim.Projectiles)
+        for(const auto& P:Sim.View().Projectiles)
         {
             if(!P.IsRocket() || P.Start!=W.A || P.Release!=W.Born)continue;
             Tip=P.DisplayPoint(Sim.ProjectileAlpha());

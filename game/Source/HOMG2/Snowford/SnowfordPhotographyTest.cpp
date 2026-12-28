@@ -1,13 +1,13 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-#include "Snowford/SnowfordPhotography.h"
+#include "Director/Photography.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSnowfordDirectorPhotographyTest,"HOMG2.Snowford.DirectorPhotography",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 
 bool FSnowfordDirectorPhotographyTest::RunTest(const FString&)
 {
-    using namespace SnowfordLens;
+    using namespace BattleLens;
     FStudio Studio;
     TArray<FCombatBlastPuff> Puffs={{FVector3f::ZeroVector,1.f,1.42f,true}};
     const auto ParticleDepth=[&](FVector Start,FVector End,bool bLens=false)
@@ -231,7 +231,7 @@ bool FSnowfordDirectorPhotographyTest::RunTest(const FString&)
             Card.Horizontal,Card.Vertical,Eye,Look);
         TestTrue(FString::Printf(TEXT("%s seed geometry has a forward solution"),Card.Code),bSolved);
         if(!bSolved)continue;
-        FSnowfordDirectorPose Pose;
+        FBattleDirectorPose Pose;
         Pose.FOV=float(Fov);
         Pose=FStudio::At(Pose,Eye,Look);
         const auto Point=Project(Pose,FStudio::Eye(Pose),Anchor,Aspect);

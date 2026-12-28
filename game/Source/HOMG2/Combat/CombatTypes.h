@@ -257,7 +257,23 @@ struct FCombatWitness
     }
 };
 
-class FCombatWitnessStream
+class ICombatEventSink
+{
+public:
+    virtual ~ICombatEventSink()=default;
+    // Synchronous cues borrow simulation data only for the call. They never
+    // consume a spectator serial or wait for post-damage evidence.
+    virtual void Fired(const FCombatFighter&,const FCombatShot&,bool,const FHitResult&) const {}
+    virtual void BurstInterrupted(int32) const {}
+    virtual void Released(const FCombatThrow&) const {}
+    virtual void Impacted(const FCombatThrow&) const {}
+    virtual void Bounced(const FVector&,float,bool) const {}
+    virtual void Collapsed(TConstArrayView<FBox>,float) const {}
+    virtual void OrdnanceCleared() const {}
+    virtual void Add(FCombatWitness Fact)=0;
+};
+
+class FCombatWitnessStream : public ICombatEventSink
 {
     static constexpr int32 Capacity=512;
     TArray<FCombatWitness> Records;
@@ -270,11 +286,11 @@ public:
         Latest=0;
         ++Round;
     }
-    void Add(FCombatWitness Fact)
+    void Add(FCombatWitness Fact) override
     {
         Fact.Serial=++Latest;
-        if(Records.Num()<Capacity)Records.Add(Fact);
-        else Records[(Latest-1)%Capacity]=Fact;
+        if(Records.Num()<Capacity)Records.Add(MoveTemp(Fact));
+        else Records[(Latest-1)%Capacity]=MoveTemp(Fact);
     }
     void Payload(ECombatWitnessKind Kind,float Time,const FCombatThrow& Throw,const FCombatBlast* Blast=nullptr,
         uint32 Fallen=0)
@@ -308,4 +324,39 @@ public:
     {
         return Serial>Latest-Records.Num() && Serial<=Latest?&Records[(Serial-1)%Capacity]:nullptr;
     }
+};
+
+// One live encounter. FRandomStream advances even on const draws, so only
+// writers may obtain the stream. Render interpolation stays on the actor.
+struct FCombatWorldState
+{
+    FCombatRuleSet Rules;
+    FCombatWorldState()=default;
+    FCombatWorldState(const FCombatWorldState&)=delete;
+    FCombatWorldState& operator=(const FCombatWorldState&)=delete;
+    TArray<FCombatFighter> Units;
+    FCombatSquad Squads[2];
+    FCombatObjective Zones[2];
+    TArray<FCombatShot> Shots;
+    TArray<FCombatThrow> Projectiles;
+    TArray<FCombatSmoke> Smoke;
+    TArray<FCombatBlast> Blasts;
+    TArray<FCombatWake> RocketWake;
+    FVector Wind=FVector(117.,-57.,0.);
+    float Aftermath=0;
+    float Time=0;
+    int32 Winner=-1;
+    bool bFinished=false, bFastForward=false;
+    TMap<int32,double> OriginalCoverHeights;
+    int Seed=323;
+    bool bDeploying=false;
+    float DeploymentIdle=0.f;
+    int32 PreviewId=INDEX_NONE;
+    TArray<FVector> Formation, DefaultFormation;
+    TArray<TArray<FVector>> DeploymentHistory;
+    int32 SimFrame=0;
+    bool bCQBProbe=false;
+    FRandomStream& Rng() { return Random; }
+private:
+    FRandomStream Random;
 };

@@ -164,8 +164,8 @@ void ASnowfordHUD::DrawCommandPanel(float X,float Y,float Width,float Height,flo
 void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulation& B)
 {
     const auto& D=PC.DeploymentState();
-    if(!B.Units.IsValidIndex(D.Selected))return;
-    const auto& Unit=B.Units[D.Selected];
+    if(!B.View().Units.IsValidIndex(D.Selected))return;
+    const auto& Unit=B.View().Units[D.Selected];
     const float SX=Canvas->SizeX,SY=Canvas->SizeY;
     const float S=FMath::Min3(SX/1160.f,SY/620.f,FMath::Clamp(FMath::Min(SX/1536.f,SY/864.f),.86f,2.5f));
     if(S<=0.f)return;
@@ -196,7 +196,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     {
         FVector2D A;
         const int Z=I?195:PC.VisibleFloor()==0 && !B.HasIndoorPresence()?1140:205;
-        if(!World(B.Zones[I].Center+FVector(0,0,Z),A) || A.X<50 || A.X>W-50 || A.Y<152 || A.Y>H-70)continue;
+        if(!World(B.View().Zones[I].Center+FVector(0,0,Z),A) || A.X<50 || A.X>W-50 || A.Y<152 || A.Y>H-70)continue;
         // In a close view the rooms and the square are identifiable without a pin.
         if(PC.GetEyeHeight()<4550.)continue;
         const float X=A.X-33,Y=A.Y-30;
@@ -210,7 +210,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     // Draw the projected feet first, keep tags away from bodies and each other.
     struct FMarker { FVector2D Head,Foot; int32 Id; };
     TArray<FMarker,TInlineAllocator<FCombatRoster::Total>> Markers;
-    for(const auto& F:B.Units)
+    for(const auto& F:B.View().Units)
     {
         if(D.bDragging && F.Id==D.Selected)continue;
         FVector2D Head,Foot;
@@ -232,7 +232,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     Markers.StableSort([](const FMarker& A,const FMarker& Z){return A.Head.Y<Z.Head.Y;});
     for(const auto& Tag:Markers)
     {
-        const auto& F=B.Units[Tag.Id];
+        const auto& F=B.View().Units[Tag.Id];
         const bool Picked=D.Selected==F.Id;
         const auto Color=Signal[F.Team];
         const bool Heavy=F.Kit.IsHeavy();
@@ -276,7 +276,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         P.Fill(TabX+54,Margin+6,1,11,DeploymentDivider);
         P.Label(FString::Printf(TEXT("%d 人"),B.CountActive(Team)),TabX+70,Margin+11,9.2f,Dim);
         for(int32 I=0;I<FCombatRoster::SquadSize;++I)
-            P.Badge(B.Units[FCombatRoster::SoldierId(Team,I)],X+I*47,Margin+26,44,29,ECtl::Roster);
+            P.Badge(B.View().Units[FCombatRoster::SoldierId(Team,I)],X+I*47,Margin+26,44,29,ECtl::Roster);
     }
 
     // The top strip is informational. Camera shortcuts stay on the keyboard.
@@ -329,7 +329,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     P.Weapon(IsHeavy,L+36,T+92,46,GunHot?TeamColor:Parchment);
     P.Label(FString::Printf(TEXT("%d / %d"),Unit.Ammo,Unit.Kit.Capacity()),L+91,T+91,10.5f,Parchment,true);
     if(GunHot)Tip=FString::Printf(TEXT("%s    每分钟 %d 发    点射 %d 至 %d 发"),
-        IsHeavy?TEXT("轻机枪"):TEXT("突击步枪"),B.RifleRPM,Unit.Kit.MinBurst(),Unit.Kit.MaxBurst());
+        IsHeavy?TEXT("轻机枪"):TEXT("突击步枪"),B.ClockHz*60/Unit.Kit.Weapon.ShotTicks,Unit.Kit.MinBurst(),Unit.Kit.MaxBurst());
     P.Fill(L+124,T+84,1,16,DeploymentDivider);
     const auto Kit=[&](float Left,EMark Icon,int32 Count,const TCHAR* Item)
     {

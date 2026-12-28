@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 
-enum class ECombatRole : uint8 { Infantry, Heavy };
+#include "CombatRules.h"
 enum class ECombatPayload : uint8 { Frag, Smoke, RPG };
 enum class EImpactGround : uint8 { None, Soil, Pavement, Dressing };
 enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike };
@@ -64,14 +64,21 @@ struct FCombatLoadout
     ECombatRole Role=ECombatRole::Infantry;
     int32 Frags=4, Smokes=2, Rounds=0;
 
+    FCombatWeaponSpec Weapon;
+    double PaceScale=1.;
+
+    static FCombatLoadout FromSpec(ECombatRole InRole,const FCombatRoleSpec& Spec)
+    {
+        return {InRole,Spec.Frags,Spec.Smokes,Spec.Rockets,Spec.Weapon,Spec.PaceScale};
+    }
     static FCombatLoadout For(ECombatRole InRole)
     {
-        return InRole==ECombatRole::Heavy ? FCombatLoadout{InRole,4,3,8} : FCombatLoadout{};
+        return InRole==ECombatRole::Heavy ? FCombatLoadout{InRole,4,3,8,{60,6,9,9,4.2f,.73f,1.38f,440.,1.35f,2.28f},.86} : FCombatLoadout{};
     }
     bool IsHeavy() const { return Role==ECombatRole::Heavy; }
-    int32 Capacity() const { return IsHeavy()?60:24; }
-    int32 MinBurst() const { return IsHeavy()?6:3; }
-    int32 MaxBurst() const { return IsHeavy()?9:5; }
+    int32 Capacity() const { return Weapon.Magazine; }
+    int32 MinBurst() const { return Weapon.BurstMin; }
+    int32 MaxBurst() const { return Weapon.BurstMax; }
     int32 Remaining(ECombatPayload Kind) const
     {
         if(Kind==ECombatPayload::Smoke)return Smokes;
