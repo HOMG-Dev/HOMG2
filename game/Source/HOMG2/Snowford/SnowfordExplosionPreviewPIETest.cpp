@@ -13,7 +13,7 @@
 #include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Snowford/SnowfordExplosionPreview.h"
-#include "Director/Photography.h"
+#include "Snowford/SnowfordDirectorAdapter.h"
 #include "Tests/AutomationEditorCommon.h"
 
 namespace
@@ -213,15 +213,12 @@ public:
             Test.TestTrue(TEXT("The camera finds only the fired round at the same point and time"),
                 Slot && !Effects->FindActiveBlast(Other));
             if(!Slot)return true;
-            BattleLens::FStagePlume Plume;
-            Plume.Blast=&Hit;
-            Plume.Volume=Slot;
-            Plume.Age=.32f;
+            const FSnowfordBlastView Plume(Hit,*Slot,.32f);
             const FVector Eye=Origin+FVector(-1000,0,190),Behind=Origin+FVector(1000,0,190);
             Test.TestTrue(TEXT("At the end of the flash the take masks the actor behind it, not one in front"),
                 Slot->PlateOpacity(.32f,FVector(-10,0,1.9),FVector(10,0,1.9))>.54f &&
-                Plume.Transmission(Eye,Behind,0.,false)<.46 &&
-                Plume.Transmission(Eye,Eye+FVector(100,0,0),0.,false)>.99);
+                Plume.Transmission(Eye,Behind)<.46 &&
+                Plume.Transmission(Eye,Eye+FVector(100,0,0))>.99);
             TArray<FCombatBlastPuff> Residual;
             Slot->SampleSmoke(7.f,Residual);
             Test.TestTrue(TEXT("Seven seconds after impact only the independently moving haze remains"),
@@ -230,8 +227,8 @@ public:
             {
                 const auto Centre=Origin+FVector(Residual[0].Centre)*100.;
                 Test.TestTrue(TEXT("Lens forecast detects residual smoke without advancing the playing take"),
-                    Plume.Transmission(Centre,Centre,6.68,true)<1. &&
-                    Plume.Transmission(Centre,Centre,FCombatBlast::MaximumLifetime,true)==1. &&
+                    FSnowfordBlastView(Hit,*Slot,7.f).Transmission(Centre,Centre)<1. &&
+                    FSnowfordBlastView(Hit,*Slot,FCombatBlast::MaximumLifetime).Transmission(Centre,Centre)==1. &&
                     FMath::IsNearlyEqual(Current->K2_GetScalarParameterValue(TEXT("Age")),.01f));
             }
             Effects->Reset();

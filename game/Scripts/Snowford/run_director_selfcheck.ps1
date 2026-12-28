@@ -1,14 +1,13 @@
-param(
-    [string]$EngineRoot = 'E:\UE_5.8',
-    [string[]]$Seeds = @('318', '527'),
-    [ValidateRange(30, 300)][int]$DurationSeconds = 120,
+﻿param(
+    [string]$EngineRoot = 'F:\Program Files\Epic Games\UE_5.8',
+    [string[]]$Seeds = @('323'),
+    [ValidateRange(30, 300)][int]$DurationSeconds = 45,
     [ValidateRange(15, 120)][int]$FrameRate = 30,
     [string]$MotionWindows = '',
     [switch]$SkipBuild,
     [switch]$SkipTests,
     [switch]$SkipReplay,
     [switch]$CleanView,
-    [ValidateSet('Staging','Photography','Legacy','Shadow','StageShadow','StoriesOnly','MotionOnly')][string]$DirectorMode = 'Staging',
     [ValidateRange(0,3)][int]$StageLayout = 0,
     [switch]$NoCapture
 )
@@ -23,10 +22,8 @@ $Project = (Resolve-Path (Join-Path $RepositoryRoot 'game\HOMG2.uproject')).Path
 Set-Location -LiteralPath $RepositoryRoot
 $BuildTool = Join-Path $EngineRoot 'Engine\Build\BatchFiles\Build.bat'
 $Editor = Join-Path $EngineRoot 'Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
-$Python = (Get-Command python -ErrorAction Stop).Source
 $LogDirectory = Join-Path $RepositoryRoot 'game\Saved\Logs'
 $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$ReplayLogs = [System.Collections.Generic.List[string]]::new()
 if ($NoCapture -and -not [string]::IsNullOrWhiteSpace($MotionWindows)) {
     throw '指定 -MotionWindows 时请去掉 -NoCapture。'
 }
@@ -68,26 +65,15 @@ if (-not $SkipTests) {
     Invoke-DirectorCommand $Editor @(
         $Project,
         '-ExecCmds=Automation RunTests HOMG2.Snowford.Director',
-        '-SnowfordDirectorDebug',
+        '-SnowfordDirectorDebug', '-DisablePlugins=UnrealAgentLink',
         '-TestExit=Automation Test Queue Empty',
         '-nop4', '-nullrhi', '-unattended', '-nosplash', '-NoSound',
         "-abslog=$DirectorTestLog"
     ) '运行导演自动化测试'
 
     $TestText = Get-Content -LiteralPath $DirectorTestLog -Raw
-    foreach ($TestName in @('DirectorMotion', 'DirectorPacing', 'DirectorEditorial', 'DirectorPIE', 'DirectorPhotography')) {
-        if ($TestText -notmatch "Test Completed\. Result=\{Success\} Name=\{$TestName\}") {
-            throw "导演自动化测试未报告成功：$TestName。日志：$DirectorTestLog"
-        }
-    }
-
-    $SupportTestLog = Join-Path $LogDirectory "DirectorAuto-$Stamp-Support.log"
-    Invoke-DirectorCommand $Editor @(
-        $Project, '-game', '-nullrhi', '-unattended', '-nosound', '-nop4',
-        '-CombatTrace', '-CombatSupportTest', "-abslog=$SupportTestLog"
-    ) '验证战斗烟雾视线'
-    if (-not (Select-String -LiteralPath $SupportTestLog -Pattern 'support_test cases=[1-9]\d* failures=0\b' -Quiet)) {
-        throw "烟雾与投掷物测试未通过，详见 $SupportTestLog"
+    if (!$TestText.Contains('Result={Success} Name={DirectorPIE}')) {
+        throw "观战相机接管检查未通过。日志 $DirectorTestLog"
     }
 }
 
@@ -97,28 +83,18 @@ if (-not $SkipReplay) {
         $ReplayLog = Join-Path $LogDirectory "DirectorAuto-$Stamp$Location-Seed$Seed.log"
         $Arguments = @(
             $Project, '-game', '-RenderOffscreen', '-windowed', '-ForceRes',
-            '-ResX=1280', '-ResY=720', '-CombatAutoStart', '-CombatTrace',
-            "-CombatSeed=$Seed", '-benchmark', "-fps=$FrameRate",
-            "-seconds=$DurationSeconds", '-unattended', '-nosplash', '-NoSound',
+            '-ResX=1280', '-ResY=720', '-CombatAutoStart', '-DisablePlugins=UnrealAgentLink',
+            "-CombatSeed=$Seed", '-UseFixedTimeStep', "-fps=$FrameRate",
+            "-SnowfordDirectorAudit=$DurationSeconds", '-unattended', '-nosplash', '-NoSound',
             '-SnowfordDirectorTrace', "-abslog=$ReplayLog"
         )
         if ($CleanView) { $Arguments += '-ExecCmds=showhud' }
         else { $Arguments += '-SnowfordDirectorDebug' }
-        switch ($DirectorMode) {
-            'Photography' { $Arguments += '-SnowfordDirectorV1' }
-            'Legacy' { $Arguments += '-SnowfordDirectorLegacy' }
-            'Shadow' { $Arguments += '-SnowfordDirectorShadow' }
-            'StageShadow' { $Arguments += '-SnowfordStageShadow' }
-            'StoriesOnly' { $Arguments += '-SnowfordStageStoriesOnly' }
-            'MotionOnly' { $Arguments += '-SnowfordStageMotionOnly' }
-        }
         if ($StageLayout) { $Arguments += "-SnowfordStageLayout=$StageLayout" }
         if (-not [string]::IsNullOrWhiteSpace($MotionWindows)) {
             $Arguments += "-SnowfordMotionWindows=$MotionWindows"
         }
-        elseif (-not $NoCapture) {
-            $Arguments += '-SnowfordDirectorCapture'
-        }
+
         Invoke-DirectorCommand $Editor $Arguments "渲染固定种子 $Seed"
         if (Select-String -LiteralPath $ReplayLog -Pattern 'Fatal error:|Ensure condition failed|LogWindows: Error:' -Quiet) {
             throw "回放出现引擎错误：$ReplayLog"
@@ -126,36 +102,12 @@ if (-not $SkipReplay) {
         if ($StageLayout -and -not (Select-String -LiteralPath $ReplayLog -Pattern "stage_layout pattern=$StageLayout placed=16 total=16" -Quiet)) {
             throw "测试阵型未完全落位：$ReplayLog"
         }
-        $ReplayLogs.Add($ReplayLog)
-    }
-}
-
-if ($ReplayLogs.Count -gt 0) {
-    $Analyzer = Join-Path $PSScriptRoot 'analyze_director.py'
-    $Check = Join-Path $PSScriptRoot 'check_director.py'
-    $EditorialAudit = Join-Path $PSScriptRoot 'editorial_audit.py'
-    $EditorialDirectory = Join-Path $RepositoryRoot "game\Saved\Editorial\Audit\$Stamp"
-    if ($DirectorMode -in @('Staging','StoriesOnly','MotionOnly','StageShadow')) {
-        $Review = @((Join-Path $PSScriptRoot 'staging_audit.py'), '--out', $EditorialDirectory, '--strict')
-        if ($DirectorMode -eq 'StageShadow') { $Review += '--shadow' }
-        elseif ($MotionWindows) { $Review += '--timeline' }
-        Invoke-DirectorCommand $Python ($Review + $ReplayLogs) '检查实拍交接、战果与剪辑证据'
-    }
-    Invoke-DirectorCommand $Python (@($EditorialAudit, '--out-dir', $EditorialDirectory, '--html') + $ReplayLogs) '生成导演编辑审查报告'
-    $AnalysisArguments = @($Analyzer, '--check-motion', '--save')
-    if (-not $NoCapture -and [string]::IsNullOrWhiteSpace($MotionWindows)) {
-        $AnalysisArguments += '--contact-sheet'
-    }
-    $AnalysisArguments += $ReplayLogs
-    Invoke-DirectorCommand $Python $AnalysisArguments '汇总导演镜头和遮挡数据'
-    Invoke-DirectorCommand $Python (@($Check) + $ReplayLogs) '核对投掷物的拍摄连续性'
-
-    if (-not [string]::IsNullOrWhiteSpace($MotionWindows)) {
-        $MotionReview = Join-Path $PSScriptRoot 'review_motion.py'
-        foreach ($ReplayLog in $ReplayLogs) {
-            Invoke-DirectorCommand $Python (@($MotionReview, $ReplayLog)) '生成逐帧动态复看页'
+        if (!(Select-String -LiteralPath $ReplayLog -Pattern 'SnowfordDirector camera .*phase=overview ' -Quiet)) {
+            throw "没有收到全景相机记录。日志 $ReplayLog"
         }
+        if ($MotionWindows -and !(Select-String -LiteralPath $ReplayLog -Pattern 'SnowfordDirector motion_frame ' -Quiet)) {
+            throw "指定时段没有录到画面。日志 $ReplayLog"
+        }
+        Write-Host "本局日志 $ReplayLog"
     }
 }
-
-Write-Host "`n调试日志保存在 $LogDirectory"

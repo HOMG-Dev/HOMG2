@@ -416,8 +416,41 @@ def continuity(camera):
     return spikes, reversals, transfers
 
 
+def continuous_summary(path, records):
+    """A camera move can change scale without a cut. Keep the actual frame order."""
+    rows = records["camera"]
+    spans, gaps, images = [], [], {}
+    previous = None
+    for row in rows:
+        contiguous = previous is not None and int(row["engineframe"]) == int(previous["engineframe"]) + 1
+        if previous is not None and not contiguous:
+            gaps.append(number(row, "t"))
+        if not contiguous or previous["seq"] != row["seq"]:
+            spans.append(dict(seq=row["seq"], phase=row["phase"], start=number(row, "t"),
+                              duration=0., travel_m=0.))
+        current = spans[-1]
+        if contiguous:
+            current["travel_m"] += math.dist(vector(row, "actual"), vector(previous, "actual")) / 100.
+        current["duration"] += number(row, "dt")
+        current["end"] = number(row, "t")
+        if row.get("sample", "0") != "0":
+            images[row["sample"]] = row
+        previous = row
+    for span in spans:
+        span["travel_m"] = round(span["travel_m"], 2)
+        span["duration"] = round(span["duration"], 3)
+    captures = []
+    for frame in records.get("motion_frame", []):
+        if camera := images.get(frame.get("sample")):
+            captures.append(dict(frame, phase=camera["phase"]))
+    return dict(file=str(path), moves=spans, gaps=gaps, captures=captures,
+                frame_timing=camera_timing(rows, records.get("clock", [])))
+
+
 def analyze(path: Path, trace=None) -> dict:
     records = read_trace(path) if trace is None else trace
+    if records.get("camera") and "wide" in records["camera"][0]:
+        return continuous_summary(path, records)
     shots, camera, captures = records["shot"], records["camera"], records["capture"]
     reasons = Counter(row.get("reason", "legacy") for row in shots)
     transitions = Counter(row.get("transition", "unknown") for row in shots)
@@ -537,6 +570,13 @@ def analyze(path: Path, trace=None) -> dict:
 
 def print_report(report: dict) -> None:
     print(f"\n{report['file']}")
+    if "moves" in report:
+        for move in report["moves"]:
+            print(f"  {move['start']:.1f}–{move['end']:.1f} s   {move['phase']:10}  "
+                  f"相机移动 {move['travel_m']:.1f} 米")
+        if report["gaps"]:
+            print("  记录中断后恢复的时间", report["gaps"])
+        return
     print(f"  镜头 {report['shot_count']} 次，覆盖 {report['measured_seconds']:.1f}s，"
           f"实际直切 {report['hard_cut_count']} 次，每分钟 {report['hard_cuts_per_minute']:.1f} 次")
     timing = report.get("frame_timing")
@@ -615,6 +655,12 @@ def make_contact_sheet(report: dict, output: Path) -> Path | None:
     # when the log recorded multiple visits. Release frames stay distinct.
     selected = []
     seen = Counter()
+    if "moves" in report:
+        by_move = defaultdict(list)
+        for item in captures:
+            by_move[item[0]["seq"]].append(item)
+        selected = [items[len(items)//2] for items in by_move.values()]
+        captures = []
     for item in captures:
         row = item[0]
         group = (row.get("shot", "?"), row.get("stage", "?"),
@@ -654,6 +700,8 @@ def make_contact_sheet(report: dict, output: Path) -> Path | None:
             release = " lost frame"
         caption = (f"t={number(row, 't'):.2f}s  shot={row.get('shot', '?')}  "
                    f"stage={row.get('stage', '?')}{release}")
+        if "moves" in report:
+            caption = f"t={number(row, 't'):.2f}s    {row['phase']}"
         draw.text((x + 6, y + image_height + 5), caption, fill=(235, 239, 244), font=font)
     output.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(output, quality=88)
@@ -693,9 +741,9 @@ def main() -> None:
         for report in reports:
             print_report(report)
     if args.check_motion:
-        failed = [report["file"] for report in reports
-                  if not report["frame_timing"] or report["motion_spikes"] or report["reversals"]
-                  or report["hold_motion"]["spikes"]]
+        failed = [report["file"] for report in reports if not report["frame_timing"] or
+                  (report["gaps"] if "moves" in report else
+                   report["motion_spikes"] or report["reversals"] or report["hold_motion"]["spikes"])]
         if failed:
             raise SystemExit("Missing camera data or discontinuous movement in " + ", ".join(failed))
 

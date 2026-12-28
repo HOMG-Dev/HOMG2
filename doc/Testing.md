@@ -207,7 +207,7 @@ if ($LASTEXITCODE) { throw '导入爆炸序列失败' }
 
 完整生成应有 11 个 `DA_Blast_*`、45 张 `T_Blast_*` 和 5 个材质，共 61 个资产。45 张纹理含一张分通道的烟团图集。仅修改 [BlastSheet.ush](../game/Shaders/Combat/BlastSheet.ush)、[BlastPuff.ush](../game/Shaders/Combat/BlastPuff.ush) 或 [ScreenSheet.ush](../game/Shaders/Combat/ScreenSheet.ush) 时，保留已导入的资源，把最后一个编辑器命令里的 `-ReimportBlastSheets` 换成 `-BlastMaterialOnly`。不需要重建地图、原材质或蓝图。
 
-Snap 和 Cinder 的数据资产各含 84 张 24 × 24 的透明度缩略图，供[导演](snowford-staging/07-部署与实测.md)预测遮挡。已有相同版本的 61 个资产时，先重新执行预处理，再把导入命令的 `-ReimportBlastSheets` 换成 `-BlastDirectorOnly` 即可更新这两份数据。全新安装直接执行上面的完整流程。
+Snap 和 Cinder 的数据资产各含 84 张 24 × 24 的透明度缩略图，供[导演](../game/Source/HOMG2/Snowford/SnowfordDirectorAdapter.cpp)估算爆点和余烟对当前视线的遮挡。已有相同版本的 61 个资产时，先重新执行预处理，再把导入命令的 `-ReimportBlastSheets` 换成 `-BlastDirectorOnly` 即可更新这两份数据。全新安装直接执行上面的完整流程。
 
 - 预览关卡用[数字键 1–7](../game/Scripts/Snowford/README.md#独立爆炸资产)切换。命令行可给下方的录制命令加 `-SnowfordExplosionGrenade` 或 `-SnowfordExplosionStyle=Vehicle`、`HeavyArtillery`、`AirBomb`、`SmokeScreen`、`SmokePuffs`。每轮 60 Hz 录制帧数分别为标准和载具 1023、重炮和空袭 1680、两种烟幕 1080。固定种子 0 和 1 可查看同类型的两次不同起爆。标准预览加 `-SnowfordExplosionClose` 可用 35.264° 俯角近看手雷或 RPG，切换其他类型会恢复对应的预设机位。
 - [雪渡地面命中](#雪渡地面命中)的编辑器测试可用 `-BlastTake=0` 或 `-BlastTake=1` 对照同一命中点的 Snap 和 Cinder。移除此参数后由爆点位置和战斗时刻决定。加 `"-LogCmds=LogCombat Verbose"` 可查看 `Impact sheet` 和 `Smoke sheet`。
@@ -334,7 +334,7 @@ if ($LASTEXITCODE) { throw '逐发检查失败' }
 
 爆炸验证见[雪渡地面命中](#雪渡地面命中)和[爆炸烟尘](../game/Scripts/Snowford/README.md#爆炸烟尘)。只有在编辑器的 `-CombatDeploymentCheck -ProjectileView` 测试镜头中跳过自主火箭弹的随机散布，保留碰撞检查。普通对局和常规 PIE 均使用原有散布。
 
-自动观战回归时在[自动化检查](#自动化检查)中使用筛选器 `HOMG2.FX+HOMG2.Snowford`，追加 `-CombatTrace -SnowfordDirectorDebug`。核对 11 项结果。预览测试还会检查镜头前后的遮挡差异、第 7 秒的余烟、预判不改变动画进度，以及同屏超过 16 发时只计算实际绘制的爆点。实战使用[导演自检](../game/Scripts/Snowford/README.md#自动观战导演)，对照 `beat_sample` 的 `plumes`、`light_from`、`light_to` 和连续画面。
+自动观战使用 `HOMG2.Snowford.DirectorPIE` 和 `-SnowfordDirectorDebug`。核对 `Result={Success} Name={DirectorPIE}`，确认自动接管、手动交还和恢复都沿用同一架相机。要检查爆炸画面的前后遮挡、余烟与播放时钟，使用上面的 `SnowfordExplosionPreviewPIE`。要查看双方面对面、跟移和拉高的连续画面，见[雪渡实录](../game/Scripts/Snowford/README.md#连续运镜检查)。`camera` 的 `seq` 标记运镜意图变化，不能用来计数剪切。
 
 对照《Defilade》时使用固定视角 21 并保留全画面。参考原片以 30 帧每秒播放，雪渡以 60 帧每秒连续录制。第一次明显白闪是参考第 1056 帧和雪渡截图第 63 帧。参考逐帧前进时，雪渡每次取后两帧，比较到爆闪后 3 秒。参考镜头随后会推进并抬出烟顶，因此逐帧对照片用于核对时序，固定视角也用来区分出画和消散。雪渡录制参数可用 `-ProjectileView=21 -BurstView -BurstAngle=38 -PlumeYaw=70 -BurstRange=3200`，并去掉 `-ProjectileQuick`。
 

@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "CanvasItem.h"
+#include "GlobalRenderResources.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Styling/CoreStyle.h"
 #include "InputCoreTypes.h"
@@ -117,8 +118,7 @@ void ASnowfordHUD::DrawHUD()
         Line(FString::Printf(TEXT("实时 %.0f FPS   上限 %s"),Debug.CurrentFPS,
             Cap>0.f?*FString::Printf(TEXT("%g"),Cap):TEXT("无")),252,19,237,11.5f,Dim);
         Line(Debug.Move,16,49,285,12,Paper);
-        const FString State=Debug.QuickIndex?FString::Printf(TEXT("快切 %d"),Debug.QuickIndex):
-            Debug.bTransitioning?TEXT("转场中"):Debug.bCompact?TEXT("End 展开"):TEXT("");
+        const FString State=Debug.bTransitioning?TEXT("移动中"):Debug.bCompact?TEXT("End 展开"):TEXT("");
         Line(FString::Printf(TEXT("%s    %.2f 秒"),*State,Debug.BattleTime),327,49,174,11.5f,Dim);
         if(!Debug.Story.IsEmpty())Line(Debug.Story,16,78,478,12,Accent,true);
         const auto Person=[&](int32 Id,const FString& Caption,float Left)
@@ -128,15 +128,15 @@ void ASnowfordHUD::DrawHUD()
         Person(Debug.Primary,Debug.PrimaryLabel,16);
         Person(Debug.Secondary,Debug.SecondaryLabel,262);
         if(!bExpanded)return;
-        static const TCHAR* Tabs[]={TEXT("故事线"),TEXT("交火"),TEXT("选镜"),TEXT("可读性"),TEXT("运镜"),TEXT("节奏"),TEXT("投射")};
+        static const TCHAR* Tabs[]={TEXT("战场范围"),TEXT("交战区域"),TEXT("相机运动")};
         static_assert(UE_ARRAY_COUNT(Tabs)==FBattleDirectorDebug::PageCount);
         Box(DebugX+3*Scale,DebugY+Header*Scale,511*Scale,31*Scale,Ink(35,49,61,.88f));
         for(int32 Index=0;Index<UE_ARRAY_COUNT(Tabs);++Index)
         {
-            const float Left=16.f+Index*71.f;
+            const float Left=16.f+Index*164.f;
             const bool Selected=Debug.Page==Index;
-            Line(Tabs[Index],Left,Header+15,64,11.5f,Selected?Accent:Dim,Selected);
-            if(Selected)Box(DebugX+Left*Scale,DebugY+(Header+29)*Scale,49*Scale,2*Scale,Accent);
+            Line(Tabs[Index],Left,Header+15,144,11.5f,Selected?Accent:Dim,Selected);
+            if(Selected)Box(DebugX+Left*Scale,DebugY+(Header+29)*Scale,71*Scale,2*Scale,Accent);
         }
         for(int32 Row=0;Row<Rows;++Row)
         {
@@ -177,6 +177,8 @@ void ASnowfordHUD::DrawHUD()
         DrawDirectorDebug();
         return;
     }
+    if(PC->IsAutoDirectorActive() && !PC->IsAutoDirectorShowingGlobal() &&
+        !B->View().bFinished && (!bDebug || !Debug.bRight))DrawLocator(*PC,*B,Taken);
     TArray<FTag> UnitTags;
     auto InBounds=[Width,Height](FVector2D A,float Pad)
     {
@@ -232,13 +234,15 @@ void ASnowfordHUD::DrawHUD()
         const auto& F=*Tag.Unit;
         const auto P=Tag.Head;
         const bool Heavy=F.Kit.IsHeavy();
-        const bool Inventory=F.Active() && (Inspect || PC->GetEyeHeight()<4200.);
-        const float NameHeight=(Wide?20:23)*S;
+        const bool Compact=PC->IsAutoDirectorActive() && !Inspect && F.Active() && !B->View().bFinished;
+        const bool Inventory=F.Active() && !Compact && (Inspect || PC->GetEyeHeight()<4200.);
+        const float NameHeight=(Compact?17:Wide?20:23)*S;
         float W=(Wide?52:62)*S,H=NameHeight+(Inventory?18.f*S:0.f);
         const int32 LabelLength=FCString::Strlen(F.Label());
         if(LabelLength==3)W+=10*S;
         else if(LabelLength>=4)W+=(F.Action==ECombatAction::Launch?34.f:17.f)*S;
         if(Heavy)W+=32*S;
+        if(Compact)W=21*S;
         if(Inventory)W=FMath::Max(W,(Heavy?126.f:83.f)*S);
         if(Width<W || Height<H+92)continue;
         FVector2D Center(P.X,P.Y-H*.5-7*S);
@@ -255,6 +259,7 @@ void ASnowfordHUD::DrawHUD()
                 if(Taken.ContainsByPredicate([&](const FBox2D& R){return R.Intersect(Rect);}))continue;
                 Center=Q; Taken.Add(Rect); Placed=true;break;
             }
+        if(!Placed && Compact)continue;
         float X=Center.X-W*.5,Y=Center.Y-H*.5;
         const auto Team=F.Team;
         if(F.Active() && !B->View().bFinished)
@@ -274,6 +279,13 @@ void ASnowfordHUD::DrawHUD()
         Box(X-1,Y-1,W+2,H+2,Ink(11,18,24,.20f));
         Box(X,Y,W,H,F.bDead?Ink(70,69,68):TeamDark[Team]);
         const float LabelY=Y+NameHeight*.5f-1;
+        if(Compact)
+        {
+            Text(FString::FromInt(F.Number+1),Center.X,LabelY,10,Paper,true);
+            Box(X,Y+H-2*S,W*F.Health/100.f,2*S,TeamBright[Team]);
+            if(Heavy)Box(X,Y,3*S,3*S,Gold);
+            continue;
+        }
         Box(X,Y,16*S,NameHeight,Ink(9,19,29,.48f));
         Text(FString::FromInt(F.Number+1),X+8*S,LabelY,10,TeamBright[Team],true);
         if(Heavy)
@@ -314,4 +326,110 @@ void ASnowfordHUD::DrawHUD()
     }
     if(!B->View().bFinished)DrawOrderControls(*PC,*B);
     DrawDirectorDebug();
+}
+
+// Keep deployment north up while the main camera arcs around the line.
+// The pale polygon is the live ground footprint clipped to the chart.
+void ASnowfordHUD::DrawLocator(const ASnowfordController& PC,const ACombatBattleSimulation& Battle,
+    TArray<FBox2D>& Reserved)
+{
+    const auto& World=Battle.View();
+    const float S=FMath::Clamp(FMath::Min(Canvas->SizeX/1480.f,Canvas->SizeY/840.f),.6f,1.85f);
+    if(Canvas->SizeX<570 || Canvas->SizeY<325)return;
+    const float W=222*S,H=124*S;
+    const float X=Canvas->SizeX-W-22*S,Y=Canvas->SizeX<800?76*S:22*S;
+    const FVector2D Centre(X+W*.5f,Y+H*.5f);
+    const auto Border=FBox2D(FVector2D(X-6*S,Y-6*S),FVector2D(X+W+6*S,Y+H+25*S));
+    Reserved.Add(Border);
+    DrawRect(Ink(11,21,29,.81f),Border.Min.X,Border.Min.Y,Border.GetSize().X,Border.GetSize().Y);
+    DrawRect(Ink(132,167,180,.42f),Border.Min.X,Border.Min.Y,Border.GetSize().X,1.f);
+    double R=16800.;
+    for(const auto& U:World.Units)
+        R=FMath::Max3(R,FMath::Abs(U.Foot.X)+1000.,(FMath::Abs(U.Foot.Y)+900.)*W/H);
+    const double Depth=R*H/W;
+    const auto Map=[&](FVector Point){return Centre+FVector2D(Point)*(W*.5/R);};
+    const auto Line=[&](FVector2D A,FVector2D B,FLinearColor C,float Thickness=1.f)
+    {
+        DrawLine(A.X,A.Y,B.X,B.Y,C,FMath::Max(1.f,S*Thickness));
+    };
+    const auto Letter=[&](const TCHAR* Caption,FVector2D Pos,float Size,FLinearColor C)
+    {
+        FSlateFontInfo Font(GEngine->GetLargeFont(),FMath::Max(9,FMath::RoundToInt(S*Size)),FName(TEXT("Regular")));
+        FCanvasTextItem T(Pos,FText::FromString(Caption),Font,C);
+        T.bCentreX=true;
+        T.bCentreY=true;
+        Canvas->DrawItem(T);
+    };
+    const FLinearColor Grid=Ink(173,196,201,.12f);
+    for(int I=-3;I<=3;++I)
+    {
+        const auto P=Map(FVector(I*5000.,0.,0.));
+        Line({P.X,Y},{P.X,Y+H},Grid);
+    }
+    for(int I=-1;I<=1;++I)
+    {
+        const auto P=Map(FVector(0.,I*5000.,0.));
+        Line({X,P.Y},{X+W,P.Y},Grid);
+    }
+    const auto& Pose=PC.DirectorView();
+    const BattleCinema::FFraming Frame(Pose,double(Canvas->SizeX)/Canvas->SizeY);
+    const auto Eye=Pose.Eye();
+    using FPolygon=TArray<FVector,TInlineAllocator<10>>;
+    FPolygon Polygon={{-R,-Depth,0.},{R,-Depth,0.},{R,Depth,0.},{-R,Depth,0.}};
+    for(const auto Plane:{Frame.Forward*Frame.HalfWidth+Frame.Right,Frame.Forward*Frame.HalfWidth-Frame.Right,
+        Frame.Forward*Frame.HalfHeight+Frame.Up,Frame.Forward*Frame.HalfHeight-Frame.Up})
+    {
+        if(Polygon.IsEmpty())break;
+        FPolygon Next;
+        FVector A=Polygon.Last();
+        double DA=Plane.Dot(A-Eye);
+        for(const auto& B:Polygon)
+        {
+            const double DB=Plane.Dot(B-Eye);
+            if((DA>=0.)!=(DB>=0.))Next.Add(FMath::Lerp(A,B,DA/(DA-DB)));
+            if(DB>=0.)Next.Add(B);
+            A=B;
+            DA=DB;
+        }
+        Polygon=MoveTemp(Next);
+    }
+    if(Polygon.Num()>=3)
+    {
+        TArray<FCanvasUVTri> Fill;
+        Fill.Reserve(Polygon.Num()-2);
+        for(int I=2;I<Polygon.Num();++I)
+        {
+            auto& Triangle=Fill.AddDefaulted_GetRef();
+            Triangle.V0_Pos=Map(Polygon[0]);
+            Triangle.V1_Pos=Map(Polygon[I-1]);
+            Triangle.V2_Pos=Map(Polygon[I]);
+            Triangle.V0_UV=Triangle.V1_UV=Triangle.V2_UV=FVector2D::ZeroVector;
+            Triangle.V0_Color=Triangle.V1_Color=Triangle.V2_Color=Gold.CopyWithNewOpacity(.13f);
+        }
+        FCanvasTriangleItem Item(Fill,GWhiteTexture);
+        Item.BlendMode=SE_BLEND_Translucent;
+        Canvas->DrawItem(Item);
+        for(int I=0;I<Polygon.Num();++I)
+            Line(Map(Polygon[I]),Map(Polygon[(I+1)%Polygon.Num()]),Gold.CopyWithNewOpacity(.85f),1.2f);
+    }
+    for(int I=0;I<2;++I)
+        Letter(I?TEXT("场"):TEXT("楼"),Map(World.Zones[I].Center),10.f,Ink(194,205,200,.8f));
+    for(const auto& U:World.Units)
+    {
+        if(U.bDead)continue;
+        const FVector2D P=Map(U.Foot);
+        const auto Tint=TeamBright[U.Team];
+        const float Size=FMath::Max(2.f,S*2.45f);
+        if(!U.Active())
+        {
+            Line(P-FVector2D(Size,0.),P+FVector2D(Size,0.),Tint);
+            Line(P-FVector2D(0.,Size),P+FVector2D(0.,Size),Tint);
+            continue;
+        }
+        if(U.Moving())Line(P,Map(U.Foot+U.Move*1.6),Tint.CopyWithNewOpacity(.9f),1.4f);
+        DrawRect(Ink(7,16,22),P.X-Size-1,P.Y-Size-1,Size*2+2,Size*2+2);
+        DrawRect(Tint,P.X-Size,P.Y-Size,Size*2,Size*2);
+    }
+    Letter(TEXT("北 ↑"),{X+14*S,Y+H+13*S},10.f,Paper);
+    Letter(TEXT("按住空格  俯瞰全场"),{X+W-56*S,Y+H+13*S},10.f,Gold);
 }

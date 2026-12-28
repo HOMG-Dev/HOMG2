@@ -80,57 +80,38 @@
 
 ### 自动观战导演
 
-战斗开始后，镜头操作闲置 3 秒，导演接管当前观察相机。WASD、滚轮、右键拖动或跳转预设机位可立即接手。只移动鼠标不会打断导演。战前部署和战中指挥操作保持不变。
+开始战斗后，停止操作相机和指令 3 秒，导演从当前相机位置接手。开局先看两队和街区。跟拍时镜头保持在同一片交战区域，靠近时从斜前方看接敌一侧，双方距离缩短后尽量把两端和中间掩体留在同一画框。队形变化、其他方向离开画面过久或局部战斗结束时，镜头会后撤、拉高。结算后回到全景。正常观战全程连续运镜。
 
-在仓库根目录执行以下命令可以直接观看一场战斗。去掉 `-CombatAutoStart` 可先部署。帧率上限只对本次启动生效，不写入本地配置。实际帧率取决于场景和硬件。
+| 操作 | 效果 |
+| --- | --- |
+| 在自动观战中按住空格 | 平滑拉高并保持全景。松开后恢复自动调度 |
+| Tab | 显示或隐藏人物标牌和局部方位图，顶部人数与计时保留 |
+| 按住左 Alt | 展开兵种、动作和随身弹药。松开后自动观战恢复简化标牌，金角表示重装 |
+| 右键拖动、滚轮、WASD、相机书签或下达指令 | 立即接管。只移动鼠标不会打断观战 |
+
+局部画面右上角的方位图与部署时同向，北在上。蓝红方块表示队员，短线表示移动方向，十字表示倒地。楼和场是大楼、广场。淡金区域为镜头与地面相交的范围，建筑和烟幕仍会挡住视线。全景、关闭标牌、过小窗口和右侧调试面板打开时省去方位图。
+
+在仓库根目录启动一局。去掉 `-CombatAutoStart` 可先部署。
 
 ```powershell
-$Editor = 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe'
+$Editor = 'F:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor.exe'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
-& $Editor $Project /Game/Maps/Snowford/L_Snowford -game -windowed -ForceRes -ResX=1600 -ResY=900 -SnowfordMaxFPS=165 -CombatAutoStart -CombatSeed=3607 -SnowfordDirectorDebug
+& $Editor $Project /Game/Maps/Snowford/L_Snowford -game -windowed -ForceRes -ResX=1600 -ResY=900 -CombatAutoStart -CombatSeed=323
 ```
 
 | 选项 | 用途 |
-|---|---|
-| `-NoSnowfordDirector` | 本次运行只手动观察 |
-| 不加版本参数 | 导演 v2：默认选题与镜内调度，仍然使用玩家相机。想看干净画面只需去掉 `-SnowfordDirectorDebug` |
-| `-SnowfordDirectorV1` | 仅使用摄影 v1，作为同场战斗的对照 |
-| `-SnowfordStageShadow` | v1 实播，v2 独立推演；后者不控制相机，不能当成实拍 |
-| `-SnowfordStageStoriesOnly` / `-SnowfordStageMotionOnly` | 分别只启用 v2 选题或 v2 调度；二选一 |
-| `-SnowfordStageNoRisk` / `-SnowfordStageNoAid` / `-SnowfordStageNoEcho` | 对照用：分别停用投射分级、救援提前解锁、地点和人物回访 |
-| `-SnowfordStageNoArc` / `-SnowfordStageNoPan` / `-SnowfordStageNoPassage` | 对照用：分别去掉短弧、定点摇摄、净空穿越和前景擦边候选，不取消遮挡检查 |
-| `-SnowfordStageNoDepth` | 不试长焦纵深构图；普通肩拍、双人和远景仍可入选 |
-| `-SnowfordDirectorLegacy` | 摄影 v1 之前的旧版导演驱动相机 |
-| `-SnowfordDirectorShadow` | 旧版驱动，v1 在内存中独立推演。配合 Trace 看 `shadow=1`，不能拿影子计划当成实机画面 |
-| `-SnowfordDirectorDebug` | 开启七页中文导演面板，默认从故事线开始。无需启用日志 |
-| `-SnowfordDirectorPage=3` | 配合调试开关选择启动页（1～7），这里是选镜页 |
-| `-SnowfordDirectorTrace -CombatTrace` | 记录镜头和战斗事件。日志用全局士兵 ID，游戏标牌用队内编号 |
-| `-SnowfordDirectorCapture` | 编辑器目标下按事件截图，便于排查构图 |
-| `-SnowfordMotionWindows=5-16+37-43` | 配合逐帧日志记录指定时段的连续画面 |
+| --- | --- |
+| `-NoSnowfordDirector` | 本局只手动观察 |
+| `-SnowfordDirectorDebug` | 显示战场范围、交战区域和相机运动三页读数 |
+| `-SnowfordDirectorPage=2` | 开启调试后从指定页进入，范围为 1 到 3 |
+| `-SnowfordDirectorTrace` | 在日志记录实机相机位置、画内人数、观察区域和遮挡 |
+| `-SnowfordMotionWindows=5-16+37-43` | 编辑器目标配合 Trace 录制指定时段的连续画面 |
 
-**读导演面板**：`PgUp` / `PgDn` 循环翻页，`↑` / `↓` 滚动，`←` / `→` 把面板放到左或右侧，`End` 收起或展开。按 `Insert` 冻结同一时刻的所有页面，再按恢复。帧率始终实时更新。冻结不暂停战斗、不接管相机，手动夺回相机或重新部署会清除快照。调试键仅在开启面板后生效。
+调试面板用 PgUp、PgDn 切页，上下键滚动，左右键换边，End 收起。Insert 冻结或解冻读数，战斗继续。手动接管自动清除冻结读数。
 
-| 页 | 如何读数 |
-|---|---|
-| 1 故事线 | 当前问题、行动标识、要交代与已确认的事实、尚未核实的战区、播出时间线。镜内续拍不是直切 |
-| 2 交火 | 原目标、当前关联者、反打许可、最后开火对象、最近来袭、持续入画时间及待核战区 |
-| 3 选镜 | 同一问题的守、走、切三方案，分数、机位卡和被拒原因。通过许可不等于最终胜出 |
-| 4 可读性 | 当前几何投影与持续读图分开。人物 0.20 秒、关系 0.30 秒、结果 0.40 秒、战线 0.50 秒。读到行动不代表读到战果 |
-| 5 运镜 | 轨道、进度、计划与实机位姿差、线速、角速、加速度、参照画速与制动。切点不跨帧求导 |
-| 6 节奏 | 五态热度、预测、预算与预留、实际切点计数、持镜保护、短组冷却 |
-| 7 投射 | 当前及近期投射与救援，实际出手、接收窗口、取消、漏证、受击名单和已读伤者 |
+[导演](../../Source/HOMG2/Director/BattleDirector.cpp)只通过[雪渡适配器](../../Source/HOMG2/Snowford/SnowfordDirectorAdapter.cpp)读取战场并驱动同一相机。[战场判断](../../Source/HOMG2/Director/Battlefield.cpp)观察相向移动、朝向、地形通视和两端的支援。在同一片掩体接替的队员可以自然进入画面。开火、救援和倒地都没有独立切镜指令。[构图](../../Source/HOMG2/Director/Framing.cpp)按画幅和每个人的深度安排距离，提前沿移动路线看前景。[相机运动](../../Source/HOMG2/Director/CameraMotion.cpp)连续保留位移、角速度和推拉惯性，用球形扫掠检查每一步。
 
-复查时可按 `Insert` 停住读数，先从第 1 页确认人物与行动，再翻到第 3、4 页核对选择与实际画面。标题中蓝红编号是队内编号，ID 是日志里的全局编号。实现见[调试读数](../../Source/HOMG2/Snowford/SnowfordDirectorDebug.cpp)与[面板绘制](../../Source/HOMG2/Snowford/SnowfordHUD.cpp)。
-
-**默认导演 v2**：[入口](../../Source/HOMG2/Snowford/SnowfordPhotography.cpp)只读 Combat 见证。先看[局面变化](../../Source/HOMG2/Snowford/SnowfordStageFacts.cpp)，再按[篇幅和关系](../../Source/HOMG2/Snowford/SnowfordStageEdit.cpp)判断值得留多久。队形分开、同向接应、相向运动、换弹与来火、掩护失效等都可成为问题，不需要等爆炸触发。14 张机位卡仍提供角度和退路；[镜内调度](../../Source/HOMG2/Snowford/SnowfordStageEntry.cpp)还会比较从哪一端看、是否要打开第二层。机身和视线各有时钟，人物自己完成交接也可以守住机位。所有方案共用[剪辑许可](../../Source/HOMG2/Snowford/SnowfordPhotographyEdit.cpp)：五秒内普通剪辑至多两切，安全恢复与结算例外但仍计数。
-
-第 1 页的 L0–L4 是篇幅上限：记录、顺带入画、一笔、可展开、局势转折，不是承诺切镜。第 5 页分开显示机身与视线进度、原地对照和预计显露；第 7 页分开显示投射风险、实际受击者和已读伤者。无直接风险的随手一发不为它跨区，拖行或治疗已读清时释放独占，不等动画播完。未确认的猜测不能计为接手或战果。详见[实装说明](../../../doc/snowford-staging/07-部署与实测.md)。
-
-投射分别记录准备、出手、落区和真实受击。RPG 尽量在同一角度交代射手和落区；需要接收侧时，只有来弹、落区、人物和剩余时长都可用才切。手雷按引信计时，不按首次落地计时。墙边的投手和接收侧能讲清行动时，不强追小弹体。烟尘、掩体和树冠会否决机位；没有足够画面证据的伤亡不能记作已看清。相关阈值和失败退路见[设计案](../../../doc/雪渡镇自动导演摄影系统设计案.md)。
-
-`proposal` 按 `decision_id` 对比候选；`plan` 记录提交理由、轨道、代价和 `edit_id`；`evidence` 用 `engineframe` 对接相机实况，`valid` 是当前所需事实是否齐全，`learned` 是已满足持续阈值的事实；`predicted_vs_observed` 汇报实际受击与确认名单。不要用 `plan_id` 或 `thread` 的变化代替切镜次数，也不要把原瞄准目标当作受击对象。老版保留在 [SnowfordDirector.cpp](../../Source/HOMG2/Snowford/SnowfordDirector.cpp) 供同条件对照。
-
-同一投射或救援用 `event_uid` 串联，`proof_id` 指向这一拍的证据。近处主要人物看 `near`，另一名指定对象看 `secondary`，两者在接收侧可能是同一人；`actor` 是行动方，`aimed` 是原瞄准者。用全局 ID 的位掩码查 `participant_mask`（画面参照）、`affected`（实际受击）、`eligible_victims`（尚未再受伤或被救起）、`victim_frame`（当帧可辨）和 `observed_victims`（逐人连续读足 0.40 秒）。新伤不能为旧伤续时，过去已看清的结果不撤回。不能将两人各出现 0.20 秒拼成一个已读结果。
+旧摄影、调度和影子运行模式都已移除。旧设计及其审片工具仅用于查阅历史录像。
 
 ### 部署验收
 
@@ -268,7 +249,7 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 - [主材质](../../Shaders/Combat/BlastSheet.ush)用双向光流插值，按热度和黑体色发光。普通爆炸与大烟柱分别处理预乘透明度。起爆光晕持续 0.32 秒，局部暖光延续至 1.8 秒。重炮、空袭和载具还有短暂冷凝壳。主画面朝向镜头，受烘焙视角限制。地面投影跟随太阳方向。
 - [烟团和碎块](../../Source/HOMG2/Combat/CombatEjecta.cpp)用独立种子，不消耗战斗随机数。普通地面爆炸依次叠加贴地烟浪、主体烟、烟冠、喷烟，并生成一组预热烟尘和一组延迟余烟。主画面结束后[余烟](../../Shaders/Combat/BlastPuff.ush)继续飘散。重型预设使用自己的长尾烟。爆炸发射器产生的碎块只供显示，墙体脱落、倒塌尘土和弹坑仍由破坏系统管理。
 - 每个组件最多保留 16 个爆点，先保留刚起爆的闪光，再保留主画面，最后保留余烟。同一阶段优先近处。回合结束后继续播放，重新部署或主动停止时清空。
-- [自动观战导演](../../Source/HOMG2/Snowford/SnowfordStagePlume.cpp)从实际显示的爆点估算遮挡。主画面按当前帧读取 Snap 或 Cinder 的透明度缩略图，独立烟团按相同种子、风向和时间预判。镜头避开浓烟并保留被摄爆点本身。早期导入的本机资产可[单独更新导演数据](../../../doc/Testing.md#本机爆炸序列)。
+- [自动观战导演](../../Source/HOMG2/Snowford/SnowfordDirectorAdapter.cpp)从实际显示的爆点估算遮挡。主画面按当前帧读取 Snap 或 Cinder 的透明度缩略图，独立烟团沿镜头到人物的视线计算遮光。烟尘持续挡住交战区域时，相机会尝试抬升或侧移。早期导入的本机资产可[单独更新导演数据](../../../doc/Testing.md#本机爆炸序列)。
 - 烟雾弹走[独立烟幕材质](../../Shaders/Combat/ScreenSheet.ush)，采用三种雪地白烟，`-HOMG2ProceduralSmoke` 可单独切换为粒子烟。`FCombatSmoke` 控制烟幕半径和密度，13 至 18 秒消散。爆炸黑烟不改变 AI 视线、伤害、压制或地形碰撞。
 
 ### 倒地与救援
@@ -311,42 +292,28 @@ python -X utf8 game/Scripts/Combat/check_ground_fire.py "$Out\sample" --strict -
 
 ### 连续运镜检查
 
-在编辑器目标下同时启用 `-SnowfordDirectorTrace` 和 `-SnowfordMotionWindows=5-16+37-43`。时间使用战斗秒数，各段左闭右开。指定时段的每个导演采样会请求一张 640×360 JPEG，写入 `Saved/Snowford/Motion/<运行编号>`，包括转场、直切和投掷物跟随。请求随渲染命令排队，避免新窗口首张照片误采上一帧。若前一请求在下一次请求抵达前仍未拿到画面，清单会记为 `missing_readback`。先按 Slate back buffer 的实际视口尺寸异步读回，去除各行末尾的对齐填充，再缩放并交给 ImageWriteQueue 后台压缩和写盘。建议以 1280×720 或 1600×900 的 16∶9 视口录制。旧采集器在视口比读回纹理大时，可能只在左上角留有有效画面。光流工具会拒绝这种样本，请用修复后的采集器重录后再做画面对照。待读回最多 3 帧、待写入最多 8 帧，超出时会明确记录丢帧原因。每次采集结束会生成 `manifest.csv`。日志中的 `sample` 将相机记录与图片一一对应，`engineframe`、战斗时间和镜头序号还会交叉核对。异步写入完成顺序可能变化，检查工具会按采样号配对并恢复相机顺序。停机时先完成已提交的绘制，再解除 back buffer 回调并排空最后一帧读回，不修改全局 `framegrabber.framelatency`。读回仍会增加 GPU 和内存带宽开销，压缩与写盘则在后台进行，因此采集帧率或丢帧情况应以实际日志为准。不要与单张采样参数 `-SnowfordDirectorCapture` 一起用。正常游玩无需启用。需要无标记录像时，可在命令中加入 `'-ExecCmds=showhud'` 关闭本次运行的 HUD。
-
-下面的命令从仓库根目录运行，只在本地安装分析工具的依赖。已有 NumPy 和 OpenCV 可跳过安装。用浏览器打开输出的独立 HTML。空格播放，左右键逐帧，点击曲线或异常时间可直接定位。CSV 提供逐帧数据。
+编辑器目标可按战斗时间录制一段连续画面。下例按每秒 30 帧录制第 4 至 40 秒，保存 640×360 JPEG、清单和日志。使用 `-CleanView` 可以隐藏整个 HUD，包含方位图。
 
 ```powershell
-$Project = (Resolve-Path game\HOMG2.uproject).Path
-$Log = Join-Path (Split-Path $Project) 'Saved\Logs\MotionStudy.log'
-& 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe' $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1280 -ResY=720 -CombatAutoStart -CombatTrace -CombatSeed=318 -benchmark -fps=30 -seconds=44 -unattended -nosplash -NoSound -SnowfordDirectorTrace '-SnowfordMotionWindows=5-16+37-43' "-abslog=$Log"
-python -m pip install --target game\Saved\MotionDeps numpy opencv-python-headless Pillow imageio-ffmpeg
+& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -Seeds 323 -DurationSeconds 45 -MotionWindows '4-40'
+$Log = (Get-ChildItem game\Saved\Logs\DirectorAuto-*-Seed323.log | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+python -m pip install --target game\Saved\MotionDeps Pillow imageio-ffmpeg
 $env:PYTHONPATH = (Resolve-Path game\Saved\MotionDeps).Path
-python -B -X utf8 game\Scripts\Snowford\review_motion.py $Log
+python -B -X utf8 game\Scripts\Snowford\export_motion.py $Log --out ([IO.Path]::ChangeExtension($Log, 'mp4'))
 ```
 
-切点、采样缺口、特征点不足会使对应光流数据留空。光流按屏宽每秒计算，包含画面内物体和部分 HUD 的运动。主体位移测量同一名士兵的屏幕投影变化。相机速度为 cm/s，水平和俯仰转速为度/秒。CSV 中 `change` 为相邻帧速度向量差的模（m/s），`turn` 为转速向量差的模（度/秒）。这两项比较时应固定采样帧率。检查台不测实时渲染掉帧。
-
-检查台可以从发射、等待穿烟、再次举筒、松手、第二次来袭、爆炸、倒地、治疗、跟随跃进、迎面跟拍、障碍前制动及直切处跳转。`smoke_wait` 只记录留在射手身上的时长，不计入弹体入画时长。`fallen` 是镜头内正在关注的倒地者编号，缺省为 -1。事件时间来自控制器采样时的战斗时钟，同一帧中稍后更新的渲染特效可能先于相机记录一帧出现。普通留镜相邻两帧转速向量差超过 6°/秒会标记，普通留镜或转场的光流中位数连续 0.15 秒高于每秒 0.8 个屏宽会标记。两项均为本项目在 30 Hz 下的复看提示。先复看原速片段，再按帧检查烟尘和掩体，避免把士兵自己的动作误判成相机抖动。
-
-用同一组依赖导出原速无声录像。单片依次连接选取的时间窗。并排版要求两份日志具有相同的显式战斗种子、分辨率和整数固定帧率，按战斗时间对齐共同采集的帧。左侧是旧版，右侧是新版。对照时可以加上 `--verify-combat`，按事件类型逐条核对共同录像结束前的战斗记录。两份日志均需启用 `-CombatTrace`。种子相同也可能因战斗逻辑或时钟变化产生不同战局。请先设置 `$Log` 为新日志的路径。如有同样方法采集的旧版日志，设置 `$Reference` 后再运行第二条命令。
-
-```powershell
-python -B -X utf8 game\Scripts\Snowford\export_motion.py $Log --out game\Saved\Snowford\DirectorReview\Director.mp4
-python -B -X utf8 game\Scripts\Snowford\export_motion.py $Log --reference $Reference --verify-combat --blind-review --out game\Saved\Snowford\DirectorReview\Comparison.mp4
-```
-
-加入 `--blind-review` 会在并排录像旁边生成 `Comparison.blind.html`。把 HTML 与 MP4 放在同一个文件夹里，用浏览器打开 HTML。页面随机分配 A 和 B，隐藏对照栏，直接裁出同一条视频的左侧或右侧。用 A、B 键切换同一时刻的机位，空格播放，左右键逐帧，再点「揭晓版本」。原画面中的游戏界面保持不变。
+`Saved/Snowford/Motion/<运行编号>/manifest.csv` 记录异步写入结果。用 `sample` 对齐 `camera` 与 `motion_frame` 两种记录，`engineframe`、`seq` 和时间交叉核对。每个 `seq` 代表一段运镜意图，实际画面沿用上一段的位置和速度。画框内的 `blue` 与 `red` 统计投影位置，未扣除建筑遮挡。看遮挡请结合 `light` 和连续画面。旧版的事件评分、切点和投掷物覆盖标准不适用于此导演。
 
 ### 实时帧间隔和声音
 
 在编辑器的游戏模式下，`-SnowfordDirectorTrace -SnowfordDirectorAudit=45` 会在运行约 45 秒后退出，可用时长为 5 到 600 秒。另加 `-SnowfordDirectorAudio` 可从导演接管开始录制 UE 主混音到 `game/Saved/Snowford/DirectorAudio/时间戳/Master.wav`。本次后台录音临时允许非焦点窗口发声。正常启动无需这些参数。不要把另一次运行的 WAV 当成连续截图的同步音轨。
 
 ```powershell
-$Editor = 'E:\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+$Editor = 'F:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
 $Project = (Resolve-Path game\HOMG2.uproject).Path
 $Log = Join-Path (Split-Path $Project) 'Saved\Logs\DirectorAudit.log'
 & $Editor $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1600 -ResY=900 -SnowfordMaxFPS=165 -unattended -nosplash -CombatAutoStart -CombatTrace -CombatSeed=527 -SnowfordDirectorDebug -SnowfordDirectorTrace -SnowfordDirectorAudit=45 -SnowfordDirectorAudio -AudioMixer '-ini:Engine:[Audio]:UnfocusedVolumeMultiplier=1.0' '-ExecCmds=au.NeverDisableSubmixes 1' "-abslog=$Log"
-python -B -X utf8 game\Scripts\Snowford\analyze_director.py --save $Log
+python -B -X utf8 game\Scripts\Snowford\analyze_director.py --timing $Log
 ```
 
 单独测量导演开销时，仅保留 `-SnowfordDirectorAudit=45` 即可定时退出。关掉 `-SnowfordDirectorTrace`、`-CombatTrace`、截图和录音可减少额外开销。对比手动相机时再加 `-NoSnowfordDirector`。运行 `python -B -X utf8 game\Scripts\Snowford\analyze_director.py --timing $Log` 可读取两种模式的计时。`tickms` 计入同步调用 `Director.Tick` 的时间，包括当帧启用的诊断工作。`dt` 是进入本次更新时的上一帧间隔。两次运行看到的场景可能不同。
@@ -365,89 +332,7 @@ python -B -X utf8 game\Scripts\Snowford\export_motion.py $Log --live --out ([IO.
 
 ### 复测
 
-在仓库根目录运行下面的命令。测试使用编辑器目标，在本地生成日志，最后由 Python 读取。正常游玩无需执行。
-
-导演专项自检会编译编辑器目标，运行导演自动化测试和烟雾视线检查，再用固定种子渲染完整对局。它会生成逐帧导演日志、镜头统计、异常截图和截图联络表。日志包含镜头编号、阶段、参与士兵、相机位移速度、水平与俯仰转速、实际切镜标记、构图入画率、遮挡原因、投掷物屏幕位置和火箭距离。RPG 与手雷都会检查从准备、出手、飞行到爆炸的连续性。自检会在投掷物丢失、爆炸后出现异常跳动或支持测试失败时退出。
-
-分析器会按镜头阶段统计直切频率、短镜头、速度突变、移动方向反转、转场峰值速度、构图丢失时长和局部跳区。它还会将异常帧加入联络表，避免只看平均值掩盖单次故障。可以单独复查已有日志。投掷物检查使用单轮日志。专项自检还会检查逐帧数据缺失、明显速度突变和未直切时的大幅反向。分析器对普通留镜的转速差按实际采样间隔折算到每秒，超过 180°/秒² 时报警，其中包括减速和转场落地的第一帧。启动剪辑工具前可以先运行 `python -B -X utf8 game\Scripts\Snowford\test_director_review.py` 验证离线检查。若两个准备镜头复用同一事件标识，或出手、飞行、爆炸的时间早于对应的准备镜头，检查会报告事件标识和时间。
-
-摄影 v1 与导演 v2 均按实际换画面记录切点，包括从同一发弹体的出手切到接收侧或后果。开场首次取镜单列。连续横移、同一构图内带出同伴或等待举筒不算切。滚动 5 秒最多 2 切，只有确实失构、碰撞或结算可例外；救援、发射和短组都计入总数。安全恢复后至少 1.60 秒不做普通补切。运动时优先完成已确定的单程轨迹，人物收枪、换姿或另一区有人开火不会单独触发追随。当前画面能交代动作时可以继续留镜。
-
-**v2 逐拍审片**：自检默认 `-DirectorMode Staging`，可换 `Photography`（v1）、`StoriesOnly`、`MotionOnly`、`StageShadow`、`Legacy` 或 `Shadow`。同一固定步长、种子和布局成对复测：
-
-```powershell
-$Check = 'game\Scripts\Snowford\run_director_selfcheck.ps1'
-& $Check -Seeds 3607 -DurationSeconds 120 -MotionWindows '4-119' -CleanView -DirectorMode Photography
-& $Check -Seeds 3607 -DurationSeconds 120 -MotionWindows '4-119' -CleanView -DirectorMode Staging -SkipBuild -SkipTests
-$Logs = Get-ChildItem game\Saved\Logs\DirectorAuto-*-Seed3607.log | Sort-Object LastWriteTime -Descending
-python -B -X utf8 game\Scripts\Snowford\staging_audit.py $Logs[0].FullName --reference $Logs[1].FullName --strict --timeline --pixels --out game\Saved\Editorial\Staging\Review
-```
-
-打开输出的 `index.html`，按镜头种类或局次选片，点击缩略图定位到调度起幅。点击镜号或曲线定位，空格播放，左右方向键逐帧。原始 JPEG 需保留在本机。无图复测可省去 `--pixels --timeline`。如比较 v1 与 `StageShadow`，用 `--verify-live` 逐帧核对实播相机；另用 `--shadow` 只查内存推演，不用实拍图替它作证。每次只传一轮的日志；匹配多局时 `--reference` 可给同目录前缀，后缀为 `-Seed数字.log` 或 `-L阵型-Seed数字.log`。
-
-[部署与实测](../../../doc/snowford-staging/07-部署与实测.md) · [试映与逐人对照](../../../doc/snowford-staging/08-试映记录.md)解释了风险预留、穿越、[长焦纵深](../../Source/HOMG2/Snowford/SnowfordStageDepth.cpp)、[爆炸烟尘](../../Source/HOMG2/Snowford/SnowfordStagePlume.cpp)和对照方法。审片页的长焦时间按同一镜里**原始前后两人**的最长连续可读段计算，不因后来另一人补位增加；不代表这段时间都在互射。落选方案只有记录，没有实拍。
-
-**四版同场试映**：在相同种子、部署和相同的单个连续 `-MotionWindows` 区间下，依次以 `Photography`、`StoriesOnly`、`MotionOnly` 和 `Staging` 录四局，全部加 `-CleanView`。按录制顺序传入四个不同的日志，而不是四个视频：
-
-```powershell
-$Logs = @(Get-ChildItem game\Saved\Logs\DirectorAuto-*-Seed527.log | Sort-Object LastWriteTime | Select-Object -Last 4)
-python -B -X utf8 game\Scripts\Snowford\staging_screening.py --v1 $Logs[0].FullName --stories $Logs[1].FullName --motion $Logs[2].FullName --v2 $Logs[3].FullName --out game\Saved\Editorial\Staging\Screen-527
-```
-
-需要 Pillow 和 imageio-ffmpeg。工具先核对九个版本开关、部署、战斗记录与所有时间戳，再导出单一的四格 `views.mp4`。请打开同目录下的 `index.html` 而非视频文件本身。四个字母在每次载入时随机对应；先看一版写印象，再按字母切换同一帧，保存匿名记录后揭晓。不会自动上传数据。移动试映材料时将这两个文件一起带走即可，不依赖原图。相同故事看过一遍后，后面的版本只用于对照，不作为独立的首次理解样本。
-
-`-StageLayout 1`、`2`、`3` 是自检脚本的中部收束、两翼拉开、偏侧近距三种测试部署。对应引擎参数 `-SnowfordStageLayout=N` 仅在编辑器目标同时开 `-unattended -CombatAutoStart -SnowfordDirectorTrace` 时生效；必须 16 人合法落位。普通玩家部署不读这些阵型。对照前核对 `stage_layout`、首帧坐标及装备，不能只认种子。 整批盲测在 `--reference` 之外加 `--suite doc/snowford-staging/holdout-v2.json` 验证布局、种子及导演选项；这份清单揭盲后只能用于回归。
-
-`stage_fact` 是当时的战斗见证；`stage_delta` 为关系变化；`beat_offer`、`beat_design`、`beat_angles` 是候选，不算播出。`beat_commit` / `beat_sample` / `beat_exit` 以 `beat_id` 串联；`beat_stop` 区分提前制动、原曲线收尾与逐步守卫；`beat_aid`、`beat_hit`、`beat_background` 用于追查画面里的实际动作。实拍以 `shadow=0` 和同一 `engineframe` 为准。
-
-调试时区分“没有必要重选”和“不能重选”：`no_gain` 表示原位已足够或尚未到复查条件，`moving` 表示当前轨迹未落稳，`safe_read` 表示保护刚恢复的画面。若要追溯一次漏播，先在 `predicted_vs_observed` 找 `event_uid`，再按 `question_id` 和 `decision_id` 对照 `proposal` 与 `plan`。提案通过不等于已经播出；应以对应 `engineframe` 的 `camera` 和 `evidence` 为准。
-
-用 `editorial_audit.py` 复查实际呈现的镜头。每局单独一个日志，可一次输入多局。脚本会输出各局的 JSON 指标、按时间排列的 CSV 以及合并的中文复查页。页面里的时间是战斗秒数，统计时长按每帧的 `dt` 加权。应使用同种子、相同帧率和相同记录范围的样本比较。
-
-```powershell
-$Runs = (Get-ChildItem game\Saved\Logs\DirectorAuto-*-Seed*.log).FullName
-python -X utf8 game\Scripts\Snowford\analyze_director.py --json --save --contact-sheet @Runs
-python -X utf8 game\Scripts\Snowford\check_director.py @Runs
-python -B -X utf8 game\Scripts\Snowford\editorial_audit.py `
-    --out-dir game\Saved\Editorial\Audit --html @Runs
-```
-
-打开 `editorial_audit.html`，选择一局，在时间轴点击色带或从右侧列表定位。列表可以只看长镜头、切点或优先复查项。先用原速看完整动作，再慢放或逐帧看切点前后。网页按相对路径读取本地 JPEG，移动报告时要保留图片目录。未录制时段仅有投影示意。数据解释如下。
-
-- 以实际应用的 `cut=1` 统计直切。开场和接管后重回导演的第一帧不计。`seq` 是故事段编号，同一段内可有多次直切，一镜也能连拍多个动作。五秒内每组相邻三次直切各计一次，重叠的组会合并为一段提示。跨段没有共同人物的切换另计。角色编号关联只说明故事关系，不保证当时两人都在画面上。
-- 关注同一个可见人物在切镜前后的落点，超过画宽四成时提示。双人交火还会检查机位是否跨过双方连线。贴边按归一化画面坐标绝对值至少 0.8 且持续 0.2 秒判断。构图失效可能只是对手伏低，不能直接等同于空镜。
-- 弹体尺寸按 1280 像素画宽、水平视场角、投影坐标和距离还原光轴深度，用战斗碰撞直径近似，火箭弹为 11.6 厘米，破片手雷为 8.2 厘米。可见且数据齐全的飞行帧按时长加权，连续至少 0.2 秒不足一个像素会提示复看。这个数值不含尾迹和火光，640 像素宽的预览中相应直径还要减半。缺数据时不估算。
-- “飞行中换机位”只看同一弹体在飞行阶段内的直切。记录切前连续不可见时长和切入首帧可见性。切前最后可见位置距切点的遮挡不超过 0.15 秒且切入可见时，换算两次投影相差的画宽比例，达到 40% 会提示。缺帧、跨弹体、切入飞行的首帧不连算。偏移包含弹体自身运动。
-- 静止留镜提示同时记录可见同伴的投影移动幅度。若同伴在走动，需判断画面中的动作是否仍有信息。
-- 长镜头列表从六秒起列出。同一被动动作持续至少 2.4 秒，同时机位及人物投影几乎静止，才提示留镜可能乏味。速度变化按三维向量检查，跨切点和采样中断不计算。阈值用于筛选复查片段，画面舒适度需要结合实录判断。`--strict` 仅在出现警告级提示时返回非零。
-- RPG 和手雷按事件标识核对可见出手、至少一次可见飞行和实际采用的爆炸机位。仅拍到接收端也会记入飞行，但不会借用别次出手凑完整链路。弹体可见率是已跟拍飞行时段内的可见时间比例，全局发射次数需启用 `-CombatTrace`。在“实战发射与跟拍”列表中可以逐发定位到出手时刻。工具用投射物类型、发射者和战斗时间匹配出手事件，再按事件标识关联后续画面。准备期画面从出手前 0.85 秒到前 0.28 秒取样，描述同时出现的动作，不推断未跟拍的原因。
-- “直切保留可见人物”只统计直切两侧都在画内、视线通过的人物。共享事件编号或画外目标不算，弹体、地标和动作方向也能帮助衔接，因此无需每切都保留人物。用“切入后主角可见性”查看从局部镜头直切到主角第一次连续可见 0.2 秒的起始帧间隔。达到 0.35 秒或片段中始终未满足条件时提示。换主角、飞行、直切和缺帧都会中止观察。这里的可见性取自人物投影与场景视线，不能代替实拍检查和眼动实验。
-- “落点与受击者”按事件编号查找真实命中后的第一帧。用该点深度估算一段与成像面平行的 1.8 米线段占画宽的百分比。有人受击且占比小于 3% 时提示远景。该尺度排除了爆炸特效大小和人物姿态。爆点可见性单独检测烟柱底部附近。链路成立不代表受伤反应也清楚。
-- 摄影 v1 将原瞄准者 `aimed`、实际波及者 `affected_ids`、全段确认者 `observed_ids` 分列。爆后首段另看最初 0.60 秒，按 `event_uid + engineframe` 查指定伤者本人是否已连续读到 0.40 秒，不借用同伴的读数。资料不足保留未知；旧日志缺少逐人证据时才回退到旧的 `outcome_read`，再缺失才用连续 0.20 秒可见估计。新伤或救起会收窄 `eligible_victims`，若当帧 `victim_frame` 超出该范围，复查页标为 `stale_outcome_frame`。
-- 静止留镜仍按主角统计，另标记同伴在画内开火或明显位移，方便区分等待与有信息的静止镜头。
-- 连续图像交给 `review_motion.py` 测光流。批量添加 `--csv-only` 可免去在 HTML 中保存整套图片的副本，计算和 CSV 不变。`cut_offset` 为空表示缺少可核对的前后两帧或邻域还有切点，非零表示邻帧画面变化显著大于记录切点，需排查爆炸、闪光或图像错位。脚本不会擅自移动时间戳。
-
-`run_director_selfcheck.ps1` 在 `game/Saved/Editorial/Audit/<时间戳>` 写入这次运行的审查报告，随后执行运动和投掷物检查。建议在同一次采集里记录关心的完整动作及前后留镜。
-
-自检默认运行摄影 v1。加 `-CleanView` 不给回放开启导演面板，并用 `-ExecCmds=showhud` 隐藏该次游戏 HUD；保留日志，不改正常游玩设置；`-DirectorMode Legacy` 和 `-DirectorMode Shadow` 分别跑旧版及影子。比较不同版本前先确认战斗事件一致。固定步长只用于复现轨迹，不能当作实时帧率测试。
-
-审查页的“稳定时构图有效”始终采用原始 `camera.comp`。摄影专项按 `engineframe + seq` 与非影子证据对齐；“事实齐全”比“有可读参照”更严格，丢失一个次角不一定是空镜。RPG 弹体不可见仍单独报警；手雷另计本键投手与落区/接收者，或接收者与落区同时可辨的画面。弹体或有效参照至少覆盖一半飞行时间、且有连续 0.16 秒才算飞行可读，出手和爆点另验。检查器的 `grenade_context_violations` 列出未满足要求的键，不能只看退出码。
-
-- 对比不同版本时另看 `camera_leads / camera_chains`。从真实出手按弹种、射手和时间关联唯一 `release_in_frame`，不沿用此条的可见结论。在同键镜头中，出手前连续至少 0.28 秒可见射手算前导；再要求飞行中至少一次弹体可见、首次爆炸阶段画面爆点可见，且前导至爆炸间没有缺帧，才计三段。飞行中合法切到接收侧不算中断。它不是手势识别、命中确认或观众理解率。没有唯一出手标识的发射仍计入战斗总数。
-- `windup_cuts` 通过行动编号查准备期的直切提案及拒绝次数。它只说明当时考虑过什么，同一发可能在不同帧因不同理由落选；`none` 表示通过许可，不等于实际播出。影子不混进实机计数。
-- “实战发射与跟拍”保留真实出手时间 `t`，点击优先定位该次出手所在的引擎帧。控制器取样可能先于同帧战斗推进，因此 `release_camera_t` 可以比 `t` 早一帧。用两条日志共同的帧标签定位，以战斗步进的 0.25 秒上限加 0.01 秒余量排除回绕，只有唯一匹配才写 `release_engineframe`，不唯一则按战斗秒就近定位。它说明出手在哪一帧发生，不保证画面看得清，也不改变前导和三段计分。
-- `check_director.py` 遇到带 `plan_id` 的实机直切记录声明 `axisflip=1` 时按失败退出，输出日志路径和战斗秒。对照前后 `shot` 的人物和机位，检查是否从已交代左右关系的定向镜跳去了同一对人物的另一侧。
-- 以 `now` 检查滚动五秒的切点；仅有 `recovery=1` 不能免责，还须有碰撞或累计失构至少 0.35 秒的记录。结算单列。失去主要动作和有效参照连续满 0.35 秒的片段会标记供复查，不能一律读成画面全空。运动加速度与加加速度按各档上限加 2% 数值余量检查，切镜、断帧、接管处不跨界求导。
-
-只复查已有日志时直接运行上面的 Python 命令。`-EngineRoot` 可指定 Unreal Engine 安装目录。`-NoCapture` 关闭截图以缩短复测时间，在 PowerShell 内调用脚本可传 `-Seeds @(318,527,323)` 复现不同战局。
-
-```powershell
-pwsh -NoProfile -File game\Scripts\Snowford\run_director_selfcheck.ps1
-& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -CleanView -Seeds '527' -MotionWindows '5-16+37-46+88-96'
-& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -SkipTests -CleanView -DirectorMode Legacy -Seeds '527' -NoCapture
-& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -NoCapture -DurationSeconds 145 -Seeds @(318,527,323)
-& .\game\Scripts\Snowford\run_director_selfcheck.ps1 -SkipBuild -Seeds '527,848' -MotionWindows '5-25+60-80+88-100'
-```
+只检查观战接管时，运行 `game/Scripts/Snowford/run_director_selfcheck.ps1 -SkipReplay`。已编译可加 `-SkipBuild`，只录制可加 `-SkipTests`。其他战斗检查按需单独运行。
 
 ```powershell
 $Engine = 'E:\UE_5.8\Engine'

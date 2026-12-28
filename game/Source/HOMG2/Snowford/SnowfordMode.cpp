@@ -187,7 +187,7 @@ FBattleDirectorDebug ASnowfordController::ReadDirectorPage(int32 Page) const
         Out.PrimaryLabel=Label(Out.Primary,Out.PrimaryRole);
         Out.SecondaryLabel=Label(Out.Secondary,Out.SecondaryRole);
         if(bDirectorEnabled)
-            Out.Details=Director.DescribePage(Page,GetWorld()->GetTimeSeconds(),FSnowfordObservation(*Battle));
+            Out.Details=Director.DescribePage(Page);
     }
     return Out;
 }
@@ -316,7 +316,6 @@ void ASnowfordController::BeginPlay()
             FString Windows;
             bDirectorTake=GetWorld()->GetAudioDeviceRaw() && !FApp::IsBenchmarking() &&
                 !FApp::UseFixedTimeStep() && !FParse::Param(FCommandLine::Get(),TEXT("DeterministicAudio")) &&
-                !FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorCapture")) &&
                 !FParse::Value(FCommandLine::Get(),TEXT("SnowfordMotionWindows="),Windows) &&
                 !UGameViewportClient::OnScreenshotCaptured().IsBound();
             if(!bDirectorTake)
@@ -359,17 +358,20 @@ void ASnowfordController::ClearSightline(bool Restore)
     bAnyClipped=false;
     const FVector Eye=Restore?FVector::ZeroVector:Rig->GetActorLocation();
     const FVector Target=Pivot+FVector(0,0,118);
+    FVector Points[2];
+    const int32 Lines=Restore?0:Director.Sightlines(Points);
     TSet<UInstancedStaticMeshComponent*> Changed;
     auto* Encounter=GetBattle();
     auto* Structures=Encounter?Encounter->Structures():nullptr;
     for (auto& Tree:Canopies)
     {
+        const FVector Root=Tree.Original.GetLocation();
+        if(!Tree.Hidden && (Restore || FVector::DistSquared2D(Pivot,Root)>FMath::Square(5000.)))continue;
         if(Structures && Structures->IsFelled(Tree.Component.Get(),Tree.Index))
         {
             Tree.Hidden=false;
             continue;
         }
-        const FVector Root=Tree.Original.GetLocation();
         bool Hide=false;
         if(!Restore && FVector::DistSquared2D(Pivot,Root)<4200.*4200.)
         {
@@ -380,6 +382,9 @@ void ASnowfordController::ClearSightline(bool Restore)
             const double RadiusXY=508.*Scale+Padding;
             Hide=FMath::PointDistToSegmentSquared(Crown,Eye,Target)<RadiusXY*RadiusXY
                 || FMath::PointDistToSegmentSquared(Root+FVector(0,0,465.*Scale),Eye,Target)<FMath::Square(342.*Scale+Padding);
+            for(int32 I=0;I<Lines && !Hide;++I)
+                Hide=FMath::PointDistToSegmentSquared(Crown,Eye,Points[I])<FMath::Square(RadiusXY)
+                    || FMath::PointDistToSegmentSquared(Root+FVector(0,0,465.*Scale),Eye,Points[I])<FMath::Square(342.*Scale+Padding);
         }
         bAnyClipped|=Hide;
         if(Tree.Hidden==Hide)continue;
@@ -634,25 +639,13 @@ void ASnowfordController::PlayerTick(float DeltaSeconds)
     TOptional<FSnowfordObservation> Observation;
     if(const auto* Simulation=GetBattle())Observation.Emplace(*Simulation);
     const bool bDirectorTicked=Director.Tick(CameraHost,Observation?&Observation.GetValue():nullptr,DeltaSeconds,DirectorNow,
-        bDirectorEnabled && !bManualHeld);
+        bDirectorEnabled && !bManualHeld,IsInputKeyDown(EKeys::SpaceBar));
     if(bDirectorDebug && !bDirectorTicked)
     {
         FrozenDirectorPages.Reset();
         DirectorScroll=0;
     }
 #if WITH_EDITOR
-    static const bool bCompare=FParse::Param(FCommandLine::Get(),TEXT("SnowfordDirectorCompare"));
-    if(bCompare && DirectorAuditSeconds>0.f && Observation)
-    {
-        const auto& State=Observation->View();
-        UE_LOG(LogTemp,Display,TEXT("SFCompare frame=%d time=%.9g seed=%d winner=%d finished=%d shots=%d projectiles=%d blasts=%d smoke=%d"),
-            State.SimFrame,State.Time,State.Seed-1,State.Winner,int32(State.bFinished),State.Shots.Num(),
-            State.Projectiles.Num(),State.Blasts.Num(),State.Smoke.Num());
-        for(const auto& Unit:State.Units)
-            UE_LOG(LogTemp,Display,TEXT("SFCompare frame=%d id=%d active=%d target=%d action=%d ammo=%d pos=%.17g,%.17g,%.17g"),
-                State.SimFrame,Unit.Id,int32(Unit.Active()),Unit.Target,int32(Unit.Action),int32(Unit.Ammo),
-                Unit.Foot.X,Unit.Foot.Y,Unit.Foot.Z);
-    }
     if(DirectorAuditSeconds>0.f && DirectorAuditElapsed>=3.f)
     {
         // Wall time inside Tick, including any optional traces. dt is the
@@ -983,7 +976,7 @@ void ASnowfordController::UpdateRig()
     Rig->SetActorLocationAndRotation(Pivot+Back+FVector(0,0,EyeHeight), Look);
 }
 
-void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut)
+void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose)
 {
     if(!Rig)return;
     bFloorPlan=false;
@@ -1003,7 +996,6 @@ void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose,bool
                 FVector::Dist2D(Pivot,Encounter->View().Zones[0].Center)<1750.));
     UpdateRig();
     ClearSightline();
-    if(bCut && PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
 }
 
 #if WITH_EDITOR

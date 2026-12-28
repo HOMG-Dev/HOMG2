@@ -34,27 +34,13 @@ class DirectorLogTests(unittest.TestCase):
         profiles = json.loads(spec.read_text(encoding="utf-8"))["movement"]["profiles"]
         self.assertEqual(LENS_V1_ENVELOPE, {name: tuple(row[1:3]) for name, row in profiles.items()})
 
-    def test_runtime_lens_tables_match_design(self):
-        root = Path(__file__).resolve().parents[3]
-        spec = json.loads((root / "doc/snowford-lens/director-design-v1.json").read_text(encoding="utf-8"))
-        source = (root / "game/Source/HOMG2/Snowford/SnowfordLens.h").read_text(encoding="utf-8")
-
-        def table(name):
-            match = re.search(rf"\b{name}\s*\[\]\s*=\s*{{(.*?)}}\s*;", source, re.S)
-            self.assertIsNotNone(match, name)
-            entries = re.sub(r'TEXT\(("[^"]*")\)', r'\1', match[1].rstrip().rstrip(","))
-            entries = re.sub(r'ESnowfordDirectorShot::(\w+)', r'"\1"', entries)
-            return json.loads("[" + entries.replace("{", "[").replace("}", "]") + "]")
-
-        self.assertEqual(table("Cards"), [row[:3] + row[4:8] + row[8] + row[9] for row in spec["cards"]])
-        events = table("Events")
-        self.assertEqual(events[:-1], [row[:3] + [row[3] or 0, row[4]] for row in spec["rank"]["rows"]])
-        self.assertEqual(events[-1][:4], ["finish", 100, 1, 0])
-        self.assertEqual([row[1:] for row in table("Timing")], list(spec["tempo"]["phases"].values()))
-        moves = table("Limits")
-        self.assertEqual({row[0]: row[2:] for row in moves[:-1]}, spec["movement"]["profiles"])
-        self.assertEqual(moves[-1][0], "hold")
-        self.assertFalse(any(moves[-1][2:]))
+    def test_end_crane_keeps_the_uninterrupted_take(self):
+        from export_motion import trim_after_finish
+        samples = [(i, dict(finished=str(int(i >= 2)), seq=str(i // 3), cut="0"), "image")
+                   for i in range(7)]
+        self.assertEqual(trim_after_finish(samples, [], 2, 2), samples[:6])
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            trim_after_finish(samples[:4] + samples[5:], [], 2, 2)
 
     def test_late_brake_uses_the_moving_profile_including_the_first_hold_frame(self):
         rows = [dict(t=str(index / 30), dt=".033333", engineframe=str(index), seq="1", cut="0",

@@ -9,9 +9,8 @@
 | 想解决的问题 | 先读 | 直接看实现 |
 | --- | --- | --- |
 | 第一次打开、部署、开始游戏、镜头按键 | [雪渡操作手册](../game/Scripts/Snowford/README.md) | [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) |
-| 雪渡自动观战、交火关系和镜头复盘 | [部署与复测](snowford-staging/07-部署与实测.md) · [实际试映、长局与对照](snowford-staging/08-试映记录.md) · [启动和检查](../game/Scripts/Snowford/README.md#自动观战导演) · [摄影 v1 基线](雪渡镇自动导演摄影系统设计案.md)与[参数](snowford-lens/director-design-v1.json) | [摄影入口](../game/Source/HOMG2/Snowford/SnowfordPhotography.cpp) · [关系判断](../game/Source/HOMG2/Snowford/SnowfordStageFacts.cpp) · [选镜](../game/Source/HOMG2/Snowford/SnowfordPhotographyEdit.cpp) · [运镜](../game/Source/HOMG2/Snowford/SnowfordStageEntry.cpp) |
-| 雪渡导演研究与调度设计 | [总案与阅读顺序](snowford-staging/README.md) · [镜内调度](snowford-staging/04-镜内调度.md) · [整场台本](snowford-staging/05-整场导演台本.md) · [工程与验收](snowford-staging/06-工程与验收.md) | [动态分镜试映室](snowford-staging/rehearsal.html) · [历史实战复盘](snowford-staging/01-实战复盘.md) · [逐帧审片](../game/Scripts/Snowford/staging_audit.py) |
-| 摄影依据与旧版对照 | [高级运镜与取景研究](雪渡镇高级运镜与取景研究.md) · [原导演设计与实现](雪渡镇自动导演设计框架.md) | [控制权与策略分派](../game/Source/HOMG2/Snowford/SnowfordDirector.cpp) · [几何、节奏和参数](../game/Source/HOMG2/Snowford/SnowfordLens.h) |
+| 雪渡自动观战、全局图与手动接管 | [观看与操作](../game/Scripts/Snowford/README.md#自动观战导演) · [录制](../game/Scripts/Snowford/README.md#连续运镜检查) | [导演入口](../game/Source/HOMG2/Director/BattleDirector.cpp) · [交战区域](../game/Source/HOMG2/Director/Battlefield.cpp) · [构图与遮挡](../game/Source/HOMG2/Director/Framing.cpp) · [连续运镜](../game/Source/HOMG2/Director/CameraMotion.cpp) |
+| 历史摄影方案与旧录像 | [早期研究](雪渡镇高级运镜与取景研究.md) · [原设计](雪渡镇自动导演设计框架.md) · [摄影 v1](雪渡镇自动导演摄影系统设计案.md) · [调度 v2](snowford-staging/README.md) | [历史试映记录](snowford-staging/08-试映记录.md) · [旧日志审片](../game/Scripts/Snowford/staging_audit.py)。这些版本已从游戏移除 |
 | AI 在哪里判断开火、隐蔽、撤退、救援或胜负 | [通用战斗与地图边界](CombatSystemArchitecture.md) | [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) |
 | 枪口白烟、曳光、雪粉和硬表面弹着 | [表现与材质](../game/Scripts/Snowford/README.md#枪口曳光与弹着) · [实机检查](Testing.md#枪口和弹着实机检查) | [CombatGunEffects.cpp](../game/Source/HOMG2/Combat/CombatGunEffects.cpp) · [SmallArms.ush](../game/Shaders/Combat/SmallArms.ush) |
 | 如何框选、改变移动或攻击意图、指定一发 RPG | [玩家指令](PlayerOrders.md) | [输入](../game/Source/HOMG2/Snowford/SnowfordOrders.cpp) · [指定打击](../game/Source/HOMG2/Combat/CombatRocketOrders.cpp) |

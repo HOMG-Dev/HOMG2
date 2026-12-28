@@ -19,17 +19,21 @@ from review_motion import pair_frames
 def trim_after_finish(samples, plans, fps, seconds):
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("Finish tail must be positive")
-    ending = [plan["seq"] for plan in plans if plan.get("event") == "finish" and plan.get("cut") == "1"
-              and plan.get("shadow", "0") == "0"]
-    if len(ending) != 1:
-        raise ValueError("Expected one recorded finish cut from the live director")
-    start = next((index for index, (_, row, _) in enumerate(samples)
-                  if row["seq"] == ending[0] and row["cut"] == "1"), None)
+    if "finished" in samples[0][1]:
+        start = next((i for i, (_, row, _) in enumerate(samples) if row.get("finished") == "1"), None)
+    else:
+        ending = [plan["seq"] for plan in plans if plan.get("event") == "finish" and
+                  plan.get("cut") == "1" and plan.get("shadow", "0") == "0"]
+        if len(ending) != 1:
+            raise ValueError("Expected one recorded finish from the live director")
+        start = next((i for i, (_, row, _) in enumerate(samples)
+                      if row["seq"] == ending[0] and row["cut"] == "1"), None)
     if start is None:
-        raise ValueError("The finish cut is not in the captured window")
+        raise ValueError("The finish is not in the captured window")
     count = max(1, round(seconds * fps))
     tail = samples[start:start + count]
-    if len(tail) != count or any(index != tail[0][0] + offset or row["seq"] != ending[0]
+    if len(tail) != count or any(index != tail[0][0] + offset or
+                                 (row.get("finished") != "1" if "finished" in row else row["seq"] != tail[0][1]["seq"])
                                  for offset, (index, row, _) in enumerate(tail)):
         raise ValueError("The requested finish tail is incomplete or interrupted")
     return samples[:start + count]
@@ -130,12 +134,18 @@ def font(size):
 
 
 def caption(draw, x, y, w, version, row, style, tint):
-    kind = ['全景', '中景', '交火', '投掷物', '救援', '战果', '越肩'][int(row['shot'])]
-    if row['shot'] == '3':
-        kind = ['投掷物', '出手', '弹道', '爆炸'][int(row['stage'])]
-    speed = float(row['speed']) / 100
-    turn = float(row['yawvel'])
-    numbers = f'{speed:.1f} m/s     {turn:+.1f}°/s' if row['cut'] != '1' else '直切'
+    if "wide" in row:
+        names = {"overview": "战场", "front": "交战区域", "flank": "侧前方",
+                 "return": "展开", "end": "终场"}
+        kind = names.get(row["phase"], row["phase"])
+        numbers = f"高度 {float(row['eye']) / 100:.1f} 米    蓝 {row['blue']}   红 {row['red']}"
+    else:
+        kind = ['全景', '中景', '交火', '投掷物', '救援', '战果', '越肩'][int(row['shot'])]
+        if row['shot'] == '3':
+            kind = ['投掷物', '出手', '弹道', '爆炸'][int(row['stage'])]
+        speed = float(row['speed']) / 100
+        turn = float(row['yawvel'])
+        numbers = f'{speed:.1f} m/s     {turn:+.1f}°/s' if row['cut'] != '1' else '直切'
     draw.text((x+15, y), f"{version}    {kind}", font=style, fill=tint, anchor='lm')
     draw.text((x+w-15, y), f"{numbers}     {float(row['t']):.2f} s",
               font=style, fill='#d7e3e5', anchor='rm')

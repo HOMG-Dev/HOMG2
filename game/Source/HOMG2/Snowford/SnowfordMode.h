@@ -64,6 +64,7 @@ public:
     bool InSelectionBox(int32 Id) const;
     bool IsAutoDirectorActive() const { return Director.IsActive(); }
     bool IsAutoDirectorShowingGlobal() const { return Director.IsShowingGlobal(); }
+    const FBattleDirectorPose& DirectorView() const {return Director.CurrentView();}
     bool GetDirectorDebug(FBattleDirectorDebug& Out) const;
     void SetDirectorScrollRange(int32 MaxScroll)
     {
@@ -137,7 +138,7 @@ private:
     void ShowStorey(int32 Index);
     void MoveTo(int32 Index);
     void UpdateRig();
-    void ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut);
+    void ApplyDirectorPose(const FBattleDirectorPose& Pose);
     bool bDirectorEnabled=true;
     bool bDirectorDebug=false;
     int32 DirectorPage=0,DirectorScroll=0,DirectorMaxScroll=0;
