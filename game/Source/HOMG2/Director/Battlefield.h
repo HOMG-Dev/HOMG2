@@ -9,7 +9,7 @@ namespace BattleCinema
 struct FBank
 {
     int32 Core=INDEX_NONE;
-    uint32 Members=0;
+    TArray<int32,TInlineAllocator<12>> Members;
     FVector Point=FVector::ZeroVector;
     FVector Facing=FVector::ZeroVector;
     FVector Velocity=FVector::ZeroVector;
@@ -38,7 +38,7 @@ struct FFormation
     FVector Team[2]={FVector::ZeroVector,FVector::ZeroVector};
     int32 Count[2]={};
     double Spread=0.;
-    uint32 VisibleSet=0;
+    TArray<int32> VisibleSet;
 };
 
 struct FVisit
@@ -51,7 +51,6 @@ struct FVisit
 
 struct FField
 {
-    static constexpr int32 Capacity=FCombatRoster::Total;
     struct FPerson
     {
         FVector Point=FVector::ZeroVector;
@@ -61,7 +60,7 @@ struct FField
         double Incoming=0.;
         bool bInside=false;
     };
-    FPerson People[Capacity];
+    TArray<FPerson> People;
     FFormation Formation;
     FVisit Previous[3];
     FFront Front;

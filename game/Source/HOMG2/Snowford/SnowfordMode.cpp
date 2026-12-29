@@ -89,7 +89,7 @@ static void RehearseFormation(ACombatBattleSimulation& Battle)
     for(const auto& Unit:Battle.View().Units)
     {
         const double Side=Unit.Team==0?-1.:1.;
-        const int32 Index=FCombatRoster::NumberFor(Unit.Id);
+        const int32 Index=Unit.Number;
         const double Row=Index/2;
         const double Wing=Index%2?-1.:1.;
         const FVector Goal=Pattern==1?FVector(Side*(3850.+Row*440.),Wing*625.+Row*165.,0.):
@@ -120,7 +120,7 @@ void ASnowfordMode::StartPlay()
     if(!Battle)
     {
         Battle=GetWorld()->SpawnActor<ASnowfordBattle>();
-        if(Battle && Battle->View().Units.Num()!=FCombatRoster::Total)
+        if(Battle && Battle->View().Units.IsEmpty())
         {
             Battle->Destroy();
             Battle=nullptr;
@@ -758,7 +758,7 @@ void ASnowfordController::RecordOutput(bool Start)
 void ASnowfordController::AuditTick(float Dt)
 {
     ACombatBattleSimulation* B=GetBattle();
-    if(!B||B->View().Units.Num()!=FCombatRoster::Total)return;
+    if(!B||B->View().Units.IsEmpty())return;
     if(bRecord && FParse::Param(FCommandLine::Get(),TEXT("CombatMixCheck")))
     {
         CheckCombatMix(*B);
@@ -826,7 +826,7 @@ void ASnowfordController::AuditTick(float Dt)
         EyeHeight=DesiredHeight=FMath::Lerp(1040.,546.,Follow);
         Look.Pitch=SnowfordCamera::Tilt(EyeHeight)-90.;
     }
-    else if (SceneIndex>=10&&SceneIndex<=23)
+    else if (SceneIndex>=10&&SceneIndex<=23 && B->Figures.IsValidIndex(SceneIndex-10))
     {
         const auto& F=B->View().Units[SceneIndex-10];
         Pivot=B->Figures[F.Id]->GetActorLocation();
@@ -853,6 +853,35 @@ void ASnowfordController::AuditTick(float Dt)
     }
     ++RecordIndex;
     FreeLook(Dt);
+    if(SceneIndex==29 && B->Figures.Num())
+    {
+        // Close review lens, confined to an explicit editor capture.
+        int Subject=0;
+        FParse::Value(FCommandLine::Get(),TEXT("CombatSubject="),Subject);
+        if(!B->View().Units.IsValidIndex(Subject))Subject=0;
+        const auto& Unit=B->View().Units[Subject];
+        const auto& Body=Unit.Body;
+        double Azimuth=74.;
+        FParse::Value(FCommandLine::Get(),TEXT("CombatYaw="),Azimuth);
+        const auto Target=B->Figures[Subject]->GetActorLocation()+FVector(0,0,87.-52.*Body.Prone-19.*Unit.Crouch);
+        const auto Rotation=FRotator(-9.-7.*Body.Prone,Azimuth,0.);
+        Rig->GetCameraComponent()->SetFieldOfView(47.f);
+        Rig->SetActorLocationAndRotation(Target-Rotation.Vector()*437.,Rotation);
+    }
+    if(SceneIndex==30 && !B->View().Vehicles.IsEmpty())
+    {
+        // Use the simulated support vehicle as the capture subject. A custom
+        // deployment need not match a hard-coded map coordinate.
+        int Index=0;
+        double Azimuth=66.,Distance=615.;
+        FParse::Value(FCommandLine::Get(),TEXT("CombatVehicle="),Index);
+        FParse::Value(FCommandLine::Get(),TEXT("CombatYaw="),Azimuth);
+        FParse::Value(FCommandLine::Get(),TEXT("CombatDistance="),Distance);
+        const auto& V=B->View().Vehicles[FMath::Clamp(Index,0,B->View().Vehicles.Num()-1)];
+        const auto Rotation=FRotator(-14.,Azimuth+(Alpha-.5)*16.,0.);
+        Rig->GetCameraComponent()->SetFieldOfView(48.f);
+        Rig->SetActorLocationAndRotation(V.Foot+FVector(0,0,76)-Rotation.Vector()*Distance,Rotation);
+    }
     if(FParse::Param(FCommandLine::Get(),TEXT("FractureExterior")))
     {
         RefreshHall(false);
@@ -900,7 +929,7 @@ void ASnowfordController::AuditTick(float Dt)
     if(RecordIndex==Warmup)
     {
         const int32 U=SceneIndex>=10?FMath::Clamp(SceneIndex-10,0,13):2;
-        auto* A=B->Figures[U].Get();
+        auto* A=B->Figures[B->Figures.IsValidIndex(U)?U:0].Get();
         UE_LOG(LogTemp,Display,TEXT("SnowfordView shot %d %.2fs H=%.0f incline=%.1f body=%s muzzle=%s"),SceneIndex,B->View().Time,EyeHeight,Look.Pitch+90.,
             *A->GetActorRotation().ToCompactString(),*A->GetActorTransform().InverseTransformPosition(A->Muzzle()).ToCompactString());
         FScreenshotRequest::RequestScreenshot(RecordDir/FString::Printf(TEXT("View_%02d.png"),SceneIndex),false,false);

@@ -34,11 +34,14 @@ struct FTag
 void ASnowfordHUD::DrawHUD()
 {
     Super::DrawHUD();
+#if WITH_EDITOR
+    if(FApp::IsUnattended() && FParse::Param(FCommandLine::Get(),TEXT("CombatPoseStudy")))return;
+#endif
     auto* PC=Cast<ASnowfordController>(PlayerOwner);
     if(!Canvas||!PC)return;
     ACombatBattleSimulation* B=PC->GetBattle();
     Regions.Reset();
-    if(!B||B->View().Units.Num()!=FCombatRoster::Total)return;
+    if(!B||B->View().Units.IsEmpty())return;
     if(B->IsDeploying())
     {
         DrawDeployment(*PC,*B);
@@ -162,9 +165,12 @@ void ASnowfordHUD::DrawHUD()
             const int Ready=B->CountActive(Team);
             Box(CX+Sign*172*D-D,Top+5*D,2*D,36*D,TeamBright[Team]);
             Text(Team?TEXT("红方"):TEXT("蓝方"),Center+Sign*24*D,Top+21*D,11,TeamBright[Team],true);
-            Text(FString::Printf(TEXT("%d / %d"),Ready,FCombatRoster::SquadSize),Center-Sign*20*D,Top+16*D,12,Paper,true);
-            for(int I=0;I<FCombatRoster::SquadSize;++I)
-                Box(Center-Sign*20*D+(I*5-(FCombatRoster::SquadSize*5-4)*.5f)*D,Top+30*D,4*D,3*D,I<Ready?TeamBright[Team]:Ink(74,79,83));
+            Text(FString::Printf(TEXT("%d / %d"),Ready,B->View().TeamSize[Team]),Center-Sign*20*D,Top+16*D,12,Paper,true);
+            const int Total=FMath::Max(1,B->View().TeamSize[Team]);
+            const int Segments=FMath::Min(Total,12);
+            for(int I=0;I<Segments;++I)
+                Box(Center-Sign*20*D+(I*5-Segments*2.5f)*D,Top+30*D,4*D,3*D,
+                    I*Total<Ready*Segments?TeamBright[Team]:Ink(74,79,83));
             Box(CX+Sign*55*D,Top+9*D,D,28*D,Ink(223,232,241,.23f));
         }
         const int Sec=FMath::FloorToInt(B->View().Time);
@@ -220,30 +226,69 @@ void ASnowfordHUD::DrawHUD()
         if(U.bDead && B->View().Time-U.DownAt>3.5f)continue;
         FVector2D XY;
         const auto* Body=B->Figures[U.Id]->Body.Get();
-        FVector Head=U.Active()?U.Foot+FVector(0,0,193.-U.Crouch*55.):U.Foot+FVector(0,0,55);
-        if(Body && U.Active())Head.Z=FMath::Max(Head.Z,Body->GetSocketLocation(TEXT("head")).Z+23.);
+        FVector Head=U.Active()?U.Eye()+FVector(0,0,40.):U.Foot+FVector(0,0,55);
+        if(Body && U.Active())
+        {
+            Head.Z=FMath::Max(Head.Z,Body->GetSocketLocation(TEXT("head")).Z+23.);
+            if(U.Body.Lift>.01f)
+                Head.Z=FMath::Max(Head.Z,Body->GetSocketLocation(TEXT("hand_r")).Z+41.);
+        }
         if(!U.Active() && B->Figures[U.Id]->IsRagdoll())
             Head=B->Figures[U.Id]->DragAnchor()+FVector(0,0,40.);
         if(!Projected(Head,XY)||!InBounds(XY,1))continue;
         UnitTags.Add({XY,&U});
     }
-    // Start at the top of the screen. Prefer small vertical shifts, then a leader to the side.
+    // Alt shows support links and the starting points of supply routes.
+    if(Inspect)for(int Team=0;Team<2;++Team)for(FVector Home:B->View().Depots[Team])
+    {
+        FVector2D P;
+        if(!Projected(Home+FVector(0,0,30),P) || !InBounds(P,35*S) || P.Y<78*S)continue;
+        Box(P.X-30*S,P.Y-10*S,60*S,20*S,TeamDark[Team]);
+        Text(TEXT("补给点"),P.X,P.Y-S,10,TeamBright[Team],true);
+        Taken.Add(FBox2D(P-FVector2D(31*S,11*S),P+FVector2D(31*S,11*S)));
+    }
+    for(const auto& Vehicle:B->View().Vehicles)
+    {
+        FVector2D P;
+        if(!Vehicle.Active() || !Projected(Vehicle.Foot+FVector(0,0,206),P) || !InBounds(P,12))continue;
+        const auto VehicleRole=Vehicle.Spec.Role;
+        const TCHAR* Name=VehicleRole==ECombatVehicleRole::Recon?TEXT("侦察车"):
+            VehicleRole==ECombatVehicleRole::Supply?TEXT("补给车"):TEXT("火力车");
+        FString Caption=Name;
+        if(Vehicle.bReturning)Caption=Vehicle.LoadingUntil>0?TEXT("装载中"):TEXT("返程补给");
+        else if(Inspect && B->View().Squads.IsValidIndex(Vehicle.Assigned))
+        {
+            Caption+=FString::Printf(TEXT(" · %d队"),B->View().Squads[Vehicle.Assigned].TeamIndex+1);
+            if(VehicleRole!=ECombatVehicleRole::Recon)Caption+=FString::Printf(TEXT("  %d"),Vehicle.Stores);
+        }
+        const float HW=(Inspect?57.f:Vehicle.bReturning?32.f:25.f)*S;
+        if(P.Y<78*S && FMath::Abs(P.X-CX)<186*S+HW)P.Y=83*S;
+        P.X=FMath::Clamp(P.X,double(HW+2),double(Width-HW-2));
+        Taken.Add(FBox2D(P-FVector2D(HW+2,11*S),P+FVector2D(HW+2,11*S)));
+        Box(P.X-HW,P.Y-10*S,HW*2,19*S,TeamDark[Vehicle.Spec.Team]);
+        Text(Caption,P.X,P.Y-1*S,10,Paper,true);
+        Box(P.X-HW,P.Y+8*S,HW*2*Vehicle.Health*.01f,2*S,TeamBright[Vehicle.Spec.Team]);
+    }
     UnitTags.StableSort([](const FTag& A,const FTag& Z){return A.Head.Y<Z.Head.Y;});
     for(auto Tag:UnitTags)
     {
         const auto& F=*Tag.Unit;
         const auto P=Tag.Head;
         const bool Heavy=F.Kit.IsHeavy();
+        const bool Specialist=F.Kit.Role!=ECombatRole::Infantry;
+        const bool Reserve=F.SpareMagazines>=0;
         const bool Compact=PC->IsAutoDirectorActive() && !Inspect && F.Active() && !B->View().bFinished;
         const bool Inventory=F.Active() && !Compact && (Inspect || PC->GetEyeHeight()<4200.);
+        const bool Duties=Inspect && F.Active();
         const float NameHeight=(Compact?17:Wide?20:23)*S;
         float W=(Wide?52:62)*S,H=NameHeight+(Inventory?18.f*S:0.f);
         const int32 LabelLength=FCString::Strlen(F.Label());
         if(LabelLength==3)W+=10*S;
         else if(LabelLength>=4)W+=(F.Action==ECombatAction::Launch?34.f:17.f)*S;
-        if(Heavy)W+=32*S;
+        if(Specialist)W+=32*S;
         if(Compact)W=21*S;
-        if(Inventory)W=FMath::Max(W,(Heavy?126.f:83.f)*S);
+        if(Inventory)W=FMath::Max(W,((Heavy?126.f:83.f)+(Reserve?42.f:0.f))*S);
+        if(Duties){H+=17.f*S; W=FMath::Max(W,117.f*S);}
         if(Width<W || Height<H+92)continue;
         FVector2D Center(P.X,P.Y-H*.5-7*S);
         bool Placed=false;
@@ -288,17 +333,17 @@ void ASnowfordHUD::DrawHUD()
         }
         Box(X,Y,16*S,NameHeight,Ink(9,19,29,.48f));
         Text(FString::FromInt(F.Number+1),X+8*S,LabelY,10,TeamBright[Team],true);
-        if(Heavy)
+        if(Specialist)
         {
             Box(X+16*S,Y,31*S,NameHeight,Ink(12,16,19,.46f));
-            Text(TEXT("重装"),X+31.5*S,LabelY,10.2f,Gold,true);
+            Text(FString(F.RoleName()).Left(2),X+31.5*S,LabelY,10.2f,Gold,true);
         }
-        Text(F.Label(),Center.X+(Heavy?23.5f:8.f)*S,LabelY,Wide?10.5f:11.4f,
+        Text(F.Label(),Center.X+(Specialist?23.5f:8.f)*S,LabelY,Wide?10.5f:11.4f,
             F.Action==ECombatAction::BlindFire?Ink(199,241,255):!F.Active()?Ink(255,227,156):Paper,true);
         if(Inventory)
         {
             Box(X,Y+NameHeight,W,18*S,Panel);
-            const float Cell=W/(Heavy?3.f:2.f);
+            const float Cell=W/((Heavy?3.f:2.f)+(Reserve?1.f:0.f));
             auto Stock=[&](int32 I,const TCHAR* Key,int32 Count)
             {
                 Text(FString::Printf(TEXT("%s %d"),Key,Count),X+Cell*(I+.5f),Y+NameHeight+7.7f*S,9.7f,
@@ -307,6 +352,27 @@ void ASnowfordHUD::DrawHUD()
             Stock(0,TEXT("雷"),F.Kit.Frags);
             Stock(1,TEXT("烟"),F.Kit.Smokes);
             if(Heavy)Stock(2,TEXT("RPG"),F.Kit.Rounds);
+            if(Reserve)Stock(Heavy?3:2,TEXT("匣"),F.SpareMagazines);
+        }
+        if(Duties)
+        {
+            const auto& Squad=B->View().Squads[F.Squad];
+            const auto Duty=F.Action==ECombatAction::Resupply?EBattleDuty::Replenish:F.Assignment.Duty;
+            const TCHAR* Task=TEXT("搜索");
+            switch(Duty)
+            {
+                case EBattleDuty::Guard:Task=TEXT("警戒");break;
+                case EBattleDuty::Support:Task=TEXT("掩护");break;
+                case EBattleDuty::Move:Task=TEXT("机动");break;
+                case EBattleDuty::Point:Task=TEXT("突入");break;
+                case EBattleDuty::Rescue:Task=TEXT("救援");break;
+                case EBattleDuty::Replenish:Task=TEXT("补给");break;
+                default:break;
+            }
+            const auto Summary=FString::Printf(TEXT("%d队 %s · %s"),Squad.TeamIndex+1,
+                Squad.Leader==F.Id?TEXT("队长"):TEXT("队员"),Task);
+            Box(X,Y+H-17*S,W,17*S,TeamDark[Team]);
+            Text(Summary,Center.X,Y+H-10*S,9.4f,Paper,true);
         }
         Box(X,Y+H-2*S,W,2*S,Ink(26,30,35));
         if(F.Active())
@@ -322,7 +388,7 @@ void ASnowfordHUD::DrawHUD()
     else if(B->View().Time<6 && PC->OrderState().Selected.IsEmpty() && !PC->OrderState().IsBox())
     {
         DrawCommandPanel(CX-238*S,Height-50*S,476*S,34*S,S);
-        Text(TEXT("左键框选蓝方     右键下令     按住右键转向     退格键重新部署"),CX,Height-33*S,10.5f,Paper);
+        Text(TEXT("左键框选     Ctrl 点选整队     右键下令     左 Alt 查看分工     退格键部署"),CX,Height-33*S,10.5f,Paper);
     }
     if(!B->View().bFinished)DrawOrderControls(*PC,*B);
     DrawDirectorDebug();

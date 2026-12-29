@@ -38,8 +38,7 @@ void FBattleDirector::MarkPlayerActivity(double Now)
 bool FBattleDirector::Tick(IDirectorCameraHost& Host,const IDirectorObservation* Scene,
     float DeltaSeconds,double Now,bool bAllowed,bool bHoldOverview)
 {
-    if(!bAllowed || !Scene || Scene->View().bDeploying || Scene->View().Units.IsEmpty() ||
-        Scene->View().Units.Num()>BattleCinema::FField::Capacity)
+    if(!bAllowed || !Scene || Scene->View().bDeploying || Scene->View().Units.IsEmpty())
     {
         MarkPlayerActivity(Now);
         return false;

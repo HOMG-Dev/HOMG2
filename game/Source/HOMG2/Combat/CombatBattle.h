@@ -28,7 +28,7 @@ class UCombatDestructionComponent;
 
 enum class ECombatPlacement : uint8
 {
-    Clear, Blocked, OffRoute, Occupied, NoGround, OverPanel
+    Clear, Blocked, OffRoute, Occupied, NoGround, OverPanel, InvalidCommand
 };
 
 // Synchronous queries and side effects used by the simulation systems.
@@ -37,8 +37,8 @@ struct ICombatHost
     virtual ~ICombatHost()=default;
     virtual bool AssignPath(FCombatFighter& F,FVector Goal,bool Cautious=false)=0;
     virtual bool CanCommand(int32 Id,int32 Side) const=0;
-    virtual void CancelRescue(int Team,const TCHAR* Reason)=0;
-    virtual void CancelRocketStrike(int32 Side,int32 Id)=0;
+    virtual void CancelRescue(int SquadId,const TCHAR* Reason)=0;
+    virtual void ClearStrike(FCombatFighter& F)=0;
     virtual void CancelThrow(FCombatFighter& F,const TCHAR* Reason)=0;
     virtual ECombatPlacement CheckGround(FVector Hit,FVector& Foot) const=0;
     virtual ECombatPlacement CheckOrderAnchor(ECombatOrder Kind,FVector Point,FVector& Anchor,bool& AroundObstacle) const=0;
@@ -104,13 +104,19 @@ public:
     ECombatPlacement CheckOrderAnchor(ECombatOrder Kind,FVector Point,FVector& Anchor,bool& AroundObstacle) const override;
     ECombatPlacement IssueOrder(int32 Side,const TArray<int32>& Ids,ECombatOrder Kind,
         FVector Point);
+    ECombatPlacement SubmitOrder(int32 Team,int32 Commander,int32 Generation,uint64 Sequence,
+        const TArray<int32>& Ids,ECombatOrder Kind,FVector Point);
     bool AtOrderedPosition(const FCombatFighter& F) const;
 
     FCombatRocketChoice CheckRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point,
         FVector WallNormal=FVector::ZeroVector) const;
     FCombatRocketChoice IssueRocketStrike(int32 Side,const TArray<int32>& Ids,FVector Point,
         FVector WallNormal=FVector::ZeroVector);
-    void CancelRocketStrike(int32 Side,int32 Id) override;
+    void CancelRocketStrike(int32 Side,int32 Id);
+    FCombatRocketChoice SubmitRocketStrike(int32 Team,int32 Commander,int32 Generation,uint64 Sequence,
+        const TArray<int32>& Ids,FVector Point,FVector WallNormal=FVector::ZeroVector);
+    bool SubmitCancelRocketStrike(int32 Team,int32 Commander,int32 Generation,uint64 Sequence,
+        const TArray<int32>& Ids);
     // A snapshot of the unobstructed firing sectors for the local HUD.
     void SampleRocketReach(int32 Id,int32 Samples,TArray<FVector>& Out) const;
 
@@ -163,7 +169,10 @@ private:
     void ApplyFormation();
     void SetDeploymentFoot(int32 Id, const FVector& Foot);
 #if WITH_EDITOR
-    bool bEvacTest=false;
+    bool bEvacTest=false, bPoseStudy=false;
+    double ProfileMs[4]={};
+    void PoseStudy();
+    bool RunTacticsTest();
     void EvacuationTestTick();
     bool RunSupportTest();
     bool RunFractureTest();
@@ -173,6 +182,20 @@ private:
     void ProjectilePreviewTick();
 #endif
     void Sense();
+    void CoordinateForces();
+    void RefreshParty(FPartyPlan& Plan);
+    void UpdateVehicles(float Dt);
+    void DeployVehicles();
+    void PresentVehicles(float Alpha);
+    void ReactToDanger();
+    void RefreshStance(FCombatFighter& F);
+    bool TryShelteredShot(FCombatFighter& F);
+    bool TrySupportBurst(FCombatFighter& F);
+    bool TryCrawl(FCombatFighter& F,FVector Goal);
+    bool HandleSupplies(FCombatFighter& F);
+    UPROPERTY(Transient) TArray<TObjectPtr<class UInstancedStaticMeshComponent>> VehicleParts;
+    TArray<TArray<FTransform>> VehicleInstances;
+    void ClearVehicleDisplay();
     bool InAttackArea(const FCombatOrder& Order,FVector Point) const;
     ECombatAction GuardAction(const FCombatFighter& F) const;
     bool HasLocalSupport(const FCombatFighter& F) const;
@@ -181,8 +204,14 @@ private:
     bool TryCoveredAdvance(FCombatFighter& F,FVector Goal);
     bool HoldUnderFire(FCombatFighter& F,FVector Goal);
     bool VisibleLine(FVector A,FVector B) const override;
-    void PlanSupport(int32 Side);
+    void PlanSupport(int32 SquadId);
     bool TryRocketAttack(FCombatFighter& F) override;
+    bool OwnsFighter(int32 Id,int32 Team,int32 Commander) const;
+    bool AcceptCommand(int32 Team,int32 Commander,int32 Generation,uint64 Sequence,const TArray<int32>& Ids);
+    FCombatRocketChoice ChooseRocketeer(int32 Side,int32 Commander,const TArray<int32>& Ids,
+        FVector Point,FVector WallNormal) const;
+    FCombatRocketChoice AssignRocket(const FCombatRocketChoice& Choice,FVector Point);
+    void ClearStrike(FCombatFighter& F) override;
     ERocketCheck CheckRocketLane(const FCombatFighter& F,FVector Point,FVector WallNormal) const;
     ERocketCheck RefreshStrikeLane(FCombatFighter& F);
     bool PlanAutomaticThrow(const FCombatFighter& F,FCombatThrow& Choice,FVector Point,float Range) const;
@@ -204,15 +233,13 @@ private:
     void ApplyWound(FCombatFighter& F,float Damage,FVector Source,int32 Attacker);
     void StartBurst(FCombatFighter& F,ECombatAction Mode);
     void ClearOrdnance();
-    void Command(int Team);
-    void AssignRescue(int Team);
-    void CancelRescue(int Team,const TCHAR* Reason) override;
+    void AssignRescue(int SquadId);
+    void CancelRescue(int SquadId,const TCHAR* Reason) override;
     bool Rescue(FCombatFighter& Helper);
     void MoveEvacuation(FCombatFighter& Helper,float Dt);
     void DownFighter(FCombatFighter& F,FVector Source);
     void Decide(FCombatFighter& F);
     FVector Destination(FCombatFighter& F) const;
-    void CoordinateSearch(int32 Side);
     bool HasUnfinishedTask(const FCombatFighter& F) const;
     bool TakeCover(FCombatFighter& F,FVector Goal,ECoverMove Order);
     bool StartPeek(FCombatFighter& F);
@@ -250,8 +277,8 @@ struct FCombatRescueSystem
     ICombatEventSink& Events;
     bool Trace;
 
-    void CancelRescue(int Team,const TCHAR* Reason);
-    void AssignRescue(int Team);
+    void CancelRescue(int SquadId,const TCHAR* Reason);
+    void AssignRescue(int SquadId);
     bool SelectEvacuationRoute(FCombatFighter& Helper,FCombatFighter& Patient);
     bool SafeForAid(const FCombatFighter& Helper,const FCombatFighter& Patient) const;
     bool Rescue(FCombatFighter& Helper);
@@ -267,6 +294,7 @@ struct FCombatWeaponSystem
 
     void Fire(FCombatFighter& F);
     void StartBurst(FCombatFighter& F,ECombatAction Mode);
+    void Suppress(int32 Team,int32 Shooter,FVector From,FVector To,int32 HitId,float Radius,float Force);
     void ApplyWound(FCombatFighter& F,float Damage,FVector Source,int32 Attacker);
     void DownFighter(FCombatFighter& F,FVector Source);
 };

@@ -381,7 +381,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
         else if(F.Strike.Lane==ERocketCheck::Friendly)Status=TEXT("等待友军离开");
         else if(F.Strike.Lane==ERocketCheck::Blocked)Status=TEXT("射线受阻");
         else if(F.Strike.Lane==ERocketCheck::TooClose || F.Strike.Lane==ERocketCheck::TooFar)Status=TEXT("当前距离不合适");
-        else if(B.View().Squads[F.Team].Helper==F.Id)Status=TEXT("优先救援");
+        else if(B.View().Squads[F.Squad].Helper==F.Id)Status=TEXT("优先救援");
         else if(F.bDressing)Status=TEXT("优先处理伤势");
         Tip=FString::Printf(TEXT("%02d 号  ·  %s     %s"),F.Number+1,F.Strike.OnWall()?TEXT("墙面打击"):TEXT("指定打击"),Status);
         Tint=Rocket;

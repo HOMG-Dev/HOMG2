@@ -39,14 +39,13 @@ FBattleDirectorPose At(FVector Aim,double Yaw,double Slope,double Range,double F
         Radius*FMath::Sin(FMath::DegreesToRadians(Tilt)),Radius,float(Fov)};
 }
 
-double Fit(const FField& Field,FBattleDirectorPose Pose,double Aspect,uint32 Members,
+double Fit(const FField& Field,FBattleDirectorPose Pose,double Aspect,TConstArrayView<int32> Members,
     double Width,double Height)
 {
     const FFraming Frame(Pose,Aspect);
     double Range=Pose.Radius;
-    for(int32 Id=0;Id<FField::Capacity;++Id)
+    for(int32 Id:Members)
     {
-        if(!(Members&(1u<<Id)))continue;
         const FVector Body=Field.People[Id].Point;
         Range=FMath::Max(Range,Frame.RequiredRange(Body+FVector(0,0,91.),Width,Height));
         Range=FMath::Max(Range,Frame.RequiredRange(Body-FVector(0,0,105.),Width,Height));
@@ -68,9 +67,10 @@ double BankLight(const IDirectorObservation& Scene,const FField& Field,const FBa
     if(Light>.85)return Light;
     // A covered rifleman can still be understood through the rest of his line.
     int32 Checks=0;
-    for(int32 Id=0;Id<FField::Capacity && Checks<2;++Id)
+    for(int32 Id:Bank.Members)
     {
-        if(Id==Bank.Core || !(Bank.Members&(1u<<Id)))continue;
+        if(Checks>=2)break;
+        if(Id==Bank.Core)continue;
         const auto P=Field.People[Id].Point;
         if(!Frustum.Contains(P,.92))continue;
         Light=FMath::Max(Light,.52*Scene.Transmission(Eye,P)*Field.People[Id].Presence);
@@ -141,8 +141,10 @@ FBattleDirectorPose Compose(const FField& Field,const FPass& Pass,double Aspect,
         // Both ends stay legible instead of one falling off the near edge.
         const auto Aim=Front.Centre()-Along*Forward.Dot(B-A)*.138+
             Right*Sweep*FMath::Min(460.,Gap*.075);
-        const uint32 Primary=(1u<<Front.Side[0].Core)|(1u<<Front.Side[1].Core);
-        const uint32 Neighbours=Front.Side[0].Members|Front.Side[1].Members;
+        const int32 Primary[]={Front.Side[0].Core,Front.Side[1].Core};
+        TArray<int32,TInlineAllocator<24>> Neighbours;
+        Neighbours.Append(Front.Side[0].Members);
+        Neighbours.Append(Front.Side[1].Members);
         const auto Lens=At(Aim,Yaw,Pitch,bReturn?2850.:1990.,Fov);
         const double Two=Fit(Field,Lens,Aspect,Primary,.75,.70);
         const double Group=Fit(Field,Lens,Aspect,Neighbours,.89,.82);
@@ -165,9 +167,9 @@ FBattleDirectorPose Compose(const FField& Field,const FPass& Pass,double Aspect,
     // next piece of cover. In close combat preserve the opposing bank too.
     const auto Aim=FMath::Lerp(Base,Front.Centre(),Together*.89);
     const auto Lens=At(Aim,Yaw,Pitch,Distance,Fov);
-    const uint32 Core=1u<<Bank.Core;
-    const double Required=Fit(Field,Lens,Aspect,Core,.62,.60);
-    const double Both=Fit(Field,Lens,Aspect,Core|(1u<<Other.Core),.73,.65);
+    const int32 Core[]={Bank.Core,Other.Core};
+    const double Required=Fit(Field,Lens,Aspect,MakeArrayView(Core,1),.62,.60);
+    const double Both=Fit(Field,Lens,Aspect,Core,.73,.65);
     const double Group=Fit(Field,Lens,Aspect,Bank.Members,.86,.81);
     const double Range=FMath::Max(FMath::Clamp(Group,Required,Required*1.22),
         FMath::Lerp(Required,Both,Together));

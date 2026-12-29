@@ -56,14 +56,26 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
         // separately so a moving actor can intercept a real projectile.
         if(!bForecast)
         {
+            for(const auto& V:State.Vehicles)
+            {
+                const FVector Axis=V.HullAxis();
+                FVector A,B;
+                FMath::SegmentDistToSegmentSafe(Start,End,V.Centre()-Axis,V.Centre()+Axis,A,B);
+                const double R=V.Radius+P.Radius(),Gap=FVector::DistSquared(A,B);
+                if(Gap>=R*R)continue;
+                const double T=FMath::Max(0.,(FVector::Dist(Start,A)-FMath::Sqrt(R*R-Gap))/FMath::Max(.001,FVector::Dist(Start,End)));
+                if(T>=Part)continue;
+                Part=T;Normal=(FMath::Lerp(Start,End,T)-B).GetSafeNormal();Blocked=true;PushOut=0.;
+                if(Normal.IsNearlyZero())Normal=-P.Velocity.GetSafeNormal();
+            }
             for(const auto& U:State.Units)
             {
                 if(U.Id==P.Owner || !U.Active())continue;
                 const double Radius=P.Radius()+24.;
-                if(FVector::DistSquared2D(Start,U.Foot)>FMath::Square(Radius+FVector::Dist(Start,End)))continue;
+                if(FVector::DistSquared2D(Start,U.Foot)>FMath::Square(Radius+FVector::Dist(Start,End)+U.Body.Prone*92.+35.))continue;
                 FVector A,B;
-                FMath::SegmentDistToSegmentSafe(Start,End,U.Foot+FVector(0,0,25),
-                    U.Foot+FVector(0,0,U.HeadHeight()-8.),A,B);
+                FMath::SegmentDistToSegmentSafe(Start,End,U.Foot+FVector(0,0,25)-U.Body.Forward()*(U.Body.Prone*83.),
+                    U.Eye()-FVector(0,0,8.),A,B);
                 const double Gap=FVector::DistSquared(A,B);
                 if(Gap>=Radius*Radius)continue;
                 const double T=FMath::Max(0.,(FVector::Distance(A,Start)-FMath::Sqrt(Radius*Radius-Gap))/

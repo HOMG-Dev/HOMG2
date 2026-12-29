@@ -2,8 +2,7 @@
 
 bool ACombatBattleSimulation::CanCommand(int32 Id,int32 Side) const
 {
-    return !State.bDeploying && !State.bFinished && State.Units.IsValidIndex(Id) &&
-        State.Units[Id].Team==Side && State.Units[Id].Active();
+    return OwnsFighter(Id,Side,0);
 }
 
 bool ACombatBattleSimulation::InAttackArea(const FCombatOrder& Order,FVector Point) const
@@ -42,7 +41,11 @@ ECombatPlacement ACombatBattleSimulation::CheckOrderAnchor(ECombatOrder Kind,FVe
 ECombatPlacement ACombatBattleSimulation::IssueOrder(int32 Side,const TArray<int32>& Ids,
     ECombatOrder Kind,FVector Point)
 {
-    return FCombatOrderSystem{State,RoutesRef(),*this,bTrace}.IssueOrder(Side,Ids,Kind,Point);
+    const auto* Seat=State.Seats.FindByPredicate([Side](const auto& P){return P.Team==Side && P.Commander==0;});
+    if(!Seat)return ECombatPlacement::InvalidCommand;
+    TArray<int32> Recipients;
+    for(int32 Id:Ids)if(CanCommand(Id,Side))Recipients.AddUnique(Id);
+    return SubmitOrder(Side,0,State.Generation,Seat->Sequence+1,Recipients,Kind,Point);
 }
 
 ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& Ids,
@@ -50,8 +53,8 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
 {
     TArray<int32> Members;
     for(int32 Id:Ids)
-        if(Host.CanCommand(Id,Side))Members.AddUnique(Id);
-    if(Members.IsEmpty() || Members.Num()>FCombatRoster::SquadSize)return ECombatPlacement::NoGround;
+        if(State.Units.IsValidIndex(Id) && State.Units[Id].Active() && State.Units[Id].Team==Side)Members.AddUnique(Id);
+    if(Members.IsEmpty())return ECombatPlacement::NoGround;
     int32 Objective=INDEX_NONE;
     TArray<FVector> Slots;
     FVector Anchor=FVector::ZeroVector;
@@ -91,7 +94,7 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
         FVector Centre=FVector::ZeroVector;
         for(int32 Id:Members)Centre+=State.Units[Id].Foot;
         const double Bearing=(Centre/Members.Num()-Anchor).Rotation().Yaw;
-        for(int32 Ring=1; Ring<=4 && Slots.Num()<Members.Num();++Ring)
+        for(int32 Ring=1; Ring<=FMath::Max(4,Members.Num()/4) && Slots.Num()<Members.Num();++Ring)
         {
             const int32 Count=6*Ring;
             for(int32 I=0;I<Count && Slots.Num()<Members.Num();++I)
@@ -123,35 +126,47 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
         if(Slots.Num()!=Members.Num())return ECombatPlacement::Occupied;
     }
 
-    // Find the minimum total 2D travel assignment for this seven-person squad.
-    // Assign all recipients together, so a rejected group order changes nobody.
+    // Minimum cost matching with augmenting paths, O(n^3). Assign and validate
+    // every slot before applying the command, including cross-squad selections.
     Members.Sort();
     TArray<int32> Allocation;
     if(!Slots.IsEmpty())
     {
-        const int32 Count=1<<Members.Num();
-        TArray<double> Cost;
-        TArray<int32> Choice;
-        Cost.Init(TNumericLimits<double>::Max(),Count);
-        Choice.Init(INDEX_NONE,Count);
-        Cost[0]=0.;
-        for(int32 Mask=1;Mask<Count;++Mask)
+        const int32 N=Members.Num();
+        TArray<double> U,V;
+        TArray<int32> Matching,Prev;
+        U.Init(0.,N+1); V.Init(0.,N+1);
+        Matching.Init(0,N+1); Prev.Init(0,N+1);
+        for(int32 M=1;M<=N;++M)
         {
-            const int32 Member=FMath::CountBits64(uint64(Mask))-1;
-            for(int32 J=0;J<Slots.Num();++J)
+            Matching[0]=M;
+            int32 J=0;
+            TArray<double> MinCost;
+            MinCost.Init(TNumericLimits<double>::Max(),N+1);
+            TBitArray<> Used(false,N+1);
+            do
             {
-                if(!(Mask&(1<<J)))continue;
-                const double D=Cost[Mask^(1<<J)]+FVector::Dist2D(State.Units[Members[Member]].Foot,Slots[J]);
-                if(D<Cost[Mask]){Cost[Mask]=D;Choice[Mask]=J;}
-            }
+                Used[J]=true;
+                const int32 I=Matching[J];
+                const auto At=State.Units[Members[I-1]].Foot;
+                int32 Next=0;
+                double Step=TNumericLimits<double>::Max();
+                for(int K=1;K<=N;++K)if(!Used[K])
+                {
+                    const double Cost=FVector::Dist2D(At,Slots[K-1])-U[I]-V[K];
+                    if(Cost<MinCost[K]){MinCost[K]=Cost;Prev[K]=J;}
+                    if(MinCost[K]<Step){Step=MinCost[K];Next=K;}
+                }
+                if(!Next)return ECombatPlacement::OffRoute;
+                for(int K=0;K<=N;++K)
+                    if(Used[K]){U[Matching[K]]+=Step;V[K]-=Step;}
+                    else MinCost[K]-=Step;
+                J=Next;
+            }while(Matching[J]!=0);
+            while(J){Matching[J]=Matching[Prev[J]];J=Prev[J];}
         }
-        Allocation.SetNum(Members.Num());
-        int32 Mask=Count-1;
-        for(int32 J=Members.Num()-1;J>=0;--J)
-        {
-            Allocation[J]=Choice[Mask];
-            Mask^=1<<Allocation[J];
-        }
+        Allocation.SetNum(N);
+        for(int J=1;J<=N;++J)Allocation[Matching[J]-1]=J-1;
         for(int32 I=0;I<Members.Num();++I)
         {
             const auto& F=State.Units[Members[I]];
@@ -162,19 +177,23 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
                 return ECombatPlacement::OffRoute;
         }
     }
+    const uint64 TaskId=Kind==ECombatOrder::Auto?0:++State.NextTask;
     for(int32 I=0;I<Members.Num();++I)
     {
         auto& F=State.Units[Members[I]];
         if(Kind==ECombatOrder::Auto)
         {
-            Host.CancelRocketStrike(Side,F.Id);
+            Host.ClearStrike(F);
             if(!F.Order.Active())continue;
         }
         F.Order={Kind,Anchor,Slots.IsEmpty()?FVector::ZeroVector:Slots[Allocation[I]],Objective};
+        F.Order.Task=TaskId;
+        F.Assignment={};
+        F.Mind.NextThink=0;
         F.bOverwatch=false;
         F.SearchUntil=0;
         // Do not tear down the path or pose of an in-flight throw, burst or evacuation.
-        if(State.Squads[F.Team].Helper!=F.Id && !F.Throwing() && !F.Exposing()
+        if(State.Squads[F.Squad].Helper!=F.Id && !F.Throwing() && !F.Exposing()
             && F.Action!=ECombatAction::Retract && F.Action!=ECombatAction::Bandage && F.Action!=ECombatAction::Reload)
         {
             // Reissuing an order must not evict someone from a firing position

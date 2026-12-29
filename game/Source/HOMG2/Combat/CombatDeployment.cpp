@@ -26,6 +26,8 @@ ECombatPlacement ACombatBattleSimulation::CheckDeployment(int32 Id, FVector Hit,
     if(!State.bDeploying || !State.Units.IsValidIndex(Id) || Hit.ContainsNaN())return ECombatPlacement::NoGround;
     const ECombatPlacement Surface=CheckGround(Hit,Foot);
     if(Surface!=ECombatPlacement::Clear)return Surface;
+    for(const auto& V:State.Vehicles)
+        if(FVector::DistSquared2D(V.Foot,Foot)<FMath::Square(158.))return ECombatPlacement::Occupied;
     for(const auto& F:State.Units)
         if(F.Id!=Id && FVector::DistSquared2D(F.Foot,Foot)<FMath::Square(150.))
             return ECombatPlacement::Occupied;

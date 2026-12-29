@@ -18,10 +18,13 @@ void ACombatBattleSimulation::DownFighter(FCombatFighter& F,FVector Source)
 void FCombatWeaponSystem::DownFighter(FCombatFighter& F,FVector Source)
 {
     F.Order={};
+    F.Assignment={};
+    F.Mind.EvadeUntil=F.Mind.DiveUntil=F.Mind.ProneUntil=0;
+    F.Body.Weapon=EWeaponPosture::Ready;
     if(Trace && F.Strike.Active())UE_LOG(LogCombat,Display,TEXT("strike_cancel %.3f %d"),State.Time,F.Id);
     F.Strike={};
-    auto& Q=State.Squads[F.Team];
-    if(Q.Helper==F.Id) Host.CancelRescue(F.Team,TEXT("helper_down"));
+    auto& Q=State.Squads[F.Squad];
+    if(Q.Helper==F.Id) Host.CancelRescue(F.Squad,TEXT("helper_down"));
     Host.CancelThrow(F,TEXT("down"));
     F.WoundSource=Source;
     F.FailedHelper=F.FailedShelter=INDEX_NONE;
@@ -41,14 +44,14 @@ void FCombatWeaponSystem::DownFighter(FCombatFighter& F,FVector Source)
     Host.SetAction(F,F.bDead?EA::Lost:EA::Wounded);
 }
 
-void ACombatBattleSimulation::CancelRescue(int Side,const TCHAR* Reason)
+void ACombatBattleSimulation::CancelRescue(int SquadId,const TCHAR* Reason)
 {
-    FCombatRescueSystem{State,RoutesRef(),*this,Witnesses,bTrace}.CancelRescue(Side,Reason);
+    FCombatRescueSystem{State,RoutesRef(),*this,Witnesses,bTrace}.CancelRescue(SquadId,Reason);
 }
 
-void FCombatRescueSystem::CancelRescue(int Side,const TCHAR* Reason)
+void FCombatRescueSystem::CancelRescue(int SquadId,const TCHAR* Reason)
 {
-    auto& Q=State.Squads[Side];
+    auto& Q=State.Squads[SquadId];
     if(Q.Helper<0)return;
     auto& H=State.Units[Q.Helper];
     auto& D=State.Units[Q.Casualty];
@@ -69,50 +72,50 @@ void FCombatRescueSystem::CancelRescue(int Side,const TCHAR* Reason)
     Q.Evac={};
 }
 
-void ACombatBattleSimulation::AssignRescue(int Side)
+void ACombatBattleSimulation::AssignRescue(int SquadId)
 {
-    const auto& Q=State.Squads[Side];
+    const auto& Q=State.Squads[SquadId];
     // Follow the fallen torso, not the point where the standing soldier was hit.
     // Once pulling starts, the walked path is the handle target, not a teleport.
     if(!State.bFastForward)
     {
         for(auto& D:State.Units)
         {
-            if(D.Team!=Side || D.Action!=EA::Wounded || !Figures[D.Id]->IsRagdoll() ||
+            if(D.Squad!=SquadId || D.Action!=EA::Wounded || !Figures[D.Id]->IsRagdoll() ||
                (Q.Casualty==D.Id && Q.Evac.Slot>=0))continue;
             const FVector Rest=RoutesRef().Ground(Figures[D.Id]->DragAnchor());
             if(Gap(Rest,D.Foot)>5. && RoutesRef().CanPass(D.Foot,Rest))D.Foot=Rest;
         }
     }
-    FCombatRescueSystem{State,RoutesRef(),*this,Witnesses,bTrace}.AssignRescue(Side);
+    FCombatRescueSystem{State,RoutesRef(),*this,Witnesses,bTrace}.AssignRescue(SquadId);
 }
 
-void FCombatRescueSystem::AssignRescue(int Side)
+void FCombatRescueSystem::AssignRescue(int SquadId)
 {
-    auto& Q=State.Squads[Side];
+    auto& Q=State.Squads[SquadId];
     if(Q.Helper>=0)
     {
         const auto& H=State.Units[Q.Helper];
         const auto& D=State.Units[Q.Casualty];
-        if(!H.Active() || D.Active() || D.bDead)CancelRescue(Side,TEXT("unavailable"));
+        if(!H.Active() || D.Active() || D.bDead)CancelRescue(SquadId,TEXT("unavailable"));
         else if(H.Suppression>82 || H.Stamina<4 || H.Health<16 ||
-           (H.Pressure.Pinned(State.Time) && H.Action!=EA::Drag && H.Action!=EA::Aid))CancelRescue(Side,TEXT("pinned"));
-        else if(State.Time-Q.Evac.LastProgress>3.f && H.Action!=EA::Aid)CancelRescue(Side,TEXT("stuck"));
+           (H.Pressure.Pinned(State.Time) && H.Action!=EA::Drag && H.Action!=EA::Aid))CancelRescue(SquadId,TEXT("pinned"));
+        else if(State.Time-Q.Evac.LastProgress>3.f && H.Action!=EA::Aid)CancelRescue(SquadId,TEXT("stuck"));
         else return;
     }
-    if(Host.CountActive(Side)<2)return;
+    if(Host.CountActive(Q.Team)<2)return;
     double Best=3000.;
     for(const auto& D:State.Units)
     {
-        if(D.Team!=Side || D.Active() || D.bDead || State.Time<D.RetryRescueAt ||
+        if(D.Squad!=SquadId || D.Active() || D.bDead || State.Time<D.RetryRescueAt ||
            State.Time-D.DownAt>State.Rules.RescueWindow-State.Rules.TreatmentSeconds-.6f)continue;
         for(const auto& H:State.Units)
         {
-            if(H.Team!=Side || !H.Active() || H.Health<29 || H.Suppression>62 ||
+            if(H.Squad!=SquadId || !H.Active() || H.Health<29 || H.Suppression>62 ||
                H.Pressure.Pinned(State.Time) || State.Time-H.LastIncoming<1.4f ||
                H.Stamina<14 || H.Action==EA::Reload || H.Action==EA::Bandage ||
                H.Exposing() || H.Throwing() || H.Action==EA::Retract || State.Time<H.StopUntil)continue;
-            const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Kit.IsHeavy()?380.:0.)+(H.Lane!=D.Lane?420.:0.)
+            const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Kit.IsHeavy()?380.:H.Kit.Role==ECombatRole::Medic?-760.:0.)+(H.Lane!=D.Lane?420.:0.)
                 +(D.FailedHelper==H.Id && State.Time<D.RetryShelterAt?720.:0.);
             if(Cost<Best){Best=Cost;Q.Helper=H.Id;Q.Casualty=D.Id;}
         }
@@ -131,7 +134,7 @@ void FCombatRescueSystem::AssignRescue(int Side)
 
 bool FCombatRescueSystem::SelectEvacuationRoute(FCombatFighter& H,FCombatFighter& D)
 {
-    auto& E=State.Squads[H.Team].Evac;
+    auto& E=State.Squads[H.Squad].Evac;
     // The attacker position is frozen at the hit. No tracking through solid walls.
     const double Budget=FMath::Min(1840.,(State.Rules.RescueWindow-(State.Time-D.DownAt)-State.Rules.TreatmentSeconds-1.6)*State.Rules.DragSpeed);
     struct FSpot {int32 Slot; FVector Medic; double Cost;};
@@ -197,7 +200,7 @@ bool FCombatRescueSystem::SelectEvacuationRoute(FCombatFighter& H,FCombatFighter
 
 bool FCombatRescueSystem::SafeForAid(const FCombatFighter& H,const FCombatFighter& D) const
 {
-    const auto& E=State.Squads[H.Team].Evac;
+    const auto& E=State.Squads[H.Squad].Evac;
     if(E.Slot<0 || E.Dropped<0.f || E.Distance<85. || D.Active() || D.bDead ||
        Gap(H.Foot,E.MedicSpot)>8. || Gap(D.Foot,E.PatientSpot)>8. ||
        Routes.Road(H.Foot) || Routes.Road(D.Foot) ||
@@ -215,7 +218,7 @@ bool ACombatBattleSimulation::Rescue(FCombatFighter& H)
 
 bool FCombatRescueSystem::Rescue(FCombatFighter& H)
 {
-    auto& Q=State.Squads[H.Team];
+    auto& Q=State.Squads[H.Squad];
     if(Q.Casualty<0)return false;
     auto& D=State.Units[Q.Casualty];
     auto& E=Q.Evac;
@@ -226,7 +229,7 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
            Routes.Sees(UpAt(H.Foot,89.),UpAt(D.Foot,42.)))
         {
             if(SelectEvacuationRoute(H,D))return true;
-            CancelRescue(H.Team,TEXT("no_shelter"));
+            CancelRescue(H.Squad,TEXT("no_shelter"));
             D.RetryRescueAt=State.Time+3.f;
             return false;
         }
@@ -234,7 +237,7 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
         if(H.Action!=EA::Rescue || State.Time>=H.NextPlan || !H.HasRoute())
             if(!Host.AssignPath(H,D.Foot,true))
             {
-                CancelRescue(H.Team,TEXT("unreachable"));
+                CancelRescue(H.Squad,TEXT("unreachable"));
                 return false;
             }
         if(H.Moving())E.LastProgress=State.Time;
@@ -245,14 +248,14 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
     {
         if(Gap(H.Foot,E.Pickup)>21.)
         {
-            if(!H.HasRoute())CancelRescue(H.Team,TEXT("pickup_blocked"));
+            if(!H.HasRoute())CancelRescue(H.Squad,TEXT("pickup_blocked"));
             return true;
         }
         if(!Routes.CanPass(H.Foot,D.Foot) || Gap(H.Foot,D.Foot)>96. ||
            !Host.WithinGrip(H,D) ||
            !Host.AssignPath(H,E.PatientSpot,true) || Gap(H.Path.Last(),E.PatientSpot)>4.)
         {
-            CancelRescue(H.Team,TEXT("lost_grip"));
+            CancelRescue(H.Squad,TEXT("lost_grip"));
             return true;
         }
         H.Path.Add(E.MedicSpot);
@@ -272,7 +275,7 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
     if(!SafeForAid(H,D))
     {
         H.AidTime=0;
-        if(H.Action==EA::Aid || State.Time-E.Dropped>1.4f)CancelRescue(H.Team,TEXT("unsafe"));
+        if(H.Action==EA::Aid || State.Time-E.Dropped>1.4f)CancelRescue(H.Squad,TEXT("unsafe"));
         return true;
     }
     if(H.Action!=EA::Aid)
@@ -284,13 +287,16 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
             Routes.Sheltered(H.Foot,E.Threat),Routes.Sheltered(D.Foot,E.Threat),D.Foot.X*.01,D.Foot.Y*.01);
     }
     H.AidTime=State.Time-H.LastAction;
-    if(H.AidTime+.001f>=State.Rules.TreatmentSeconds)
+    if(H.AidTime+.001f>=State.Rules.TreatmentSeconds*H.Mind.TreatmentScale)
     {
         D.Health=46;D.Suppression=24;D.Organisation=55;D.Stamina=48;
         D.NextPlan=0;D.LastHelped=State.Time;D.bDressing=false;
         D.StopUntil=State.Time+1.05f;D.NextShot=State.Time+1.05f;
         D.Move=FVector::ZeroVector;
         D.Crouch=1.f;
+        D.Body=FCombatBody{}; D.Body.PreviousYaw=D.Body.Yaw=D.Team?180.f:0.f;
+        D.Mind.bVisible=false;D.Mind.NextThink=State.Time;
+        D.Target=INDEX_NONE; D.Seen={}; D.CloseContact={};
         D.AimPoint=E.Threat;
         Host.SetAction(D,EA::Recover);
         H.NextPlan=0;H.AidTime=0;++H.Rescues;
@@ -305,7 +311,7 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
 
 void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
 {
-    auto& Q=State.Squads[H.Team];
+    auto& Q=State.Squads[H.Squad];
     auto& E=Q.Evac;
     H.Move=FVector::ZeroVector;
     if(Q.Helper!=H.Id || Q.Casualty<0 || E.Slot<0){SetAction(H,EA::Look);return;}
@@ -358,7 +364,7 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
         const FVector To=E.Trail[0]-D.Foot;
         const bool Reached=To.Size2D()<=Advance+.001;
         const FVector Next=Reached?E.Trail[0]:RoutesRef().Ground(D.Foot+To.GetSafeNormal2D()*Advance);
-        if(!RoutesRef().CanPass(D.Foot,Next)){CancelRescue(H.Team,TEXT("blocked"));return;}
+        if(!RoutesRef().CanPass(D.Foot,Next)){CancelRescue(H.Squad,TEXT("blocked"));return;}
         const double Moved=Gap(D.Foot,Next);
         D.Move+=(Next-D.Foot)/Dt;
         D.Foot=Next;
@@ -378,7 +384,7 @@ bool ACombatBattleSimulation::WithinGrip(const FCombatFighter& H,const FCombatFi
 
 bool ACombatBattleSimulation::CheckReleasedBody(const FCombatFighter& H,const FCombatFighter& D) const
 {
-    const auto& E=State.Squads[H.Team].Evac;
+    const auto& E=State.Squads[H.Squad].Evac;
     // The fixed-clock audit has no physics frames. In play also check the actual released body.
     if(!State.bFastForward)
     {

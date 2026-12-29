@@ -70,7 +70,7 @@ ERocketCheck ACombatBattleSimulation::RefreshStrikeLane(FCombatFighter& F)
         // The order has lost its actual surface. A temporary obstruction or
         // danger keeps the assignment alive, even when it stops a windup.
         F.Strike.LastWallLost=State.Time;
-        CancelRocketStrike(F.Team,F.Id);
+        ClearStrike(F);
     }
     return F.Strike.Lane;
 }
@@ -169,6 +169,12 @@ void ACombatBattleSimulation::SampleRocketReach(int32 Id,int32 Samples,TArray<FV
 FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const TArray<int32>& Ids,
     FVector Point,FVector WallNormal) const
 {
+    return ChooseRocketeer(Side,0,Ids,Point,WallNormal);
+}
+
+FCombatRocketChoice ACombatBattleSimulation::ChooseRocketeer(int32 Side,int32 Commander,const TArray<int32>& Ids,
+    FVector Point,FVector WallNormal) const
+{
     FCombatRocketChoice Best;
     if(!RouteProvider || Point.ContainsNaN() || WallNormal.ContainsNaN())return {ERocketCheck::NoGround};
     WallNormal=WallNormal.GetSafeNormal();
@@ -177,7 +183,7 @@ FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const 
     double BestCost=MAX_dbl;
     for(int32 Id:Ids)
     {
-        if(!CanCommand(Id,Side))continue;
+        if(!OwnsFighter(Id,Side,Commander))continue;
         const auto& F=State.Units[Id];
         if(!F.Kit.IsHeavy())continue;
         // The toolbar treats a group with a pending assignment as cancel-only.
@@ -201,7 +207,11 @@ FCombatRocketChoice ACombatBattleSimulation::CheckRocketStrike(int32 Side,const 
 FCombatRocketChoice ACombatBattleSimulation::IssueRocketStrike(int32 Side,const TArray<int32>& Ids,
     FVector Point,FVector WallNormal)
 {
-    const auto Choice=CheckRocketStrike(Side,Ids,Point,WallNormal);
+    return AssignRocket(CheckRocketStrike(Side,Ids,Point,WallNormal),Point);
+}
+
+FCombatRocketChoice ACombatBattleSimulation::AssignRocket(const FCombatRocketChoice& Choice,FVector Point)
+{
     if(Choice.Valid())
     {
         auto& F=State.Units[Choice.Shooter];
@@ -220,8 +230,12 @@ FCombatRocketChoice ACombatBattleSimulation::IssueRocketStrike(int32 Side,const 
 
 void ACombatBattleSimulation::CancelRocketStrike(int32 Side,int32 Id)
 {
-    if(!CanCommand(Id,Side))return;
-    auto& F=State.Units[Id];
+    if(CanCommand(Id,Side))ClearStrike(State.Units[Id]);
+}
+
+void ACombatBattleSimulation::ClearStrike(FCombatFighter& F)
+{
+    const int32 Id=F.Id;
     if(!F.Strike.Active())return;
     F.Strike.Target.Reset();
     if(F.Pending.Owner==Id && F.Pending.IsPlayerStrike())AbortPreparation(F,TEXT("player_cancel"));
@@ -231,7 +245,7 @@ void ACombatBattleSimulation::CancelRocketStrike(int32 Side,int32 Id)
 bool ACombatBattleSimulation::RocketPositionSafe(const FCombatFighter& F) const
 {
     using EA=ECombatAction;
-    const auto& Q=State.Squads[F.Team];
+    const auto& Q=State.Squads[F.Squad];
     if(!F.Active() || F.bDressing || F.Health<22.f || F.Suppression>38.f || F.Stamina<19.f ||
        F.Organisation<25.f || F.Pressure.Pinned(State.Time) || State.Time-F.LastIncoming<.65f ||
        F.bCQBSearch || Q.Helper==F.Id || Q.bWithdrawing || State.Time<F.RetreatUntil ||

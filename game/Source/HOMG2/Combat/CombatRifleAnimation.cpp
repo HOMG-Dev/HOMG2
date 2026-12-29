@@ -20,7 +20,7 @@ struct FFootPlant
     FVector Adjustment(const FRiflePose& Frame,FVector Toe,FVector Ankle)
     {
         const FVector Pos=Frame.MeshToWorld.TransformPosition(Toe);
-        const bool Stance=Frame.SpeedAlpha>.85f && Frame.Crouch<.65f && Frame.Recovery<=0.f;
+        const bool Stance=Frame.SpeedAlpha>.85f && Frame.Crouch<.65f && Frame.Prone<.05f && Frame.Recovery<=0.f;
         const FVector Root=Frame.MeshToWorld.GetLocation();
         const bool Teleport=FVector::DistSquared(Root,LastRoot)>72.*72.;
         LastRoot=Root;
@@ -306,6 +306,163 @@ void ApplyThrowPose(FCompactPose& Local,const FRiflePose& Frame)
     FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(MoveTemp(Pose),Local);
 }
 
+// Layered on the in-place rifle animation. Manny's component +Y is forward,
+// -X is the soldier's right. Bone lengths always come from the sampled pose.
+void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
+{
+    const double Flat=FMath::SmoothStep(0.,1.,double(Frame.Prone));
+    const double Raise=FMath::SmoothStep(0.,1.,double(Frame.Lift));
+    const double Duck=Frame.Fold*(1.-Flat);
+    const double Side=Frame.Lean*(1.-Flat);
+    const double Startle=Frame.Flinch*(1.-Flat);
+    if(Flat+Raise+Duck+FMath::Abs(Side)+Startle+Frame.Brace+FMath::Abs(Frame.Pitch)<.001)return;
+    if(Frame.Reach>.01f || Frame.Toss>.0f || Frame.Dressing>0 || Frame.LaunchPitch>0)return;
+    const auto& Bones=Local.GetBoneContainer();
+    auto Index=[&](FName Name)
+    {
+        const int32 Mesh=Bones.GetPoseBoneIndexForBoneName(Name);
+        return Mesh<0?FCompactPoseBoneIndex(INDEX_NONE):Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Mesh));
+    };
+    const auto Hip=Index(TEXT("pelvis")),Chest=Index(TEXT("spine_01")),Mid=Index(TEXT("spine_03"));
+    const auto Neck=Index(TEXT("neck_01")),Head=Index(TEXT("head"));
+    const FCompactPoseBoneIndex Limbs[][3]={
+        {Index(TEXT("upperarm_l")),Index(TEXT("lowerarm_l")),Index(TEXT("hand_l"))},
+        {Index(TEXT("upperarm_r")),Index(TEXT("lowerarm_r")),Index(TEXT("hand_r"))},
+        {Index(TEXT("thigh_l")),Index(TEXT("calf_l")),Index(TEXT("foot_l"))},
+        {Index(TEXT("thigh_r")),Index(TEXT("calf_r")),Index(TEXT("foot_r"))}};
+    for(auto I:{Hip,Chest,Mid,Neck,Head})if(I.GetInt()<0)return;
+    for(const auto& Limb:Limbs)for(auto I:Limb)if(I.GetInt()<0)return;
+    FCSPose<FCompactPose> Original,Pose;
+    Original.InitPose(Local);
+    Pose.InitPose(Local);
+    auto Rot=[](FVector Axis,double Angle){return FQuat(Axis,FMath::DegreesToRadians(Angle));};
+    const auto X=FVector::ForwardVector,Y=FVector::RightVector,Z=FVector::UpVector;
+    auto Turn=[&](FCompactPoseBoneIndex Bone,FQuat Q)
+    {
+        auto Part=Pose.GetComponentSpaceTransform(Bone);
+        Part.SetRotation((Q*Part.GetRotation()).GetNormalized());
+        Pose.SetComponentSpaceTransform(Bone,Part);
+    };
+    const double Cycle=2.*PI*Frame.CrawlCycle;
+    const double Crawl=Flat*Frame.Crawl;
+    const double Pull=FMath::Sin(Cycle)*Crawl;
+    const FVector Travel=Frame.CrawlDirection.GetSafeNormal2D();
+    const double Strafe=Travel.X*Crawl;
+    const double Halfway=4.*Flat*(1.-Flat);
+    const FQuat Terrain=FQuat(X,Frame.Slope*Flat)*FQuat(Y,Frame.Roll*Flat);
+    const double Pitch=Frame.Pitch;
+    if(Flat>.0001)
+    {
+        auto Pelvis=Pose.GetComponentSpaceTransform(Hip);
+        const FVector OnGround=Terrain.RotateVector(FVector(3.*Pull-4.*Strafe,-24.+3.*FMath::Abs(Pull),
+            17.5+1.8*FMath::Abs(Pull)));
+        FVector Base=FMath::Lerp(Pelvis.GetLocation(),OnGround,Flat);
+        Base.Y-=Halfway*(Frame.bDiving?3.:16.); Base.Z-=Halfway*6.;
+        Pelvis.SetTranslation(Base);
+        Pelvis.SetRotation((Terrain*Rot(Z,6.*Pull-9.*Strafe)*Rot(X,-84.*Flat)*Pelvis.GetRotation()).GetNormalized());
+        Pose.SetComponentSpaceTransform(Hip,Pelvis);
+    }
+    Turn(Chest,Rot(Y,-Side*13.)*Rot(X,5.*Flat-20.*Duck-8.*Startle-7.*Raise-22.*Halfway));
+    Turn(Mid,Rot(Z,3.*Side+2.*Startle+7.*Strafe)*Rot(Y,-Side*9.-Pull*4.)*
+        Rot(X,8.*Flat-6.*Duck+Pitch*.62-Frame.Brace*3.));
+    Turn(Neck,Rot(Y,Side*8.)*Rot(X,Flat*32.+11.*Duck+7.*Halfway-7.*Raise));
+    Turn(Head,Rot(X,Flat*19.+7.*Duck-8.*Startle+3.*Raise));
+    auto Solve=[&](int Limb,FVector Target,FVector Pole,FQuat Orientation,double Alpha)
+    {
+        const auto& Id=Limbs[Limb];
+        auto Upper=Pose.GetComponentSpaceTransform(Id[0]);
+        auto Lower=Pose.GetComponentSpaceTransform(Id[1]);
+        auto End=Pose.GetComponentSpaceTransform(Id[2]);
+        const FVector A=Upper.GetLocation(),B=Lower.GetLocation(),C=End.GetLocation();
+        const FVector U=B-A,V=C-B;
+        const double L=U.Size(),R=V.Size();
+        if(L<1. || R<1.)return;
+        const FVector Reach=FMath::Lerp(C,Target,Alpha)-A;
+        const FVector Axis=Reach.GetSafeNormal();
+        if(Axis.IsNearlyZero())return;
+        const double D=FMath::Clamp(Reach.Size(),FMath::Abs(L-R)+.3,L+R-.35);
+        const double T=(L*L-R*R+D*D)/(2.*D);
+        const auto OldPole=FVector::VectorPlaneProject(U,(C-A).GetSafeNormal()).GetSafeNormal();
+        FVector Bend=FVector::VectorPlaneProject(FMath::Lerp(OldPole,Pole,Alpha),Axis).GetSafeNormal();
+        if(Bend.IsNearlyZero())Bend=FVector::CrossProduct(Axis,Y).GetSafeNormal();
+        if(Bend.IsNearlyZero())return;
+        const FVector Joint=A+T*Axis+FMath::Sqrt(FMath::Max(0.,L*L-T*T))*Bend;
+        const FVector Tip=A+D*Axis;
+        Upper.SetRotation((FQuat::FindBetweenVectors(U,Joint-A)*Upper.GetRotation()).GetNormalized());
+        Lower.SetTranslation(Joint);
+        Lower.SetRotation((FQuat::FindBetweenVectors(V,Tip-Joint)*Lower.GetRotation()).GetNormalized());
+        End.SetLocation(Tip);
+        End.SetRotation(FQuat::Slerp(End.GetRotation(),Orientation,Alpha).GetNormalized());
+        Pose.SetComponentSpaceTransform(Id[0],Upper);
+        Pose.SetComponentSpaceTransform(Id[1],Lower);
+        Pose.SetComponentSpaceTransform(Id[2],End);
+    };
+    const auto OldGrip=Original.GetComponentSpaceTransform(Limbs[1][2]).GetTranslation();
+    const double AimWeight=FMath::Max3(Flat,Raise,FMath::Max(Duck,FMath::Abs(Side)));
+    const double Arm=FMath::Max(AimWeight,FMath::Max(Halfway,Frame.Brace*.64));
+    if(Arm>.001)
+    {
+        const bool Corner=FMath::Abs(Frame.Side)>.5;
+        const double Lateral=Corner?-Frame.Side*Raise:0.;
+        const FQuat Bore=Rot(X,Pitch+2.*Duck-2.*Raise)*Rot(Y,5.*Side+Lateral*22.);
+        const FVector Shoulder=Pose.GetComponentSpaceTransform(Limbs[1][0]).GetLocation();
+        const FVector GripUp=Corner?FVector(Lateral*45.,26.,109.):FVector(-8.,13.,139.);
+        const FVector GripProne=Terrain.RotateVector(FVector(-11.+3.*Pull,51.+3.*Pull,28.+2.*FMath::Abs(Pull)));
+        FVector Grip=Shoulder+FVector(7.,22.,-7.);
+        Grip=FMath::Lerp(Grip,GripUp,Raise);
+        Grip=FMath::Lerp(Grip,GripProne,Flat);
+        Grip.Y+=Halfway*10.;
+        Grip.Z-=Halfway*6.;
+        // Project one common rigid grip into the intersection of both arm
+        // reaches. Independent clamping pulls the support hand off the stock.
+        for(int Pass=0;Pass<3;++Pass)for(int I=0;I<2;++I)
+        {
+            if(!I && Crawl>.4)continue;
+            const FVector Base=Pose.GetComponentSpaceTransform(Limbs[I][0]).GetLocation();
+            const double Reach=Local[Limbs[I][1]].GetLocation().Size()+Local[Limbs[I][2]].GetLocation().Size()-1.;
+            const auto Wrist=Original.GetComponentSpaceTransform(Limbs[I][2]).GetLocation();
+            const FVector Delta=Grip+Bore.RotateVector(Wrist-OldGrip)-Base;
+            Grip+=Delta.GetClampedToMaxSize(Reach)-Delta;
+        }
+        for(int I=0;I<2;++I)
+        {
+            const auto Wrist=Original.GetComponentSpaceTransform(Limbs[I][2]);
+            const double Sign=I?-1.:1.;
+            FVector Goal=Grip+Bore.RotateVector(Wrist.GetLocation()-OldGrip);
+            if(I==0 && Crawl>0.)
+            {
+                // Plant the palm for the pull and lift it only on recovery.
+                const FVector Plant=FVector(23.,64.,8.+7.*FMath::Max(0.,FMath::Cos(Cycle)))+
+                    Travel*(15.*FMath::Sin(Cycle));
+                Goal=FMath::Lerp(Goal,Terrain.RotateVector(Plant),Crawl);
+            }
+            FVector Pole(Sign*(.62+Flat*.55),-.5+.4*Flat,-.96);
+            if(Raise>.001)Pole=FMath::Lerp(Pole,FVector(Sign*.85,.7,-.82),Raise);
+            Solve(I,Goal,Pole,Bore*Wrist.GetRotation(),Arm);
+        }
+    }
+    if(Flat>.001)
+    {
+        for(int I=0;I<2;++I)
+        {
+            const int Limb=I+2;
+            const double Sign=I?-1.:1.;
+            const double Step=FMath::Max(0.,Sign*Pull);
+            const auto Foot=Original.GetComponentSpaceTransform(Limbs[Limb][2]);
+            const double Swing=-Sign*Pull;
+            const FVector Rest=Terrain.RotateVector(FVector(Sign*(20.+Step*11.),-109.+Step*14.+Crawl*6.,
+                (I?8.:16.)+Step*4.)+Travel*(Swing*14.));
+            const FVector Goal=FMath::Lerp(Foot.GetLocation(),Rest,Flat)+FVector(0.,-25.*Halfway,Halfway*3.);
+            const FQuat Shoe=Terrain*Rot(Z,Sign*24.)*Rot(X,-77.)*Foot.GetRotation();
+            // Pin toes during descent, then open the knees and alternate the
+            // supporting leg with the opposite elbow during a crawl.
+            const FVector Pole=FMath::Lerp(FVector(Sign*.35,1.,0.),FVector(Sign*(.95+Step),.05,-.31),Flat);
+            Solve(Limb,Goal,Pole,FQuat::Slerp(Foot.GetRotation(),Shoe,Flat),1.);
+        }
+    }
+    FCSPose<FCompactPose>::ConvertComponentPosesToLocalPoses(MoveTemp(Pose),Local);
+}
+
 struct FRifleProxy final : public FAnimInstanceProxy
 {
     FRiflePose Frame;
@@ -340,9 +497,10 @@ struct FRifleProxy final : public FAnimInstanceProxy
                 FAnimationRuntime::BlendTwoPosesTogetherInPlace(Result,Source,1.f-Weight);
         };
         Sample(Frame.Idle, Frame.IdleTime,1.f);
-        const float Current=Frame.SpeedAlpha*FMath::SmoothStep(0.f,1.f,Frame.StrideBlend);
+        const float StrideAlpha=Frame.SpeedAlpha*(1.f-Frame.Prone);
+        const float Current=StrideAlpha*FMath::SmoothStep(0.f,1.f,Frame.StrideBlend);
         if(Frame.PreviousStride && Current<.999f)
-            Sample(Frame.PreviousStride,Frame.PreviousTime,(Frame.SpeedAlpha-Current)/(1.f-Current));
+            Sample(Frame.PreviousStride,Frame.PreviousTime,(StrideAlpha-Current)/(1.f-Current));
         Sample(Frame.Stride,Frame.StrideTime,Current);
         Sample(Frame.Action,Frame.ActionTime,Frame.ActionAlpha);
         Sample(Frame.Recoil,Frame.FireTime,1.f);
@@ -350,6 +508,7 @@ struct FRifleProxy final : public FAnimInstanceProxy
         // The simulation owns displacement. Never add animation root translation twice.
         Output.Pose[FCompactPoseBoneIndex(0)].SetTranslation(FVector::ZeroVector);
         ApplyLegPose(Output.Pose,Frame,Feet);
+        ApplyCombatPose(Output.Pose,Frame);
         ApplyRescuePose(Output.Pose,Frame);
         ApplyDressingPose(Output.Pose,Frame.Dressing);
         ApplyThrowPose(Output.Pose,Frame);

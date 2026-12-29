@@ -164,6 +164,11 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
 {
     // IsInputKeyDown is updated at the end of the input pass. Modifier
     // changes and a mouse press in the same frame need the actual event order.
+    if(P.Key==EKeys::LeftControl || P.Key==EKeys::RightControl)
+    {
+        (P.Key==EKeys::LeftControl?Orders.bControlLeft:Orders.bControlRight)=P.Event!=IE_Released;
+        return false;
+    }
     if(P.Key==EKeys::LeftShift || P.Key==EKeys::RightShift)
     {
         (P.Key==EKeys::LeftShift?Orders.bShiftLeft:Orders.bShiftRight)=P.Event!=IE_Released;
@@ -200,14 +205,15 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
                 return true;
             }
             Orders.OrbitMotion=0;
-            Orders.bRight=!Orders.Selected.IsEmpty() && GetMousePosition(Orders.RightAt.X,Orders.RightAt.Y)
+            Orders.bRight=!Orders.Selected.IsEmpty() && ReadPointer(Orders.RightAt)
                 && !View->Pick(Orders.RightAt).IsPanel();
             Orders.RightArea.Reset();
             if(Orders.bRight)
             {
                 const auto Hit=View->Pick(Orders.RightAt);
                 if(Hit.Control==EDeploymentControl::Objective ||
-                   (Hit.IsUnit() && B->CanCommand(Hit.Id,1-Orders.Team)))
+                   (Hit.IsUnit() && B->View().Units.IsValidIndex(Hit.Id) &&
+                    B->View().Units[Hit.Id].Team!=Orders.Team && B->View().Units[Hit.Id].Active()))
                 {
                     FVector Point;
                     if(ResolveOrderTarget(*B,Orders.RightAt,Hit,ECombatOrder::Attack,Point)==ECombatPlacement::Clear)
@@ -227,10 +233,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
         return false; // Existing camera owns the right button and axis events.
     }
     if(bOrbit)return true;
-    int32 Width,Height;
-    GetViewportSize(Width,Height);
-    if(!GetMousePosition(Orders.Pointer.X,Orders.Pointer.Y) || Orders.Pointer.X<0 ||
-       Orders.Pointer.Y<0 || Orders.Pointer.X>=Width || Orders.Pointer.Y>=Height)
+    if(!ReadPointer(Orders.Pointer))
     {
         CancelOrderGesture();
         return true;
@@ -241,6 +244,7 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
         Orders.bLeft=true;
         Orders.Start=Orders.Pointer;
         Orders.bAdd=Orders.bShiftLeft || Orders.bShiftRight;
+        Orders.bWholeSquad=Orders.bControlLeft || Orders.bControlRight;
         Orders.Pressed=Hit;
         if(auto* Viewport=GetWorld()->GetGameViewport())Viewport->SetHideCursorDuringCapture(false);
         return true;
@@ -270,7 +274,13 @@ bool ASnowfordController::HandleOrderInput(const FInputKeyEventArgs& P)
         }
         else if(Hit.IsUnit() && B->CanCommand(Hit.Id,Orders.Team))
         {
-            if(Orders.bAdd && Orders.Selected.Contains(Hit.Id))Orders.Selected.Remove(Hit.Id);
+            if(Orders.bWholeSquad)
+            {
+                const int32 Squad=B->View().Units[Hit.Id].Squad;
+                for(const auto& F:B->View().Units)
+                    if(F.Squad==Squad && B->CanCommand(F.Id,Orders.Team))Orders.Selected.AddUnique(F.Id);
+            }
+            else if(Orders.bAdd && Orders.Selected.Contains(Hit.Id))Orders.Selected.Remove(Hit.Id);
             else Orders.Selected.AddUnique(Hit.Id);
         }
         Orders.Selected.Sort();
@@ -293,10 +303,7 @@ void ASnowfordController::TickOrders(float Dt)
     Orders.Selected.RemoveAll([&](int32 Id){return !B->CanCommand(Id,Orders.Team);});
     if((Orders.Targeting() && Orders.Selected.IsEmpty()) || (Orders.TargetingRocket() && Orders.Rockets(B->View().Units).Available<=0))
         CancelOrderGesture();
-    int32 Width=0,Height=0;
-    GetViewportSize(Width,Height);
-    Orders.bValidPointer=!bOrbit && GetMousePosition(Orders.Pointer.X,Orders.Pointer.Y) &&
-        Orders.Pointer.X>=0 && Orders.Pointer.Y>=0 && Orders.Pointer.X<Width && Orders.Pointer.Y<Height;
+    Orders.bValidPointer=!bOrbit && ReadPointer(Orders.Pointer);
     if(!Orders.bValidPointer)
     {
         if(Orders.bLeft)CancelOrderGesture();

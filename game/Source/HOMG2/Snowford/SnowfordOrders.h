@@ -48,6 +48,7 @@ struct FSnowfordOrderInput
     EDeploymentControl Tool=EDeploymentControl::None;
     bool bLeft=false,bAdd=false,bRight=false,bValidPointer=false,bOverPanel=false;
     bool bShiftLeft=false,bShiftRight=false;
+    bool bControlLeft=false,bControlRight=false,bWholeSquad=false;
     float OrbitMotion=0,NoticeUntil=0;
     FString Notice;
     bool bError=false;

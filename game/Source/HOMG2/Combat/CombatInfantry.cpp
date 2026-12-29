@@ -493,11 +493,7 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     }
     if (!Treating && (T-F.LastHelped>.85f || !Fallen.IsEmpty()))
     {
-        FVector Want=Delta.SizeSquared2D()>.01?Delta:F.Move;
-        if (!F.Moving() || F.Exposing() || Helping || F.Action==ECombatAction::Retract || F.Action==ECombatAction::Retreat)
-            Want=F.AimPoint-F.Foot;
-        if(Want.SizeSquared2D()>.01)
-            Facing=FMath::FixedTurn(Facing,float(Want.Rotation().Yaw),Dt*525.f);
+        Facing=F.Body.PreviousYaw+FMath::FindDeltaAngleDegrees(F.Body.PreviousYaw,F.Body.Yaw)*MotionAlpha;
         SetActorRotation(FRotator(0,Facing,0));
     }
     auto* Instance=Cast<UCombatRifleAnimation>(Body->GetAnimInstance());
@@ -519,6 +515,26 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     Frame.Idle=Clips[RifleIdle];
     Frame.IdleTime=Cycle(T+.17f*F.Id,Frame.Idle);
     Frame.Crouch=F.Crouch;
+    Frame.Prone=F.Body.Prone;
+    Frame.Fold=F.Body.Fold;
+    Frame.Lean=F.Body.Lean;
+    Frame.Brace=F.Body.Brace;
+    Frame.Flinch=F.Body.Flinch;
+    Frame.Lift=F.Body.Lift;
+    if(F.Body.HandOnly())Frame.Side=F.Body.Weapon==EWeaponPosture::AroundCorner?F.Body.LeanSide:0.f;
+    Frame.Crawl=FMath::FInterpConstantTo(Frame.Crawl,F.Action==ECombatAction::Crawl && F.Moving()?1.f:0.f,Dt,5.f);
+    Frame.CrawlCycle=F.Body.CrawlCycle;
+    if(F.Action==ECombatAction::Crawl && F.Moving())
+    {
+        // Local Y is the barrel axis. The head and gun can stay on a threat
+        // while the body pulls sideways or slides back behind protection.
+        const auto Direction=Body->GetComponentTransform().InverseTransformVectorNoScale(F.Move).GetSafeNormal2D();
+        Frame.CrawlDirection=Frame.Crawl<.18f?Direction:FMath::VInterpTo(Frame.CrawlDirection,Direction,Dt,12.f);
+    }
+    Frame.Slope=F.Body.Slope;
+    Frame.Roll=F.Body.Roll;
+    Frame.Pitch=FMath::FInterpTo(Frame.Pitch,F.Exposing()?FMath::Clamp(float((F.AimPoint+FVector(0,0,124)-F.Muzzle()).Rotation().Pitch),-18.f,18.f):0.f,Dt,12.f);
+    Frame.bDiving=F.Action==ECombatAction::Dive;
     Frame.Dressing=Progress;
     if(Gait==INDEX_NONE)InitialPhase=FMath::Frac(F.Id*.381966f);
     UpdateStride(Frame,Delta,Dt);

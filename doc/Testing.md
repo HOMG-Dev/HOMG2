@@ -291,6 +291,26 @@ if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\fracture.log" -Pattern 
 - [支援测试](../game/Source/HOMG2/Combat/CombatOrdnanceTests.cpp) 覆盖有限库存、烟幕、友军横穿、冷却、危险中止、单次指定和自主任务并存等。地面与墙面各用 16,384 个种子，在空旷测试场按 120 Hz 推进弹体到首次真实碰撞。筛选 `designation_accuracy` 查看 10 米和 20 米内的累计数量及 `wrong_height`。两项分别允许相对目标 50% 和 90% 偏差小于 2 个百分点，所有弹体必须发生碰撞，高墙测试不得掉层。检查日志内 `support_test failed` 定位失败项。
 - [破坏测试](../game/Source/HOMG2/Snowford/SnowfordFractureTest.cpp) 在已知位置逐次命中，验证完整墙、替换后的墙芯、贯通后指定点失效，以及树干、废墟的射线、通路和重置。测试点位随地图几何一起维护。
 
+## 战术 AI 与动作
+
+构建编辑器后，沿用上方的 `$Base`、`$Project`、`$Out` 和 `$Editor`。默认地图配置使用 8 对 8，`-CombatCombinedArms` 扩充为每边两个小队、三辆支援车。参见[配置与职责](TacticalAI.md)。
+
+```powershell
+& $Editor $Project @Base -CombatAutoStart -CombatCombinedArms -CombatTacticsTest -DisablePlugins=UnrealAgentLink "-abslog=$Out\tactics.log"
+if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\tactics.log" -Pattern 'ai_test cases=[1-9]\d* failures=0\b')) { throw '战术检查失败' }
+
+& $Editor $Project @Base -CombatCombinedArms -CombatCheck -CombatAIProfile -CombatSeed=323 -CombatRounds=1 -CombatAuditLimit=900 -DisablePlugins=UnrealAgentLink "-abslog=$Out\combined.log"
+if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\combined.log" -Pattern 'end .* elimination remaining')) { throw '协同对局未完成' }
+```
+
+[TacticsTests.cpp](../game/Source/HOMG2/AI/TacticsTests.cpp) 的独立用例覆盖成员归属、旧指令、跨队转报、阵营火力记忆、弹道近失、姿态、躲雷、补给、车辆和重置。另用 `HOMG2.Snowford` 运行编辑器内的部署、观战、战斗意图和指令用例。用 `-CombatCombinedArms -CombatDeploymentCheck` 启动独立游戏模式且保留部署界面，可以检查额外队员的选择、开局、Ctrl 选择小队及 Ctrl + Shift 追加小队。检查 `Combined deployment complete failures=0` 并查看 `game/Saved/Support/CombinedDeployment`。旧的 `check_battle.py` 包含原始阵容、旧日志格式和行为阈值，不用于新增的协同场景。`ai_profile` 按十秒模拟时间列出感知和战术地图、小队协调、车辆与个人决策的累计耗时，未含绘制、物理和图形驱动。
+
+用以下命令复查举枪、侧伸、卧倒和匍匐。该镜头在空路面演示姿势，只在编辑器开发模式且带 `-unattended` 时生效。要判断士兵有没有实际执行盲射，请把普通对局日志中的 `sheltered_fire` 与同一人的后续 `shot` 对照。移除 `-CombatPoseStudy` 后，`-CombatScene=29 -CombatSubject=10` 可跟拍实战中的内部编号 10，`-CombatScene=30 -CombatVehicle=3` 可跟拍车辆 3。前者使用内部编号，与阵营内显示的序号不同。
+
+```powershell
+& $Editor $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1280 -ResY=720 -UseFixedTimeStep -FPS=60 -unattended -NoSound -nop4 -NoSplash -DisablePlugins=UnrealAgentLink -CombatAutoStart -CombatScene=29 -CombatYaw=-106 -CombatPoseStudy -CombatFrames=333 -SnowfordWarmup=18 "-CombatRecord=$Out\PoseStudy" "-abslog=$Out\PoseStudy.log"
+```
+
 ## 相机与整局
 
 沿用上段的 `$Base` 和 `support.log`。下面四局用于复查流程和库存，样本不足以推断阵营平衡或精度分布。

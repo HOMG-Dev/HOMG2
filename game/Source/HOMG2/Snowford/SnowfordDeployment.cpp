@@ -56,17 +56,17 @@ FDeploymentTarget ASnowfordHUD::Pick(FVector2D Screen) const
     return Result;
 }
 
-bool ASnowfordController::ReadPointer()
+bool ASnowfordController::ReadPointer(FVector2D& Out) const
 {
 #if !UE_BUILD_SHIPPING
-    if(bDeploymentTest)Deployment.Pointer=TestPointer;
+    if(bDeploymentTest)Out=TestPointer;
     else
 #endif
-    if(!GetMousePosition(Deployment.Pointer.X,Deployment.Pointer.Y))return false;
+    if(!GetMousePosition(Out.X,Out.Y))return false;
     int32 Width,Height;
     GetViewportSize(Width,Height);
-    return Deployment.Pointer.X>=0 && Deployment.Pointer.Y>=0
-        && Deployment.Pointer.X<Width && Deployment.Pointer.Y<Height;
+    return Out.X>=0 && Out.Y>=0
+        && Out.X<Width && Out.Y<Height;
 }
 
 void ASnowfordController::CancelDeploymentInput()
@@ -97,7 +97,7 @@ bool ASnowfordController::HandleDeploymentInput(const FInputKeyEventArgs& P)
         }
         return false;
     }
-    if(bOrbit || !ReadPointer())
+    if(bOrbit || !ReadPointer(Deployment.Pointer))
     {
         CancelDeploymentInput();
         return true;
@@ -136,7 +136,7 @@ void ASnowfordController::TickDeployment(float Dt)
 {
     auto* HUDView=Cast<ASnowfordHUD>(GetHUD());
     Deployment.NoticeLeft=FMath::Max(0.f,Deployment.NoticeLeft-Dt);
-    if(!HUDView || bOrbit || !ReadPointer())
+    if(!HUDView || bOrbit || !ReadPointer(Deployment.Pointer))
     {
         CancelDeploymentInput();
         return;

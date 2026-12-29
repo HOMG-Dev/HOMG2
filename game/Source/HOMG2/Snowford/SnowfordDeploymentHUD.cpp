@@ -180,8 +180,14 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     const bool IsHeavy=Unit.Kit.IsHeavy();
     const float CardY=H-Margin-111,MenuX=W-Margin-282;
     TArray<FBox2D> Used;
-    Used.Add(P.Rect(Margin-3,Margin-3,332,62));
-    Used.Add(P.Rect(W-Margin-329,Margin-3,332,62));
+    // Reserve the actual roster footprint before placing world-space tags.
+    for(int Team=0;Team<2;++Team)
+    {
+        const int Count=B.View().TeamSize[Team];
+        const float Width=FMath::Max(87,FMath::Clamp(Count,1,8)*47-3);
+        const float Height=23.f+32.f*FMath::DivideAndRoundUp(Count,8);
+        Used.Add(P.Rect((Team?W-Margin-Width:Margin)-3,Margin-3,Width+6,Height+6));
+    }
     Used.Add(P.Rect(CX-128,Margin-3,256,37));
     Used.Add(P.Rect(0,CardY-5,315,136));
     Used.Add(P.Rect(MenuX-5,H-68,304,68));
@@ -266,7 +272,8 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     // Independent card silhouettes leave a clear strip of landscape between troops.
     for(int32 Team=0;Team<2;++Team)
     {
-        constexpr float Span=FCombatRoster::SquadSize*47-3;
+        const int32 Columns=FMath::Clamp(B.View().TeamSize[Team],1,8);
+        const float Span=FMath::Max(87,Columns*47-3);
         const float X=Team?W-Margin-Span:Margin;
         const float TabX=Team?X+Span-87:X;
         P.Panel(TabX,Margin,87,23);
@@ -275,8 +282,8 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
         P.Label(SideName(Team),TabX+36,Margin+10.8f,10,Parchment);
         P.Fill(TabX+54,Margin+6,1,11,DeploymentDivider);
         P.Label(FString::Printf(TEXT("%d 人"),B.CountActive(Team)),TabX+70,Margin+11,9.2f,Dim);
-        for(int32 I=0;I<FCombatRoster::SquadSize;++I)
-            P.Badge(B.View().Units[FCombatRoster::SoldierId(Team,I)],X+I*47,Margin+26,44,29,ECtl::Roster);
+        for(const auto& Soldier:B.View().Units)if(Soldier.Team==Team)
+            P.Badge(Soldier,X+(Soldier.Number%Columns)*47,Margin+26+(Soldier.Number/Columns)*32,44,29,ECtl::Roster);
     }
 
     // The top strip is informational. Camera shortcuts stay on the keyboard.
@@ -299,15 +306,15 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     P.Mark(EMark::Shield,L+87,T+20,18,TeamColor);
     P.Label(FString::Printf(TEXT("%02d"),Unit.Number+1),L+108,T+19,12,TeamColor,true);
     P.Fill(L+128,T+12,1,16,DeploymentDivider);
-    P.Label(IsHeavy?TEXT("重装兵"):TEXT("步兵"),L+167,T+19,12.2f,Parchment);
+    P.Label(Unit.RoleName(),L+167,T+19,12.2f,Parchment);
     const bool Locating=P.Over(L+250,T+4,34,31);
     P.Mark(EMark::Locate,L+267,T+20,19,Locating?Parchment:Dim);
     P.Area(L+250,T+4,34,31,ECtl::Locate);
     FString Tip;
     if(Locating)Tip=TEXT("定位士兵");
     else if(P.Over(L+5,T+3,242,34) || P.Over(L+3,T+4,70,65))
-        Tip=FString::Printf(TEXT("%s %02d    %s    %s"),SideName(Unit.Team),Unit.Number+1,
-            IsHeavy?TEXT("重装兵"):TEXT("步兵"),Unit.Group?TEXT("乙组"):TEXT("甲组"));
+        Tip=FString::Printf(TEXT("%s %02d    %s    小队 %d"),SideName(Unit.Team),Unit.Number+1,
+            Unit.RoleName(),B.View().Squads[Unit.Squad].TeamIndex+1);
     const auto Stat=[&](int32 I,EMark Mark,const TCHAR* Name,float Value)
     {
         const float X=L+77+52*I;

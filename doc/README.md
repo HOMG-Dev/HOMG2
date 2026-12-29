@@ -11,6 +11,7 @@
 | 第一次打开、部署、开始游戏、镜头按键 | [雪渡操作手册](../game/Scripts/Snowford/README.md) | [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) |
 | 雪渡自动观战、全局图与手动接管 | [观看与操作](../game/Scripts/Snowford/README.md#自动观战导演) · [录制](../game/Scripts/Snowford/README.md#连续运镜检查) | [导演入口](../game/Source/HOMG2/Director/BattleDirector.cpp) · [交战区域](../game/Source/HOMG2/Director/Battlefield.cpp) · [构图与遮挡](../game/Source/HOMG2/Director/Framing.cpp) · [连续运镜](../game/Source/HOMG2/Director/CameraMotion.cpp) |
 | 历史摄影方案与旧录像 | [早期研究](雪渡镇高级运镜与取景研究.md) · [原设计](雪渡镇自动导演设计框架.md) · [摄影 v1](雪渡镇自动导演摄影系统设计案.md) · [调度 v2](snowford-staging/README.md) | [历史试映记录](snowford-staging/08-试映记录.md) · [旧日志审片](../game/Scripts/Snowford/staging_audit.py)。这些版本已从游戏移除 |
+| 单兵视野、小队计划、步车协同和姿态 | [战术 AI 与协同示例](TacticalAI.md) | [决策](../game/Source/HOMG2/AI/SoldierBrain.cpp) · [小队](../game/Source/HOMG2/AI/SquadCommand.cpp) · [车辆](../game/Source/HOMG2/AI/CombinedArms.cpp) |
 | AI 在哪里判断开火、隐蔽、撤退、救援或胜负 | [通用战斗与地图边界](CombatSystemArchitecture.md) | [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) |
 | 枪口白烟、曳光、雪粉和硬表面弹着 | [表现与材质](../game/Scripts/Snowford/README.md#枪口曳光与弹着) · [实机检查](Testing.md#枪口和弹着实机检查) | [CombatGunEffects.cpp](../game/Source/HOMG2/Combat/CombatGunEffects.cpp) · [SmallArms.ush](../game/Shaders/Combat/SmallArms.ush) |
 | 如何框选、改变移动或攻击意图、指定一发 RPG | [玩家指令](PlayerOrders.md) | [输入](../game/Source/HOMG2/Snowford/SnowfordOrders.cpp) · [指定打击](../game/Source/HOMG2/Combat/CombatRocketOrders.cpp) |

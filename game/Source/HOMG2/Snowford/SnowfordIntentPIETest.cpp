@@ -82,6 +82,9 @@ public:
         Reset();
         Place(0,Road(-5600));
         Place(7,FVector(-296,-1800,41.),true);
+        // A successful close burst can kill the first man immediately. Keep
+        // another enemy in the hall so elimination does not clear the order.
+        Place(8,FVector(-830,-1800,41.),true);
         Command(Order::Move,Road(-2780));
         Step(2.);
         Test.TestTrue(TEXT("Movement underway before contact"),B->EditForTest().Units[0].Moving() && B->EditForTest().Units[0].Travel>100.);
@@ -100,7 +103,23 @@ public:
         Place(7,Road(-3700),true);
         Place(8,Road(-7750),true);
         Command(Order::Move,Road(-2750));
+        // Hold the first orientation until both tracks have been sampled.
+        // Otherwise the soldier may already turn to run toward a nearby car.
+        auto& Observer=B->EditForTest().Units[0];
+        Observer.Action=Action::Recover;
+        Observer.StopUntil=1.46f;
+        Observer.AimPoint=Observer.Foot+FVector(1000,0,0);
         Step(1.4);
+        Test.TestTrue(TEXT("A quiet rear opponent outside the field of view is unobserved"),
+            Observer.Mind.Tracks[1].LastVisual<0 && Observer.Pressure.CrossfireUntil<B->View().Time);
+        // Look behind, then return to the front. Both observations must be
+        // remembered even though the two men cannot be seen at once.
+        Observer.Body.Yaw=180.f;
+        Observer.Mind.NextSense=0;
+        Step(.08);
+        Observer.Body.Yaw=0.f;
+        Observer.Mind.NextSense=0;
+        Step(.55);
         Test.TestTrue(TEXT("Two separated bearings are recognised"),B->EditForTest().Units[0].Pressure.CrossfireUntil>B->View().Time);
         Command(Order::Attack,Road(-2500));
         Step(1.2);

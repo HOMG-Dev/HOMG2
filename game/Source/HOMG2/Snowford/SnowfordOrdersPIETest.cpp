@@ -227,6 +227,14 @@ public:
             Test.TestTrue(TEXT("Cancel placement"),!State.Targeting() && Every(ECombatOrder::Auto));
             Click(At(Control::Soldier,1));
             Test.TestTrue(TEXT("Switch to one member"),State.Selected==TArray<int32>{1});
+            Key(EKeys::LeftControl,IE_Pressed);
+            Click(At(Control::Soldier,1));
+            Key(EKeys::LeftControl,IE_Released,0);
+            TArray<int32> Peers;
+            for(const auto& F:B->View().Units)
+                if(F.Squad==B->View().Units[1].Squad && B->CanCommand(F.Id,0))Peers.Add(F.Id);
+            Test.TestTrue(TEXT("Ctrl selects active squad members, including non-contiguous IDs"),State.Selected==Peers);
+            Click(At(Control::Soldier,1));
             Key(EKeys::LeftShift,IE_Pressed);
             break;
         }

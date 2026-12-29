@@ -7,6 +7,9 @@ double Gap2D(FVector A,FVector B){return FVector::Dist2D(A,B);}
 
 bool ACombatBattleSimulation::HasLocalSupport(const FCombatFighter& F) const
 {
+    for(const auto& V:State.Vehicles)
+        if(V.Active() && V.Spec.Team==F.Team && State.Time-V.LastShot<2.2f &&
+            Gap2D(V.Aim,F.Seen.Last)<1850.)return true;
     // Only fire directed into the same sector counts. A burst on the other
     // side of town cannot authorise a crossing here.
     const FVector Toward=(F.Seen.Last-F.Foot).GetSafeNormal2D();
@@ -25,30 +28,31 @@ bool ACombatBattleSimulation::HasLocalSupport(const FCombatFighter& F) const
 
 bool ACombatBattleSimulation::CanBound(const FCombatFighter& F) const
 {
-    const auto& Q=State.Squads[F.Team];
+    const auto& Q=State.Squads[F.Squad];
     const bool Cautious=F.Order.Kind==ECombatOrder::Move;
     if(F.Pressure.Pinned(State.Time) || State.Time<F.Pressure.PauseUntil || State.Time<F.Pressure.HoldUntil ||
        State.Time<F.Pressure.RegroupUntil || State.Time<F.NextBound ||
-       State.Time-F.LastIncoming<(Cautious?3.4f:2.1f) || F.Suppression>(Cautious?18.f:30.f) ||
+       State.Time-F.LastIncoming<(Cautious?3.4f:2.1f) || F.Suppression>(Cautious?18.f:25.f+10.f*F.Mind.Aggression) ||
        F.Health<(Cautious?43:32) || F.Organisation<(Cautious?55:40) || F.Stamina<25 ||
        F.bDressing || F.bOverwatch || Q.bWithdrawing || F.Ammo<F.Kit.MinBurst())return false;
     const bool Screened=Obscuration(F.Foot+FVector(0,0,120),F.Seen.Last+FVector(0,0,145))>=FCombatSmoke::BlockThreshold;
-    if(Screened)return Q.MovingGroup==F.Group || Q.ScreenGroup==F.Group;
+    if(F.Assignment.bCovering && F.bOverwatch)return false;
+    if(Screened)return F.Assignment.bCanMove || (Q.ScreenGroup==F.Group && State.Time<Q.ScreenUntil);
     if(State.Time-F.Pressure.LastVisual>(Cautious?4.5f:3.f) && State.Time-F.LastThreat>2.4f)return true;
     // Units with no recent incoming fire may use a protected side route
     // while the other group covers. SafeLeg still rejects exposed paths.
-    if(!Cautious && F.Group==Q.MovingGroup && State.Time-F.LastIncoming>4.f &&
+    if(!Cautious && F.Assignment.bCanMove && State.Time-F.LastIncoming>4.f &&
        Gap2D(F.Foot,F.Seen.Last)>6000.)return true;
-    return Q.MovingGroup==F.Group && HasLocalSupport(F);
+    return F.Assignment.bCanMove && (HasLocalSupport(F) || F.Assignment.Phase==EBattlePhase::Manoeuvre);
 }
 
 bool ACombatBattleSimulation::SafeLeg(const FCombatFighter& F,FVector Start,FVector End,bool SeekingCover) const
 {
     const bool Moving=F.Order.Kind==ECombatOrder::Move;
-    const bool Supported=!SeekingCover && State.Squads[F.Team].MovingGroup==F.Group && HasLocalSupport(F);
+    const bool Supported=!SeekingCover && F.Assignment.bCanMove && HasLocalSupport(F);
     // Check actual observed positions, including the flanks. A target behind a
     // wall doesn't veto a protected leg on this side of it.
-    for(const auto& C:State.Squads[F.Team].Contacts)
+    for(const auto& C:State.Squads[F.Squad].Contacts)
     {
         if(!C.bVisual || State.Time-C.Stamp>(Moving?4.5f:3.f))continue;
         const FVector Nearest=FMath::ClosestPointOnSegment(C.Last,Start,End);
@@ -195,12 +199,7 @@ bool ACombatBattleSimulation::HoldUnderFire(FCombatFighter& F,FVector Goal)
 
     F.Path.Reset();
     F.Move=FVector::ZeroVector;
-    if(F.Ammo<F.Kit.MinBurst())
-    {
-        F.ActionEnd=State.Time+F.Kit.Weapon.ReloadSeconds;
-        SetAction(F,Action::Reload);
-        return true;
-    }
+    if(F.Ammo<F.Kit.MinBurst())return HandleSupplies(F);
     // If cut off from cover, stop and defend the current position. Only a
     // fresh, clear sighting can start a burst. Never advance on a sound here.
     // A clear shot still matters after the search for nearby hard cover
@@ -225,7 +224,7 @@ bool ACombatBattleSimulation::HoldUnderFire(FCombatFighter& F,FVector Goal)
             return true;
         }
     }
-    const bool Emergency=Close || State.Time<F.Pressure.CrossfireUntil ||
+    const bool Emergency=Close || F.Assignment.bCovering || F.Body.Prone>.8f || State.Time<F.Pressure.CrossfireUntil ||
         (Visual && (Gap2D(F.Foot,F.Seen.Last)<2800. || Settled) && !RoutesRef().Road(F.Foot));
     if(Emergency && Visual && State.Time>=F.NextShot && F.Suppression<68 && State.Time>=F.StopUntil &&
        ClearShot(F,State.Units[F.Target]))

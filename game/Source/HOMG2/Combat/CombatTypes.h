@@ -1,6 +1,8 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Combat/CombatOrdnance.h"
+#include "AI/TacticalState.h"
+#include "AI/TacticalMap.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogCombat,Log,All);
 
@@ -29,15 +31,7 @@ enum class ECombatAction : uint8
 {
     Deploy, Move, Bound, Flank, GetCover, CoverFire, Shoot, Aim, Reload, Retreat,
     Recover, Rescue, Aid, Bandage, Wounded, Lost, Hold, Look, Search,
-    Hide, Peek, Retract, Scatter, Engage, Drag, Dragged, ThrowFrag, ThrowSmoke, Launch, BlindFire
-};
-
-struct FCombatContact
-{
-    FVector Last=FVector::ZeroVector;
-    float Stamp=-1000;
-    int32 Enemy=INDEX_NONE;
-    bool bVisual=false;
+    Hide, Peek, Retract, Scatter, Engage, Drag, Dragged, ThrowFrag, ThrowSmoke, Launch, BlindFire, Evade, Dive, Crawl, Resupply
 };
 
 struct FCombatEvacuation
@@ -53,17 +47,25 @@ struct FCombatEvacuation
 
 struct FCombatSquad
 {
+    int32 Id=0,Team=0,TeamIndex=0,Commander=0,Leader=INDEX_NONE,Strength=0;
     FCombatContact Radio;
-    FCombatContact Contacts[FCombatRoster::SquadSize];
+    FCombatSquad():FCombatSquad(FCombatRoster::SquadSize) {}
+    explicit FCombatSquad(int32 Enemies)
+    {
+        Contacts.SetNum(Enemies);
+        ObservedFire.SetNum(Enemies);
+    }
+    TArray<FCombatContact> Contacts;
     // Snapshots of visually confirmed hostile fire. Hearing a report alone
     // provides no aim point for a support weapon.
-    FCombatContact ObservedFire[FCombatRoster::SquadSize];
+    TArray<FCombatContact> ObservedFire;
+    // A vehicle slot belongs to a different namespace than a soldier ID.
+    TArray<FCombatContact> VehicleContacts;
+    float NextVehicleAttack=0;
     float NextSmoke=0, NextAttack=0;
     int32 ScreenGroup=INDEX_NONE;
     float ScreenFrom=0, ScreenUntil=0;
-    float Cohesion=100, SwitchAfter=0, LastSupport[2]={-1000,-1000};
-    float NextCoordination=0;
-    int32 MovingGroup=0;
+    float Cohesion=100;
     int32 Helper=-1, Casualty=-1;
     FCombatEvacuation Evac;
     bool bWithdrawing=false;
@@ -99,6 +101,7 @@ struct FCombatOrder
     int32 Objective=INDEX_NONE;
     bool bArrived=false;
     bool bClearing=false;
+    uint64 Task=0;
     static constexpr double AreaRadius=1500.;
     bool Active() const { return Kind!=ECombatOrder::Auto; }
     bool Attacking() const { return Kind==ECombatOrder::Attack; }
@@ -111,10 +114,10 @@ struct FCombatPressure
     static constexpr double CloseRange=1450.;
     FVector PinOrigin=FVector::ZeroVector;
     float LastVisual=-1000.f;
-    float LastBearing[FCombatRoster::SquadSize];
+    TArray<float> LastBearing;
     FCombatPressure()
     {
-        for(float& Bearing:LastBearing)Bearing=-1000.f;
+        LastBearing.Init(-1000.f,FCombatRoster::SquadSize);
     }
     float HoldUntil=0;
     FVector LastShelter=FVector::ZeroVector;
@@ -138,6 +141,10 @@ struct FCombatPressure
 
 struct FCombatFighter
 {
+    int32 Squad=0, LocalNumber=0, SpareMagazines=-1, Supply=0;
+    FCombatMind Mind;
+    FCombatBody Body;
+    FCombatAssignment Assignment;
     FCombatOrder Order;
     FCombatRocketTask Strike;
     FCombatPressure Pressure;
@@ -145,8 +152,7 @@ struct FCombatFighter
     FVector Foot=FVector::ZeroVector, Move=FVector::ZeroVector, AimPoint=FVector::ZeroVector;
     FVector FinalGoal=FVector::ZeroVector;
     FVector SearchPoint=FVector::ZeroVector;
-    float SearchUntil=0, LastSurvey=-1000;
-    int32 SearchIndex=0;
+    float SearchUntil=0;
     FVector PreviousFoot=FVector::ZeroVector;
     TArray<FVector> Path;
     int32 Step=0;
@@ -206,7 +212,21 @@ struct FCombatFighter
     bool Moving() const {return !Move.IsNearlyZero();}
     bool Firing() const {return Action==ECombatAction::Shoot || Action==ECombatAction::CoverFire || Action==ECombatAction::BlindFire;}
     bool Exposing() const {return Action==ECombatAction::Peek || Action==ECombatAction::Aim || Firing();}
-    double HeadHeight() const {return 153.-55.*Crouch;}
+    double HeadHeight() const {return FMath::Lerp(153.-55.*Crouch-18.*Body.Fold-8.*Body.Flinch,39.,double(Body.Prone));}
+    FVector Eye() const
+    {
+        const FVector Front=Body.Forward();
+        return Foot+FVector(0,0,HeadHeight())+Front*(Body.Prone*43.+Body.Fold*16.)+
+            FVector(-Front.Y,Front.X,0.)*(Body.Lean*24.);
+    }
+    FVector Muzzle() const
+    {
+        const FVector Front=Body.Forward();
+        const FVector Side(-Front.Y,Front.X,0.);
+        return Eye()+FVector(0,0,-8.+Body.Lift*(Body.Weapon==EWeaponPosture::AroundCorner?17.:53.))+
+            Side*(Body.Weapon==EWeaponPosture::AroundCorner?Body.LeanSide*51.*Body.Lift:0.);
+    }
+    const TCHAR* RoleName() const;
     bool AtCover() const {return Position.Valid() && FVector::DistSquared2D(Foot,Position.Hide)<=3.*3.;}
     const TCHAR* Label() const;
 };
@@ -230,7 +250,7 @@ struct FCombatStageChange
 {
     FBox Bounds=FBox(ForceInit);
     FVector Aperture=FVector::ZeroVector,Normal=FVector::ZeroVector;
-    uint32 LostCover=0,LostRoute=0;
+    TArray<int32> LostCover,LostRoute;
     int32 Openings=0,Collapsed=0;
 };
 
@@ -240,7 +260,7 @@ struct FCombatWitness
     float At=0.f;
     int32 Source=INDEX_NONE,Target=INDEX_NONE;
     FVector From=FVector::ZeroVector,To=FVector::ZeroVector;
-    uint32 Affected=0,Fallen=0;
+    TArray<int32> Affected,Fallen;
     ECombatPayload Payload=ECombatPayload::Smoke;
     float Stamp=0.f,Release=0.f,Arrival=0.f;
     uint64 Serial=0;
@@ -250,11 +270,6 @@ struct FCombatWitness
 
     bool VisualFire() const {return Kind==ECombatWitnessKind::Shot && Sight==ECombatSight::Visual && !bWallStopped;}
 
-    static uint32 Bit(int32 Id)
-    {
-        static_assert(FCombatRoster::Total<=32);
-        return Id>=0 && Id<FCombatRoster::Total?1u<<Id:0u;
-    }
 };
 
 class ICombatEventSink
@@ -293,7 +308,7 @@ public:
         else Records[(Latest-1)%Capacity]=MoveTemp(Fact);
     }
     void Payload(ECombatWitnessKind Kind,float Time,const FCombatThrow& Throw,const FCombatBlast* Blast=nullptr,
-        uint32 Fallen=0)
+        TArray<int32> Fallen={})
     {
         if(Throw.Owner<0 || Throw.Kind==ECombatPayload::Smoke)return;
         FCombatWitness Fact{Kind,Time,Throw.Owner,Throw.Beneficiary,Throw.Start,Blast?Blast->Origin:Throw.End};
@@ -302,8 +317,8 @@ public:
         Fact.Release=Throw.Release;
         Fact.Arrival=Throw.Arrival();
         Fact.bPlayerStrike=Throw.IsPlayerStrike();
-        if(Blast)for(int32 Id:Blast->Affected)Fact.Affected|=FCombatWitness::Bit(Id);
-        Fact.Fallen=Fallen;
+        if(Blast)Fact.Affected.Append(Blast->Affected);
+        Fact.Fallen=MoveTemp(Fallen);
         Add(Fact);
     }
     void AttachGeometry(const FCombatBlast& Blast,const FCombatStageChange& Change)
@@ -335,7 +350,22 @@ struct FCombatWorldState
     FCombatWorldState(const FCombatWorldState&)=delete;
     FCombatWorldState& operator=(const FCombatWorldState&)=delete;
     TArray<FCombatFighter> Units;
-    FCombatSquad Squads[2];
+    TArray<FCombatSquad> Squads;
+    TArray<FCombatSlot> Roster;
+    int32 TeamSize[2]={};
+    TArray<FPartyPlan> Parties;
+    TArray<FContactMessage> Inbox;
+    TArray<FCombatSound> Sounds;
+    TArray<FTacticalVehicle> Vehicles;
+    TArray<FVector> Depots[2];
+    FTacticalMap Tactics;
+    TArray<FCombatCommandSeat> Seats;
+    uint64 NextTask=0;
+    int32 Generation=0;
+    bool bCombined=false;
+    void BuildRoster();
+    void InitMind(FCombatFighter& F,const FCombatSlot& Slot) const;
+    void ResetCommand();
     FCombatObjective Zones[2];
     TArray<FCombatShot> Shots;
     TArray<FCombatThrow> Projectiles;

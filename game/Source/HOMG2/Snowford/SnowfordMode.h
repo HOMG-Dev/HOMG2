@@ -112,7 +112,7 @@ private:
     bool TraceCommandSurface(FVector2D Pixel,FHitResult& Hit,bool AllowUpward=false) const;
     ECombatPlacement TraceCommandGround(FVector2D Pixel,FVector& Ground) const;
     void CancelDeploymentInput();
-    bool ReadPointer();
+    bool ReadPointer(FVector2D& Out) const;
     bool HandleDeploymentInput(const FInputKeyEventArgs& Params);
     void TickDeployment(float Dt);
     void UpdatePlacement(bool bCommit);

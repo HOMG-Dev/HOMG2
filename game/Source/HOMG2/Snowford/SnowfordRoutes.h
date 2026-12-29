@@ -5,6 +5,8 @@
 /** Snowford's concrete implementation of the map-independent route contract. */
 struct FSnowfordRoutes : public FCombatRouteProvider
 {
+    // Static clearance is shared by all unmanned vehicles until the next change to the map.
+    mutable TMap<uint64,bool> DriveEdges;
     void Build(UWorld* Map) override;
     FVector Ground(FVector P) const override;
     bool CanPass(FVector A,FVector B) const override;
@@ -13,6 +15,8 @@ struct FSnowfordRoutes : public FCombatRouteProvider
     static int32 Octant(FVector Toward);
     TArray<FVector> Plan(FVector Start,FVector Destination,const TArray<FVector>& Friends,
         TOptional<FVector> Threat,int Lane, bool Cautious) const override;
+    TArray<FVector> TacticalPath(FVector Start,FVector Destination,const TArray<FVector>& Friends,
+        TOptional<FVector> Threat,int Lane,bool Cautious,const FRouteRisk& Risk) const override;
     bool Road(FVector Pos) const override;
     bool Sheltered(FVector Pos,FVector Threat) const override;
     bool FireStep(int32 Slot,FVector Threat,FVector& Exposed) const override;

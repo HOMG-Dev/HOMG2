@@ -5,7 +5,7 @@
 #include "CombatRules.h"
 enum class ECombatPayload : uint8 { Frag, Smoke, RPG };
 enum class EImpactGround : uint8 { None, Soil, Pavement, Dressing };
-enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike };
+enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike, Vehicle };
 
 // A surface designation is independent of both a unit's movement order and any
 // particular throw animation. It can survive a cancelled windup, never a launch.
@@ -101,6 +101,7 @@ struct FCombatThrow
     ECombatRequest Purpose=ECombatRequest::Attack;
     int32 Owner=INDEX_NONE;
     int32 Beneficiary=INDEX_NONE;
+    int32 VehicleTarget=INDEX_NONE;
     FVector Start=FVector::ZeroVector;
     FVector End=FVector::ZeroVector;
     // The original area report is frozen before dispersion. End is a point

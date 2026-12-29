@@ -23,14 +23,15 @@ void ASnowfordController::CheckDeploymentInput()
 {
     auto* B=GetBattle();
     auto* View=Cast<ASnowfordHUD>(GetHUD());
-    if(!B || !View || B->View().Units.Num()!=FCombatRoster::Total)return;
+    if(!B || !View || B->View().Units.IsEmpty())return;
 #if WITH_EDITOR
     if(DeploymentFrame<30 && FAssetCompilingManager::Get().GetNumRemainingAssets()!=0)return;
 #endif
     int32 Width,Height;
     GetViewportSize(Width,Height);
     const int32 Frame=++DeploymentFrame;
-    const FString Dir=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/TEXT("Support/Deployment"));
+    const FString Dir=FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()/
+        (B->View().bCombined?TEXT("Support/CombinedDeployment"):TEXT("Support/Deployment")));
     const auto Shot=[&](const FString& Name)
     {
         if(!FScreenshotRequest::IsScreenshotRequested())
@@ -60,6 +61,58 @@ void ASnowfordController::CheckDeploymentInput()
         }
         else UE_LOG(LogCombat,Display,TEXT("Deployment passed: %s"),What);
     };
+    if(B->View().bCombined)
+    {
+        if(Frame==1)IFileManager::Get().MakeDirectory(*Dir,true);
+        if(Frame==48)
+        {
+            bool Access=true;
+            for(const auto& F:B->View().Units)
+            {
+                const FVector2D Pt=At(Control::Roster,F.Id);
+                Access&=Pt.X>0 && Pt.Y>0 && Pt.X<Width && Pt.Y<Height &&
+                    View->Pick(Pt)==FDeploymentTarget{Control::Roster,F.Id};
+            }
+            Check(Access && B->IsDeploying(),TEXT("combined roster hit targets"));
+            Click(At(Control::Roster,B->View().Units.Num()-1));
+        }
+        if(Frame==51)
+        {
+            Check(Deployment.Selected==B->View().Units.Num()-1,TEXT("last additional squad slot selectable"));
+            Shot(TEXT("Roster"));
+        }
+        if(Frame==55)Click(At(Control::Start));
+        if(Frame==72)
+        {
+            Check(!B->IsDeploying() && B->View().Time>0,TEXT("start combined engagement"));
+            const auto Member=B->View().Units.FindByPredicate([&](const auto& F){
+                return F.Squad>=2 && B->CanCommand(F.Id,0);});
+            if(Member)
+            {
+                Key(EKeys::LeftControl,IE_Pressed);
+                Click(At(Control::Soldier,Member->Id));
+                Key(EKeys::LeftControl,IE_Released);
+                TArray<int32> Expected;
+                for(const auto& F:B->View().Units)
+                    if(F.Squad==Member->Squad && B->CanCommand(F.Id,0))Expected.Add(F.Id);
+                Check(Orders.Selected==Expected,TEXT("choose a single additional squad"));
+                Key(EKeys::LeftShift,IE_Pressed);
+                Key(EKeys::LeftControl,IE_Pressed);
+                Click(At(Control::Soldier,0));
+                Key(EKeys::LeftControl,IE_Released);
+                Key(EKeys::LeftShift,IE_Released);
+                Check(Orders.Selected.Num()==B->View().TeamSize[0],TEXT("add another squad to selection"));
+            }
+        }
+        if(Frame==75)Shot(TEXT("Selection"));
+        if(Frame>=81 && !FScreenshotRequest::IsScreenshotRequested())
+        {
+            UE_LOG(LogCombat,Display,TEXT("Combined deployment complete failures=%d"),DeploymentFailures);
+            FPlatformMisc::RequestExitWithStatus(false,DeploymentFailures?1:0);
+        }
+        return;
+    }
+    if(B->View().Units.Num()!=FCombatRoster::Total)return;
     const auto Project=[&](FVector Foot)
     {
         FVector2D Pt(-1,-1);

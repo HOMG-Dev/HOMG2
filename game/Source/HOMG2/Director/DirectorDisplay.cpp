@@ -77,7 +77,7 @@ FDirectorDebugPanel FBattleDirector::DescribePage(int32 Page) const
             {
                 const auto& Bank=Field.Front.Side[Side];
                 Panel.Add(FString::Printf(TEXT("%s线   %d 人   移速 %.1f 米/秒   %s"),
-                    Side?TEXT("红"):TEXT("蓝"),int32(FMath::CountBits(Bank.Members)),Bank.Velocity.Size()*.01,
+                    Side?TEXT("红"):TEXT("蓝"),Bank.Members.Num(),Bank.Velocity.Size()*.01,
                     Bank.bStanding?TEXT("仍在接触"):TEXT("有人倒地")));
             }
             Panel.Add(FString::Printf(TEXT("视线 %.0f%%   持续遮挡 %.1f 秒"),Pass.Openness*100.,Pass.Hidden));

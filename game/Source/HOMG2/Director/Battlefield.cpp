@@ -33,11 +33,12 @@ void FField::Sample(const IDirectorObservation& Scene,double Dt)
 {
     const auto& World=Scene.View();
     Formation={};
+    People.SetNum(World.Units.Num());
     FBox Bounds(ForceInit);
     const double Blend=bInitialised?1.-FMath::Exp(-Dt*4.6):1.;
     for(const auto& Unit:World.Units)
     {
-        if(Unit.Id<0 || Unit.Id>=Capacity)continue;
+        if(!People.IsValidIndex(Unit.Id))continue;
         auto& P=People[Unit.Id];
         const bool bAlive=Unit.Active();
         const double SinceFall=FMath::Max(0.,double(World.Time-Unit.DownAt));
@@ -58,7 +59,7 @@ void FField::Sample(const IDirectorObservation& Scene,double Dt)
         // the last opponent goes down and the combat clock stops.
         if(bAlive || P.Presence>.18)
         {
-            Formation.VisibleSet|=1u<<Unit.Id;
+            Formation.VisibleSet.Add(Unit.Id);
             Bounds+=P.Point;
         }
     }
@@ -98,7 +99,7 @@ FFront FField::ReadFront(const FCombatWorldState& World,int32 Blue,int32 Red) co
         const auto Toward=Side==0?Axis:-Axis;
         FBank& Bank=Result.Side[Side];
         Bank.Core=Id;
-        Bank.Members=1u<<Id;
+        Bank.Members.Add(Id);
         Bank.bStanding=Unit.Active();
         Bank.Facing=P.Forward;
         Bank.Pressure=.58*Interest(Enemy,Unit,World.Time)+.42*P.Incoming;
@@ -114,7 +115,7 @@ FFront FField::ReadFront(const FCombatWorldState& World,int32 Blue,int32 Red) co
             const double Gap=FVector::Dist2D(P.Point,N.Point);
             if(Gap>=LocalWidth || N.Presence<.12)continue;
             const double W=FMath::Square(1.-FMath::Square(Gap/LocalWidth))*N.Presence;
-            Bank.Members|=1u<<Neighbour.Id;
+            Bank.Members.Add(Neighbour.Id);
             Bank.Support+=W;
             Bank.Span+=W*Gap;
             Offset+=(N.Point-P.Point)*W;
