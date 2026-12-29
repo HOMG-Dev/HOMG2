@@ -32,7 +32,7 @@ namespace
 {
 FBattleDirectorPose At(FVector Aim,double Yaw,double Slope,double Range,double Fov)
 {
-    const double Tilt=FMath::Clamp(Slope,12.,72.);
+    const double Tilt=FMath::Clamp(Slope,12.,MaxDepression);
     // Stay above head level even in the closest receiving view.
     const double Radius=FMath::Max(Range,365./FMath::Sin(FMath::DegreesToRadians(Tilt)));
     return {Aim,FRotator(-Tilt,FRotator::NormalizeAxis(Yaw),0.),
@@ -160,7 +160,7 @@ FBattleDirectorPose Compose(const FField& Field,const FPass& Pass,double Aspect,
     const double Pitch=Tilt+(1.-Travel)*6.+Together*9.;
     const double Distance=FMath::Clamp(1040.+Bank.Span*.81+Pace*390.,1080.,2200.);
     const auto Advance=FMath::Lerp(Toward,Movement,Pace*.58).GetSafeNormal2D();
-    const auto Base=Bank.Point+Advance*(Distance*.112)+Right*(Sweep*Distance*.18);
+    const auto Base=Bank.Point+Advance*(Distance*(Pass.bReverse?.21:.112))+Right*(Sweep*Distance*.18);
     // Keep enough ground ahead to see incoming rounds, the corner or the
     // next piece of cover. In close combat preserve the opposing bank too.
     const auto Aim=FMath::Lerp(Base,Front.Centre(),Together*.89);
@@ -276,8 +276,8 @@ void Anticipate(const IDirectorObservation& Scene,const FField& Field,const FPas
         if(Straight<.65)
         {
             double Best=Straight;
-            for(auto Shift:{FVector2D(12.,0.),FVector2D(6.,-18.),FVector2D(6.,18.),
-                FVector2D(25.,0.),FVector2D(21.,-20.),FVector2D(21.,20.),FVector2D(38.,0.)})
+            for(auto Shift:{FVector2D(0.,-18.),FVector2D(0.,18.),FVector2D(12.,0.),
+                FVector2D(6.,-28.),FVector2D(6.,28.),FVector2D(21.,-20.),FVector2D(21.,20.)})
             {
                 const double Slide=FMath::Clamp(Pass.BaseBearing+Shift.Y,-67.,67.)-Pass.BaseBearing;
                 const double Light=Corridor(Shift.X,Slide);

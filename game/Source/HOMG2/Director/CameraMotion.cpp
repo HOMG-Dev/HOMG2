@@ -62,10 +62,12 @@ void FRig::Glide(const IDirectorObservation& Scene,const FBattleDirectorPose& Go
         Pan=FVector::ZeroVector;
         Swing=Dolly=Crane=Tilt=Zoom=0.;
         const double Climb=FMath::Clamp(Pose.Radius*.23,270.,1150.)*Dt;
-        const auto Above=From+FVector(0,0,Climb);
+        // At the steepest overview angle, dolly back instead of going vertical.
+        const auto Above=HeightAngle>=MaxDepression-1.?
+            From+(From-Pose.Pivot).GetSafeNormal()*Climb:From+FVector(0,0,Climb);
         if(Scene.ClearTravel(From,Above))
         {
-            Pose.EyeHeight+=Climb;
+            Pose.EyeHeight=Above.Z-Pose.Pivot.Z;
             Pose.Radius=(Pose.Pivot-Above).Size();
             Pose.Look.Pitch=-Inclination(Pose)+Offset;
         }

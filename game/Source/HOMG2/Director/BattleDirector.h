@@ -28,9 +28,10 @@ struct FBattleDirectorDebug
 
 namespace BattleCinema
 {
-// These are distances of attention along one continuous camera move.
-// Crossing a boundary changes the destination, never the live transform.
+// Changing scale moves the existing rig. A reverse angle can be added
+// only after the original frontal move has played through.
 enum class EScale : uint8 { Overview, Front, Flank, Return, End };
+inline constexpr double MaxDepression=52.;
 
 struct FPass
 {
@@ -50,6 +51,7 @@ struct FPass
     double Settling=0.;
     bool bInside=false;
     bool bCrossing=false;
+    bool bReverse=false;
 };
 
 struct FRig
@@ -97,6 +99,7 @@ public:
 private:
     void Begin(BattleCinema::EScale Scale,const IDirectorObservation& Scene);
     void Direct(const IDirectorObservation& Scene,double Dt,bool bHoldOverview);
+    bool TryReverse(const IDirectorObservation& Scene);
     void Observe(const IDirectorObservation& Scene,double Dt);
     void Trace(IDirectorCameraHost& Host,const FCombatWorldState& World,float Dt) const;
 
@@ -107,6 +110,8 @@ private:
     BattleCinema::FFormation LastWide;
     double LastActivity=0.,Elapsed=0.,SurveyClock=0.,SinceWide=0.,Aspect=16./9.;
     double Context=0.,Coverage=0.,FinishAge=0.;
+    double LastCut=-1000.;
+    bool bCut=false;
     int32 OnScreen[2]={};
     bool bActive=false,bWide=false,bFinishing=false,bTrace=false;
 };

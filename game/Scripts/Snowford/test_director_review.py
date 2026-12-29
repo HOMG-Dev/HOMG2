@@ -11,6 +11,16 @@ from editorial_audit import LENS_V1_ENVELOPE, audit, narrative_review, photograp
 
 
 class DirectorLogTests(unittest.TestCase):
+    def test_move_changes_can_glide_and_a_cut_can_keep_the_same_area(self):
+        samples = [dict(t=str(i), dt=".04", engineframe=str(i), wide="0",
+                        phase="rear", seq=str(min(i, 1)), actual=f"({x},0,0)",
+                        cut=str(int(i == 2)), edit="obstruction" if i == 2 else "none")
+                   for i, x in enumerate([0, 100, 8000, 8200])]
+        report = analyze(Path("take.log"), {"camera": samples})
+        self.assertEqual(report["hard_cut_count"], 1)
+        self.assertEqual([row["travel_m"] for row in report["moves"]], [0., 1., 2.])
+        self.assertEqual(report["moves"][-1]["edit"], "obstruction")
+
     def test_blind_comparison_captions_hide_version_names(self):
         from export_motion import caption
 

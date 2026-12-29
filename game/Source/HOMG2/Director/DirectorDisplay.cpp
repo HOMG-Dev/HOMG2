@@ -35,7 +35,7 @@ FBattleDirectorDebug FBattleDirector::DescribeShot() const
 {
     FBattleDirectorDebug Out;
     if(!bActive)return Out;
-    Out.Scene=ScaleName(Pass.Scale);
+    Out.Scene=Pass.bReverse?TEXT("局部 · 后方跟拍"):ScaleName(Pass.Scale);
     Out.Move=Rig.bBlocked?TEXT("抬升避让"):Rig.Lift>5.?TEXT("抬高视线"):
         Rig.Dolly>.08?TEXT("后撤展开"):Rig.Dolly<-.08?TEXT("沿战线推进"):
         FMath::Abs(Rig.Swing)>1.6?TEXT("沿侧面环绕"):Rig.Pan.Size()>50.?TEXT("横向跟移"):TEXT("观察阵地");
@@ -101,15 +101,18 @@ void FBattleDirector::Trace(IDirectorCameraHost& Host,const FCombatWorldState& W
     const auto Eye=Pose.Eye();
     const auto& Front=Field.Front;
     const bool bLocal=Pass.NearSide!=INDEX_NONE;
+    const auto* Person=bLocal?&Field.People[Front.Side[Pass.NearSide].Core]:nullptr;
+    const double Rear=Person?(Person->Point-Eye).GetSafeNormal2D().Dot(Person->Forward):0.;
     uint64 Sample=0;
 #if WITH_EDITOR
     Sample=Host.RequestCapture(GFrameCounter,World.Time,Pass.Sequence);
 #endif
-    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector camera t=%.4f dt=%.6f seq=%d phase=%s cut=0 ")
+    UE_LOG(LogTemp,Display,TEXT("SnowfordDirector camera t=%.4f dt=%.6f seq=%d phase=%s cut=%d edit=%s rear=%.3f ")
         TEXT("actual=(%.2f,%.2f,%.2f) target=(%.2f,%.2f,%.2f) yaw=%.3f pitch=%.3f eye=%.1f radius=%.1f fov=%.2f ")
         TEXT("blue=%d red=%d wide=%d primary=%d secondary=%d near_side=%d light=%.3f blocked=%d finished=%d ")
         TEXT("sample=%llu engineframe=%llu"),
-        World.Time,Dt,Pass.Sequence,PhaseName(Pass.Scale),Eye.X,Eye.Y,Eye.Z,Pose.Pivot.X,Pose.Pivot.Y,Pose.Pivot.Z,
+        World.Time,Dt,Pass.Sequence,Pass.bReverse?TEXT("rear"):PhaseName(Pass.Scale),int32(bCut),
+        bCut?TEXT("reverse"):TEXT("none"),Rear,Eye.X,Eye.Y,Eye.Z,Pose.Pivot.X,Pose.Pivot.Y,Pose.Pivot.Z,
         Pose.Look.Yaw,Pose.Look.Pitch,Pose.EyeHeight,Pose.Radius,Pose.FOV,OnScreen[0],OnScreen[1],int32(bWide),
         bLocal?Front.Side[0].Core:INDEX_NONE,bLocal?Front.Side[1].Core:INDEX_NONE,Pass.NearSide,
         Pass.Openness,int32(Rig.bBlocked),int32(World.bFinished),

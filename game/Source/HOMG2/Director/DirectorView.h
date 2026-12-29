@@ -38,7 +38,7 @@ struct IDirectorCameraHost
     virtual bool Paused() const=0;
     virtual double Aspect() const=0;
     virtual FBattleDirectorPose ReadPose() const=0;
-    virtual void Apply(const FBattleDirectorPose& Pose)=0;
+    virtual void Apply(const FBattleDirectorPose& Pose,bool bCut)=0;
 #if WITH_EDITOR
     virtual uint64 RequestCapture(uint64 Frame,float Time,int32 Sequence)=0;
 #endif

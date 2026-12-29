@@ -138,7 +138,7 @@ private:
     void ShowStorey(int32 Index);
     void MoveTo(int32 Index);
     void UpdateRig();
-    void ApplyDirectorPose(const FBattleDirectorPose& Pose);
+    void ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut);
     bool bDirectorEnabled=true;
     bool bDirectorDebug=false;
     int32 DirectorPage=0,DirectorScroll=0,DirectorMaxScroll=0;

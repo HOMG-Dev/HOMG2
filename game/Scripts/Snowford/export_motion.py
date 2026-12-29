@@ -135,7 +135,7 @@ def font(size):
 
 def caption(draw, x, y, w, version, row, style, tint):
     if "wide" in row:
-        names = {"overview": "战场", "front": "交战区域", "flank": "侧前方",
+        names = {"overview": "战场", "front": "交战区域", "flank": "侧前方", "rear": "斜后跟拍",
                  "return": "展开", "end": "终场"}
         kind = names.get(row["phase"], row["phase"])
         numbers = f"高度 {float(row['eye']) / 100:.1f} 米    蓝 {row['blue']}   红 {row['red']}"

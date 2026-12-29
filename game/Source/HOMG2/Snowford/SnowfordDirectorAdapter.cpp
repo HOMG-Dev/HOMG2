@@ -144,14 +144,14 @@ FBattleDirectorPose FSnowfordCameraHost::ReadPose() const
     return {PC.Pivot,PC.Look,PC.EyeHeight,PC.Radius,PC.Rig->GetCameraComponent()->FieldOfView};
 }
 
-void FSnowfordCameraHost::Apply(const FBattleDirectorPose& Pose)
+void FSnowfordCameraHost::Apply(const FBattleDirectorPose& Pose,bool bCut)
 {
     if(PC.Storey!=0)
     {
         PC.ShowStorey(0);
         PC.bHallOpen=false;
     }
-    PC.ApplyDirectorPose(Pose);
+    PC.ApplyDirectorPose(Pose,bCut);
 }
 
 #if WITH_EDITOR

@@ -47,6 +47,7 @@ bool FBattleDirector::Tick(IDirectorCameraHost& Host,const IDirectorObservation*
     if(Host.Paused() || DeltaSeconds<=0.f)return bActive;
     if(!bActive && Now-LastActivity<3.)return false;
 
+    bCut=false;
     const auto& World=Scene->View();
     const double Dt=FMath::Min(.12,double(DeltaSeconds));
     Aspect=FMath::Clamp(Host.Aspect(),.4,5.);
@@ -74,7 +75,7 @@ bool FBattleDirector::Tick(IDirectorCameraHost& Host,const IDirectorObservation*
         Goal=BattleCinema::Compose(Field,Pass,Aspect,Rig.Lift,Rig.Detour);
         Rig.Glide(*Scene,Goal,Dt);
     }
-    Host.Apply(Rig.Pose);
+    Host.Apply(Rig.Pose,bCut);
     if(bTrace)Trace(Host,World,DeltaSeconds);
     return true;
 }
@@ -211,6 +212,47 @@ void FBattleDirector::Observe(const IDirectorObservation& Scene,double Dt)
     BattleCinema::Anticipate(Scene,Field,Pass,Aspect,Dt,Rig);
 }
 
+bool FBattleDirector::TryReverse(const IDirectorObservation& Scene)
+{
+    // Only borrow the end of a completed frontal take. Keep close exchanges
+    // in the two-shot and never cut to a stationary soldier's back.
+    const auto& Line=Field.Front;
+    if(Pass.bReverse || Pass.bCrossing || Elapsed-LastCut<35. || Line.SharedFrame()>0. || Context>.9)return false;
+    const auto& Person=Field.People[Line.Side[Pass.NearSide].Core];
+    if(Person.Velocity.Dot(Person.Forward)<100. ||
+        (Rig.Pose.Eye()-Person.Point).GetSafeNormal2D().Dot(Person.Forward)<.25)return false;
+
+    auto Tail=Pass;
+    Tail.bReverse=true;
+    Tail.Sequence++;
+    Tail.Age=Tail.Dwell=Tail.Hidden=Tail.Settling=0.;
+    Tail.Openness=1.;
+    Tail.Duration=3.2;
+    Tail.Drift=12.;
+    Tail.Elevation=22.;
+    const double Heading=Turn(Pass.Axis,Person.Forward.Rotation().Yaw);
+    const double Sign=Heading<0.?-1.:1.;
+    Tail.Sweep=-Sign;
+    // Check nearby positions on the same side of the line. If the street
+    // behind the runner is blocked, continue the existing pullback.
+    for(double Bearing:{FMath::Clamp(FMath::Abs(Heading),18.,60.),68.,43.})
+    {
+        Tail.BaseBearing=Sign*Bearing;
+        const auto View=BattleCinema::Compose(Field,Tail,Aspect);
+        const auto Eye=View.Eye();
+        if((Person.Point-Eye).GetSafeNormal2D().Dot(Person.Forward)<.55 ||
+            !Scene.ClearTravel(Eye,Eye) || Scene.Transmission(Eye,Person.Point)<.7 ||
+            !BattleCinema::FFraming(View,Aspect).Contains(Person.Point,.84))continue;
+        Pass=Tail;
+        Rig=BattleCinema::FRig{};
+        Rig.Pose=View;
+        LastCut=Elapsed;
+        bCut=true;
+        return true;
+    }
+    return false;
+}
+
 void FBattleDirector::Direct(const IDirectorObservation& Scene,double Dt,bool bHoldOverview)
 {
     Pass.Age+=Dt;
@@ -260,6 +302,7 @@ void FBattleDirector::Direct(const IDirectorObservation& Scene,double Dt,bool bH
         Begin(EScale::Flank,Scene);
         return;
     }
+    if(Pass.Scale==EScale::Flank && !bLost && !bSpent && TryReverse(Scene))return;
     if(Pass.Scale==EScale::Flank && !bLost && !Pass.bCrossing && Context<.96 &&
         Line.Separation()<Field.Formation.Spread*.73)
     {

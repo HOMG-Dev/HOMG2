@@ -43,7 +43,7 @@ struct FSnowfordCameraHost final : IDirectorCameraHost
     bool Paused() const override;
     double Aspect() const override;
     FBattleDirectorPose ReadPose() const override;
-    void Apply(const FBattleDirectorPose& Pose) override;
+    void Apply(const FBattleDirectorPose& Pose,bool bCut) override;
 #if WITH_EDITOR
     uint64 RequestCapture(uint64 Frame,float Time,int32 Sequence) override;
 #endif

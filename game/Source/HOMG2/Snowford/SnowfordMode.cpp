@@ -976,7 +976,7 @@ void ASnowfordController::UpdateRig()
     Rig->SetActorLocationAndRotation(Pivot+Back+FVector(0,0,EyeHeight), Look);
 }
 
-void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose)
+void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut)
 {
     if(!Rig)return;
     bFloorPlan=false;
@@ -996,6 +996,7 @@ void ASnowfordController::ApplyDirectorPose(const FBattleDirectorPose& Pose)
                 FVector::Dist2D(Pivot,Encounter->View().Zones[0].Center)<1750.));
     UpdateRig();
     ClearSightline();
+    if(bCut && PlayerCameraManager)PlayerCameraManager->SetGameCameraCutThisFrame();
 }
 
 #if WITH_EDITOR

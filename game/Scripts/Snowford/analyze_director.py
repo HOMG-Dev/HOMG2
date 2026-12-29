@@ -425,11 +425,12 @@ def continuous_summary(path, records):
         contiguous = previous is not None and int(row["engineframe"]) == int(previous["engineframe"]) + 1
         if previous is not None and not contiguous:
             gaps.append(number(row, "t"))
-        if not contiguous or previous["seq"] != row["seq"]:
+        cut = row.get("cut") == "1"
+        if cut or not contiguous or previous["seq"] != row["seq"]:
             spans.append(dict(seq=row["seq"], phase=row["phase"], start=number(row, "t"),
-                              duration=0., travel_m=0.))
+                              cut=cut, edit=row.get("edit", "none"), duration=0., travel_m=0.))
         current = spans[-1]
-        if contiguous:
+        if contiguous and not cut:
             current["travel_m"] += math.dist(vector(row, "actual"), vector(previous, "actual")) / 100.
         current["duration"] += number(row, "dt")
         current["end"] = number(row, "t")
@@ -444,6 +445,7 @@ def continuous_summary(path, records):
         if camera := images.get(frame.get("sample")):
             captures.append(dict(frame, phase=camera["phase"]))
     return dict(file=str(path), moves=spans, gaps=gaps, captures=captures,
+                hard_cut_count=sum(move["cut"] for move in spans),
                 frame_timing=camera_timing(rows, records.get("clock", [])))
 
 
@@ -571,9 +573,11 @@ def analyze(path: Path, trace=None) -> dict:
 def print_report(report: dict) -> None:
     print(f"\n{report['file']}")
     if "moves" in report:
+        print(f"  实际切镜 {report['hard_cut_count']} 次")
         for move in report["moves"]:
+            transition = f"    切入 {move['edit']}" if move["cut"] else ""
             print(f"  {move['start']:.1f}–{move['end']:.1f} s   {move['phase']:10}  "
-                  f"相机移动 {move['travel_m']:.1f} 米")
+                  f"相机移动 {move['travel_m']:.1f} 米{transition}")
         if report["gaps"]:
             print("  记录中断后恢复的时间", report["gaps"])
         return
