@@ -42,7 +42,11 @@ struct FCombatEvacuation
     // Breadcrumbs keep the casualty behind the helper even when rounding a corner.
     TArray<FVector> Trail;
     float Started=0, LastProgress=0, Lowering=-1, Dropped=-1;
-    double Distance=0;
+    double Distance=0, BestApproach=1.e9;
+    float BlockedSince=-1, NextRoute=0, LastAid=-1, UnsafeSince=-1;
+    int32 Attempts=0;
+    bool bInPlace=false, bFallback=false;
+    bool Planned() const {return Slot!=INDEX_NONE || bInPlace || bFallback;}
 };
 
 struct FCombatSquad
@@ -65,7 +69,10 @@ struct FCombatSquad
     float NextSmoke=0, NextAttack=0;
     int32 ScreenGroup=INDEX_NONE;
     float ScreenFrom=0, ScreenUntil=0;
-    float Cohesion=100;
+    float Cohesion=100, Bond=0;
+    float Experience() const {return Bond>=1200.f?1.f:Bond>=600.f?.75f:Bond>=240.f?.5f:Bond>=60.f?.25f:0.f;}
+    float Memory(const FCombatDecisionSpec& Spec) const {return FMath::Lerp(Spec.MemorySeconds,Spec.VeteranMemorySeconds,Experience());}
+    float Delay(const FCombatDecisionSpec& Spec) const {return FMath::Lerp(Spec.RadioDelay,Spec.VeteranRadioDelay,Experience());}
     int32 Helper=-1, Casualty=-1;
     FCombatEvacuation Evac;
     bool bWithdrawing=false;
@@ -77,11 +84,16 @@ enum class ECoverMove : uint8 { Scatter, Advance, Withdraw };
 
 struct FCombatPosition
 {
+    // A local collision probe may find shelter between surveyed positions.
+    static constexpr int32 LocalSlot=-2;
+    static constexpr double MaxPeek=125.;
     int32 Slot=INDEX_NONE;
     FVector Hide=FVector::ZeroVector, Fire=FVector::ZeroVector;
     FCombatContact Watch;
-    bool bReady=false;
+    bool bReady=false, bAdjusted=false;
+    TOptional<FVector> EntryBend;
     bool Valid() const {return Slot!=INDEX_NONE;}
+    bool Protects(const struct FCombatRouteProvider& Map,FVector Foot,FVector Threat) const;
 };
 
 struct FCombatObjective
@@ -103,6 +115,8 @@ struct FCombatOrder
     bool bClearing=false;
     uint64 Task=0;
     static constexpr double AreaRadius=1500.;
+    static constexpr double Spacing(bool Indoor){return Indoor?205.:525.;}
+    static constexpr double SlotClearance(bool Indoor){return Spacing(Indoor)*.83;}
     bool Active() const { return Kind!=ECombatOrder::Auto; }
     bool Attacking() const { return Kind==ECombatOrder::Attack; }
 };
@@ -130,6 +144,14 @@ struct FCombatPressure
     }
     float CloseUntil=-1000.f, CrossfireUntil=-1000.f;
     float PauseUntil=-1000.f;
+    float ExposedUntil=-1;
+    FVector ExposedStep=FVector::ZeroVector;
+    bool RemembersExposure(FVector Foot,FVector Ahead,float Now) const
+    {
+        return Now<ExposedUntil && FVector::DistSquared2D(Foot,ExposedStep)<=FMath::Square(420.) &&
+            (FVector::DistSquared2D(Foot,Ahead)<FMath::Square(70.) ||
+             (Ahead-Foot).GetSafeNormal2D().Dot((ExposedStep-Foot).GetSafeNormal2D())>.55);
+    }
     bool bLocalDanger=false;
     // Stay within a single nearby piece of protection during one contact.
     bool CanReachWhilePinned(FVector P) const
@@ -139,10 +161,44 @@ struct FCombatPressure
     bool Pinned(float Now) const {return Now<CloseUntil || Now<CrossfireUntil;}
 };
 
+// Each ray links one visible sample of the actual walking polyline with
+// one delivered observation. Distance is measured along the walking path.
+struct FCombatExposure
+{
+    static constexpr int RequiredWidthPct=60;
+    FVector Point=FVector::ZeroVector, Source=FVector::ZeroVector;
+    float Distance=0;
+    int32 Group=0;
+    // A close-range route preview has no committed lane yet. Departure
+    // and in-transit checks always supply one, including every bend.
+    int ScreenWidthPct(const FCombatWorldState& State,float Until,const FCombatCrossing* Lane) const;
+};
+
+// The squad's intent can change during a bound. Keep the secured route,
+// departure shelter and destination independent of that long-lived intent.
+struct FCombatCrossing
+{
+    FVector Start=FVector::ZeroVector, Entry=FVector::ZeroVector, Exit=FVector::ZeroVector;
+    FVector Screen=FVector::ZeroVector;
+    FCombatPosition Departure;
+    TArray<FVector> Route;
+    TArray<FCombatExposure> Rays;
+    TArray<FVector> Threats;
+    int32 Index=0, Revision=INDEX_NONE, Attempt=0;
+    float Length=0, Travelled=0, Since=0, NextCheck=0, ReviewAt=0;
+    ECombatAction Resume=ECombatAction::Move;
+    bool bWaiting=false, bRunning=false, bRecovery=false, bPickup=false, bForecast=false;
+    bool Busy() const {return bWaiting || bRunning;}
+    double Clearance(FVector Point) const;
+    bool ScreensLine(FVector Origin,const FCombatExposure& Ray) const;
+};
+
 struct FCombatFighter
 {
+    static constexpr double BodyRadius=24.; // Upright torso half-width, in cm.
     int32 Squad=0, LocalNumber=0, SpareMagazines=-1, Supply=0;
     FCombatMind Mind;
+    FCombatCrossing Crossing;
     FCombatBody Body;
     FCombatAssignment Assignment;
     FCombatOrder Order;
@@ -157,7 +213,7 @@ struct FCombatFighter
     TArray<FVector> Path;
     int32 Step=0;
     FCombatContact Seen;
-    FCombatPosition Position;
+    FCombatPosition Position, LastCover;
     FCombatContact BurstTarget;
     FCombatContact CloseContact;
     FCombatLoadout Kit;
@@ -171,6 +227,7 @@ struct FCombatFighter
     bool Throwing() const {return Action==ECombatAction::ThrowFrag || Action==ECombatAction::ThrowSmoke || Action==ECombatAction::Launch;}
     ECombatAction Action=ECombatAction::Deploy;
     float Health=100,Stamina=100,Suppression=0,Organisation=100;
+    float BurstStart=0;
     float NextShot=0,LastShot=-100,LastHit=-100,LastAction=0,LastThreat=-100,LastIncoming=-100;
     // Attribution only. A near miss supplies no coordinates for an attack.
     int32 LastIncomingFrom=INDEX_NONE, IncomingRounds=0;
@@ -194,18 +251,30 @@ struct FCombatFighter
     float BoundUntil=0;
     FVector BlockedAt=FVector::ZeroVector;
     FVector FallVelocity=FVector::ZeroVector, WoundSource=FVector::ZeroVector;
-    float RetryRescueAt=0, Lift=0;
+    float RetryRescueAt=0, Lift=0, Care=0, LastCare=-1000;
+    int32 WoundCount=0;
+    // Predict against the slowest living pace, even before taking a wound.
+    double BoundSpeed(const FCombatRuleSet& Rules,double HealthAtStep) const
+    {
+        return Rules.Decisions.RunSpeed*Kit.PaceScale*(.84+.0016*HealthAtStep);
+    }
+    float BleedSeconds(const FCombatRuleSet& Rules) const
+    {
+        return Rules.RescueWindow*FMath::Pow(Rules.WoundTimeFactor,float(FMath::Max(0,WoundCount-1)));
+    }
     int32 FailedHelper=INDEX_NONE, FailedShelter=INDEX_NONE;
     float RetryShelterAt=0;
     FVector CQBGoal=FVector::ZeroVector;
     int32 CQBGoalTarget=INDEX_NONE;
     float AvoidUntil=-100, SupportSince=-100, ReserveUntil=-100, LastCQBLog=-1000;
     bool bOverwatch=false, bCQBSearch=false;
-    bool bDirectRoomFire=false, bDefensiveFire=false;
+    bool bDirectRoomFire=false;
     float CQBUntil=0;
     float LastTransit=-100.f;
     float AidTime=0, AimFrom=0, Travel=0;
-    int32 Ammo=24, Burst=0, BurstSize=0, Shots=0,Rescues=0;
+    float BurstRangeCm=0;
+    bool bBurstCovering=false;
+    int32 Ammo=30, Burst=0, BurstSize=0, Shots=0,Rescues=0;
     bool bSheltered=false, bDead=false, bDressing=false, bBandaged=false;
     bool Active() const {return Health>0 && !bDead;}
     bool HasRoute() const {return Path.IsValidIndex(Step);}
@@ -221,10 +290,11 @@ struct FCombatFighter
     }
     FVector Muzzle() const
     {
-        const FVector Front=Body.Forward();
-        const FVector Side(-Front.Y,Front.X,0.);
-        return Eye()+FVector(0,0,-8.+Body.Lift*(Body.Weapon==EWeaponPosture::AroundCorner?17.:53.))+
-            Side*(Body.Weapon==EWeaponPosture::AroundCorner?Body.LeanSide*51.*Body.Lift:0.);
+        const FVector Base=Eye()-FVector(0,0,8.);
+        if(!Body.HandOnly())return Base;
+        const FVector Port=Body.HandPort(Foot,Body.Forward(),int(Body.LeanSide));
+        return FMath::Lerp(Base,Body.HandMuzzle(Port,AimPoint+FVector(0,0,126.)),
+            FMath::SmoothStep(0.,1.,double(Body.Lift)));
     }
     const TCHAR* RoleName() const;
     bool AtCover() const {return Position.Valid() && FVector::DistSquared2D(Foot,Position.Hide)<=3.*3.;}
@@ -358,6 +428,12 @@ struct FCombatWorldState
     TArray<FCombatSound> Sounds;
     TArray<FTacticalVehicle> Vehicles;
     TArray<FVector> Depots[2];
+    int32 SmokeStock[2]={};
+    float NextScreen[2]={}, SmokeDelivery[2]={};
+    int32 SmokeCapacity(int Team) const
+    {
+        return Rules.Scenario.bRearSupply?TeamSize[Team]*FMath::Max(0,Rules.Scenario.DepotSmokesPerSoldier):0;
+    }
     FTacticalMap Tactics;
     TArray<FCombatCommandSeat> Seats;
     uint64 NextTask=0;
@@ -366,7 +442,8 @@ struct FCombatWorldState
     void BuildRoster();
     void InitMind(FCombatFighter& F,const FCombatSlot& Slot) const;
     void ResetCommand();
-    FCombatObjective Zones[2];
+    TArray<FCombatObjective> Zones;
+    FCombatLayout Layout;
     TArray<FCombatShot> Shots;
     TArray<FCombatThrow> Projectiles;
     TArray<FCombatSmoke> Smoke;

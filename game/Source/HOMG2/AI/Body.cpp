@@ -18,7 +18,7 @@ void ACombatBattleSimulation::ReactToDanger()
         {
             auto& F=State.Units[Id];
             auto& Mind=F.Mind;
-            if(!F.Active() || F.Throwing() || Now<Mind.NextEvade || P.Owner==Id ||
+            if(!F.Active() || F.Crossing.bRunning || F.Throwing() || Now<Mind.NextEvade || P.Owner==Id ||
                FVector::Dist(F.Foot,P.Position)>1070. || !CombatIntel::Facing(F,P.Position,225.f) ||
                !VisibleLine(F.Eye(),P.Position+FVector(0,0,8.)))continue;
             const FVector Point=P.bResting?P.Position:PreviewLanding(P);
@@ -26,7 +26,13 @@ void ACombatBattleSimulation::ReactToDanger()
             if(Distance>810. || !RoutesRef().Sees(Point+FVector(0,0,17),F.Eye()))continue;
             State.Tactics.Hazard(F.Team,Point,Now+TimeLeft+.25f);
             if(State.Squads[F.Squad].Helper==F.Id)CancelRescue(F.Squad,TEXT("grenade"));
-            if(F.Firing())Witnesses.BurstInterrupted(F.Id);
+            if(F.Firing())
+            {
+                if(bTrace && F.Burst>0 && F.Burst<F.BurstSize)
+                    UE_LOG(LogCombat,Display,TEXT("interrupt %.3f %d grenade"),Now,F.Id);
+                Witnesses.BurstInterrupted(F.Id);
+            }
+            F.Crossing={};
             F.Burst=0; F.Body.Weapon=EWeaponPosture::Ready;
             LetGo(F); F.BoundUntil=0;
             Mind.NextEvade=Now+TimeLeft+.15f;
@@ -38,7 +44,7 @@ void ACombatBattleSimulation::ReactToDanger()
             for(double Yaw:{0.,45.,-45.,83.,-83.})for(double Length:{790.,410.,210.})
             {
                 const FVector Dest=RoutesRef().Ground(F.Foot+Away.RotateAngleAxis(Yaw,FVector::UpVector)*Length);
-                if(!RoutesRef().CanPass(F.Foot,Dest))continue;
+                if(!RoutesRef().CanPass(F.Foot,Dest) || RoutesRef().CrossesRoad(F.Foot,Dest))continue;
                 const double Score=FVector::Dist2D(Dest,Point)+(RoutesRef().Sheltered(Dest,Point)?700.:0.)-
                     State.Tactics.Cost(F.Team,Dest,Now)*23.;
                 if(Score>Best){Best=Score; Escape=Dest;}
@@ -60,44 +66,85 @@ void ACombatBattleSimulation::ReactToDanger()
 
 bool ACombatBattleSimulation::TryShelteredShot(FCombatFighter& F)
 {
-    // Verify a separate weapon aperture. The head stays at its tucked height.
-    const auto& M=F.Mind;
-    if(!F.AtCover() || !F.Position.bReady || F.Crouch<.8f || F.Body.Prone>.12f ||
-       State.Time<F.NextShot || State.Time<M.NextBlind || F.Suppression>78.f ||
-       F.Ammo<F.Kit.MinBurst() || F.bDressing || !F.Seen.bVisual || State.Time-F.Seen.Stamp>5.f ||
-       F.Health<20.f || F.Kit.IsHeavy() || F.Stamina<15.f)return false;
-    const bool Pressure=F.Suppression>=17.f || State.Time-F.LastIncoming<1.8f || F.Pressure.Pinned(State.Time);
-    if(!Pressure && !(F.Assignment.bCovering && State.Time-F.Arrival>1.f && State.Time-F.LastShot>4.f))return false;
-    if(!RoutesRef().Sheltered(F.Foot,F.Seen.Last))return false;
-    const FVector Target=F.Seen.Last+FVector(0,0,128);
-    const FVector Axis=(Target-F.Foot).GetSafeNormal2D();
-    const FVector Across(-Axis.Y,Axis.X,0.);
-    const FVector Shoulder=F.Foot+FVector(0,0,89);
-    if(RoutesRef().Sees(F.Foot+FVector(0,0,101),Target))return false;
-    for(int Side:{0,-1,1})
+    auto& M=F.Mind;
+    const auto& Spec=State.Rules.Decisions;
+    const float Now=State.Time;
+    const bool Continuing=Now<M.BlindUntil && M.BlindSlot==F.Position.Slot;
+    if(!F.AtCover() || !F.Position.bReady || F.Crouch<.9f || F.Body.Prone>.12f ||
+       Now<F.NextShot || (!Continuing && Now<M.NextBlind) || F.Suppression>78.f ||
+       F.Ammo<F.Kit.MinBurst() || F.bDressing || F.Health<20.f || F.Kit.IsHeavy() ||
+       F.Stamina<15.f || Spec.BlindFireChance<=0.f)return false;
+
+    const auto& Map=RoutesRef();
+    const bool Corner=Map.Cover.IsValidIndex(F.Position.Slot) &&
+        Map.Cover[F.Position.Slot].Kind==FCombatCover::EKind::Corner;
+    const bool UnderFire=F.Suppression>=Spec.BlindSuppression || F.Pressure.Pinned(Now) || Now-F.LastIncoming<1.6f;
+    const FCombatWeaponSystem Gun{State,RoutesRef(),*this,Witnesses,bTrace};
+    const FCombatContact* Report=nullptr;
+    int Port=0;
+    // Prefer the soldier's own focus. If its lane is blocked, try another
+    // delivered visual report, never the live position of a hidden enemy.
+    auto Probe=[&](const FCombatContact& C)
     {
-        const FVector Barrel=F.Foot+FVector(0,0,Side?107.:143.)+Across*(Side*51.);
-        if(!RoutesRef().Sees(Shoulder,Barrel) || !RoutesRef().Sees(Barrel,Target) ||
-           !FriendlyClear(F,Barrel,Target))continue;
-        F.Body.Weapon=Side?EWeaponPosture::AroundCorner:EWeaponPosture::Raised;
-        F.Body.LeanSide=float(Side);
-        F.Body.Intent=EFireIntent::Area;
-        F.Position.Watch=F.BurstTarget=F.Seen;
-        F.AimPoint=F.Seen.Last;
-        F.Mind.NextBlind=State.Time+4.2f*M.Patience;
-        StartBurst(F,ECombatAction::BlindFire);
-        if(bTrace)UE_LOG(LogCombat,Display,TEXT("sheltered_fire %.2f %d side=%d"),State.Time,F.Id,Side);
-        return true;
+        if(!C.bVisual || C.Enemy<0 || Now-C.Stamp>FMath::Min(4.8f,Spec.MemorySeconds) ||
+            FVector::DistSquared2D(F.Foot,C.Last)<FMath::Square(210.) || !Map.Sheltered(F.Foot,C.Last))return false;
+        // A mover need not spend a second burst on an unchanged report
+        // that the base of fire is already covering.
+        if(!UnderFire && !F.Assignment.bCovering && C.Stamp<=F.LastShot &&
+           FVector::DistSquared2D(C.Last,F.BurstTarget.Last)<FMath::Square(350.))return false;
+        const FVector Aim=C.Last+FVector(0,0,126.);
+        const FVector Axis=(Aim-F.Foot).GetSafeNormal2D();
+        if(Map.Sees(F.Eye(),Aim))return false;
+        const int Preferred=(F.Position.Fire-F.Position.Hide).Dot(FVector(-Axis.Y,Axis.X,0))<0.?-1:1;
+        for(int Side:{Corner?Preferred:0,Corner?-Preferred:Preferred,Corner?0:-Preferred})
+        {
+            if(!Gun.HandFireClear(F,F.Foot,Axis,Aim,Side))continue;
+            Report=&C;
+            Port=Side;
+            return true;
+        }
+        return false;
+    };
+    if(!(Continuing && F.Position.bAdjusted && Probe(F.Position.Watch)) && !Probe(F.Seen))
+    {
+        for(const auto& Track:M.Tracks)
+            if(Now>=Track.ReadyAt && Track.Report.Enemy!=F.Seen.Enemy && Probe(Track.Report))break;
     }
-    return false;
+    if(!Report)return false;
+    if(!Continuing)
+    {
+        // One choice per opportunity. Leave room for deliberate peeks and
+        // movement between short runs of fire from behind protection.
+        float Chance=Spec.BlindFireChance+(UnderFire?.20f:0.f)+(F.Assignment.bCovering?.06f:0.f)+(Port?.09f:0.f);
+        if(M.AmmoBand>=EAmmoBand::Conserve && !UnderFire)Chance*=.6f;
+        if(State.Rng().FRand()>=FMath::Min(1.f,Chance))
+        {
+            M.NextBlind=Now+State.Rng().FRandRange(.68f,1.35f);
+            return false;
+        }
+        M.BlindSlot=F.Position.Slot;
+        M.BlindUntil=Now+State.Rng().FRandRange(1.85f,3.35f);
+        M.NextBlind=M.BlindUntil+State.Rng().FRandRange(.95f,2.15f);
+    }
+    F.Body.Weapon=Port?EWeaponPosture::AroundCorner:EWeaponPosture::Raised;
+    F.Body.LeanSide=float(Port);
+    F.Body.Intent=EFireIntent::Area;
+    F.Position.Watch=F.BurstTarget=*Report;
+    F.BurstTarget.Enemy=INDEX_NONE;
+    F.AimPoint=Report->Last;
+    StartBurst(F,ECombatAction::BlindFire);
+    if(bTrace)UE_LOG(LogCombat,Display,TEXT("sheltered_fire %.2f %d side=%d"),Now,F.Id,Port);
+    return true;
 }
 
 bool ACombatBattleSimulation::TrySupportBurst(FCombatFighter& F)
 {
     const auto& Focus=F.Assignment.Focus;
-    if(!F.Assignment.bCovering || !Focus.bVisual || State.Time-Focus.Stamp>3.7f || F.Position.Valid() ||
+    if(!F.AtCover() || !F.Assignment.bCovering || !Focus.bVisual || State.Time-Focus.Stamp>3.7f ||
+        (Focus.Stamp<=F.LastShot && FVector::DistSquared2D(Focus.Last,F.BurstTarget.Last)<FMath::Square(350.)) ||
         F.Moving() || F.bDressing || State.Time<F.NextShot || F.Ammo<F.Kit.MinBurst() ||
-        F.Suppression>40.f || State.Time-F.LastIncoming<1.f || F.Stamina<18.f)return false;
+        F.Suppression>40.f || State.Time-F.LastIncoming<1.f || F.Stamina<18.f ||
+        !F.Position.Protects(RoutesRef(),F.Foot,Focus.Last))return false;
     const FVector Aim=Focus.Last+FVector(0,0,123);
     if(!RoutesRef().Sees(F.Muzzle(),Aim) || !FriendlyClear(F,F.Muzzle(),Aim))return false;
     F.AimPoint=Focus.Last;
@@ -153,6 +200,7 @@ bool ACombatBattleSimulation::TryCrawl(FCombatFighter& F,FVector Goal)
         {
             const auto Step=Map.Ground(F.Foot+Direction*Length);
             if(FMath::Abs(Step.Z-F.Foot.Z)>23. || Map.IsIndoor(Step) ||
+               Map.CrossesRoad(F.Foot,Step) ||
                (F.Order.Active() && F.Order.bArrived && (F.Order.Attacking()?
                     !InAttackArea(F.Order,Step):FVector::Dist2D(Step,F.Order.Slot)>150.)) ||
                !Map.CanPass(F.Foot,Step) || !Map.CanPass(Step-Front*115.,Step+Front*64.) ||
@@ -166,8 +214,7 @@ bool ACombatBattleSimulation::TryCrawl(FCombatFighter& F,FVector Goal)
             if(!SeenHere && Visible)continue;
             const double Gain=Remaining-FVector::Dist2D(Step,Goal);
             const double Score=(Visible?0.:330.)+(Danger-Risk)*85.+(Advance?.54*Gain:0.)+
-                (UnderFire && SeenHere?FMath::Abs(Direction.Dot(Right))*Length*.55:0.)-
-                (Map.Road(Step) && !Map.Road(F.Foot)?190.:0.);
+                (UnderFire && SeenHere?FMath::Abs(Direction.Dot(Right))*Length*.55:0.);
             if(Score>Value+18.){Value=Score;Best=Step;}
         }
     }
@@ -187,6 +234,12 @@ void ACombatBattleSimulation::RefreshStance(FCombatFighter& F)
     using Action=ECombatAction;
     auto& B=F.Body;
     auto& M=F.Mind;
+    if(F.Crossing.bRunning)
+    {
+        B.Weapon=EWeaponPosture::Ready;
+        B.Stance=EBodyStance::LowRun;
+        return;
+    }
     const bool Occupied=F.Throwing() || F.Action==Action::Drag || F.Action==Action::Aid ||
         F.Action==Action::Rescue || F.Action==Action::Bandage || F.Action==Action::Reload;
     const bool AtRest=!F.Moving() && State.Time-F.LastTransit>.14f;
@@ -194,13 +247,17 @@ void ACombatBattleSimulation::RefreshStance(FCombatFighter& F)
     const bool Exposed=!F.Position.Valid() && !F.bSheltered;
     const bool LowThreat=F.Seen.Enemy>=0 && FVector::Dist2D(F.Foot,F.Seen.Last)>1750.;
     if(!Occupied && !F.Firing() && Exposed && AtRest && Aware && LowThreat &&
-        !RoutesRef().IsIndoor(F.Foot) && F.Action!=Action::Evade && State.Time>=M.ProneUntil &&
+        !RoutesRef().IsIndoor(F.Foot) && F.Action!=Action::Evade && State.Time>=M.ProneUntil && State.Time>=M.NextProne &&
+        !RoutesRef().Road(F.Foot) &&
         (F.Suppression>33.f+M.Discipline*13.f || (F.Assignment.bCovering && F.Kit.IsHeavy() &&
         State.Time-F.LastIncoming<1.5f && F.Suppression>12.f)))
     {
         const FVector Back=F.Foot-B.Forward()*119.;
         if(RoutesRef().CanPass(F.Foot,Back) && FMath::Abs(RoutesRef().Ground(Back).Z-F.Foot.Z)<23.)
-            M.ProneUntil=State.Time+1.6f+M.Patience;
+        {
+            M.ProneUntil=State.Time+State.Rng().FRandRange(3.4f,7.f);
+            M.NextProne=M.ProneUntil+2.4f;
+        }
     }
     const bool Crawl=F.Action==Action::Crawl;
     const bool Dive=F.Action==Action::Dive || State.Time<M.DiveUntil;
@@ -223,7 +280,7 @@ void ACombatBattleSimulation::RefreshStance(FCombatFighter& F)
         else if(Down && F.Kit.IsHeavy())B.Weapon=EWeaponPosture::Braced;
     }
     if(Down)B.Stance=EBodyStance::Prone;
-    else if(B.HandOnly() || (F.AtCover() && !F.Exposing() && !F.Throwing()) || F.Action==Action::Aid ||
+    else if((F.Crossing.bWaiting && !F.Throwing()) || B.HandOnly() || (F.AtCover() && !F.Exposing() && !F.Throwing()) || F.Action==Action::Aid ||
         F.Action==Action::Bandage || F.Action==Action::Recover || F.Action==Action::Retract ||
         (AtRest && Aware && !F.Exposing() && !Occupied))B.Stance=EBodyStance::Crouched;
     else if(!Occupied && !F.Exposing() && (F.Action==Action::Bound || F.Action==Action::Evade ||
@@ -238,20 +295,24 @@ void ACombatBattleSimulation::UpdatePosture(FCombatFighter& F,float Dt)
     RefreshStance(F);
     FVector Desired=F.Moving()?F.Move:F.AimPoint-F.Foot;
     if(F.Exposing() || F.Throwing() || F.Action==ECombatAction::Drag || F.Action==ECombatAction::Aid ||
-        F.Action==ECombatAction::Retreat || F.Action==ECombatAction::Crawl)Desired=F.AimPoint-F.Foot;
+        F.Action==ECombatAction::Retreat || F.Action==ECombatAction::Retract || F.Action==ECombatAction::Crawl)Desired=F.AimPoint-F.Foot;
     B.PreviousYaw=B.Yaw;
     if(Desired.SizeSquared2D()>1.)B.Yaw=FMath::FixedTurn(B.Yaw,float(Desired.Rotation().Yaw),Dt*(B.Prone>.55f?119.f:362.f));
     const float Turn=FMath::Abs(FMath::FindDeltaAngleDegrees(B.PreviousYaw,B.Yaw));
-    B.Settled=FMath::Clamp(B.Settled+Dt*((F.Moving() || Turn>3.f)?-3.6f:1.25f),0.f,1.f);
+    const float SettleTime=F.Kit.Weapon.SettleSeconds*FMath::Lerp(1.f,State.Rules.Decisions.ProneSettleScale,B.Prone);
+    B.Settled=FMath::Clamp(B.Settled+Dt*((F.Moving() || Turn>3.f)?-3.6f:1.f/SettleTime),0.f,1.f);
     const auto Blend=[Dt](float Value,float Target,float Speed){return FMath::FInterpConstantTo(Value,Target,Dt,Speed);};
     const bool Prone=B.Stance==EBodyStance::Prone;
     const bool Low=B.Stance==EBodyStance::LowRun;
-    const float Crouch=F.Action==ECombatAction::Drag?.78f:B.Stance==EBodyStance::Crouched?1.f:Low?.19f:0.f;
-    if(!(F.Firing() && F.bDefensiveFire))F.Crouch=Blend(F.Crouch,Crouch,4.4f);
+    const float Crouch=F.Action==ECombatAction::Drag?.68f:B.Stance==EBodyStance::Crouched?1.f:Low?.19f:0.f;
+    F.Crouch=Blend(F.Crouch,Crouch,4.2f);
     B.Prone=Blend(B.Prone,Prone?1.f:0.f,Prone?(F.Action==ECombatAction::Dive?3.75f:1.95f):1.65f);
     B.Fold=Blend(B.Fold,Low?1.f:0.f,4.f);
     B.Lean=Blend(B.Lean,B.Weapon==EWeaponPosture::Lean?B.LeanSide:0.f,5.f);
-    B.Lift=Blend(B.Lift,B.HandOnly()?1.f:0.f,3.8f);
+    // Let the last shot kick before withdrawing the rifle. Interruptions
+    // such as a grenade or a new movement order still take priority.
+    const bool Finish=B.Lift>.98f && F.Action==ECombatAction::Hide && State.Time-F.LastShot<.09f;
+    B.Lift=Blend(B.Lift,B.HandOnly() || Finish?1.f:0.f,1.f/B.RaiseTime);
     B.Brace=Blend(B.Brace,B.Weapon==EWeaponPosture::Braced?1.f:0.f,4.f);
     B.Flinch=Blend(B.Flinch,0.f,3.7f);
     if(B.Prone>.01f)

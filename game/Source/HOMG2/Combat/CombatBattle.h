@@ -87,9 +87,8 @@ public:
     FVector PreviewLanding(const FCombatThrow& Live,TArray<FVector>* Path=nullptr) const;
 
     static constexpr int32 ClockHz=120;
-    static constexpr int32 RifleRPM=800;
-    static constexpr int32 RoundTicks=ClockHz*60/RifleRPM;
-    static_assert(RoundTicks*RifleRPM==ClockHz*60);
+    // Asset naming only. Combat cadence belongs to each weapon.
+    static constexpr int32 RecordedRPM=800;
     static constexpr float FixedStep=1.f/ClockHz;
 
     int32 CountActive(int Team) const override;
@@ -190,8 +189,34 @@ private:
     void ReactToDanger();
     void RefreshStance(FCombatFighter& F);
     bool TryShelteredShot(FCombatFighter& F);
+    bool ApproachCorner(FCombatFighter& F);
     bool TrySupportBurst(FCombatFighter& F);
     bool TryCrawl(FCombatFighter& F,FVector Goal);
+    bool LeaveRoad(FCombatFighter& F,FVector Goal);
+    bool CheckCrossing(FCombatFighter& F,float Dt);
+    enum class ECoverLeg : uint8 { Advance, Recover, StageStrike };
+    bool SelectCoverLeg(FCombatFighter& F,FVector Goal,ECoverLeg Purpose);
+    bool MoveToCover(FCombatFighter& F,FVector Goal,bool Recover);
+    bool PlanCrossing(FCombatFighter& F);
+    void SurveyExposure(FCombatFighter& F);
+    bool ValidScreenLanding(const FCombatFighter& F,FVector Point) const;
+    bool CrossingProtected(const FCombatFighter& F,FVector& Gap,int* MinWidthPct=nullptr) const;
+    bool RequestCrossingSmoke(FCombatFighter& F);
+    bool CallDepotScreen(const FCombatFighter& F);
+    bool ClearCrossing(const FCombatFighter& F) const;
+    void RunCrossing(FCombatFighter& F,float Dt);
+    void AuditRoadStep(const FCombatFighter& F);
+    struct FRoadAudit
+    {
+        int Steps=0, Stops=0, Shots=0, Clear=0, Entries=0, Recoveries=0;
+        int Legs=0, Screened=0, ScreenSteps=0, OpenSteps=0, OpenStops=0, Missing=0, Unsafe=0;
+        int EdgeLegs=0, EdgeSteps=0;
+    } RoadAudit;
+    int32 FormationPost(const FCombatFighter& F,FVector Desired) const;
+    bool SplitCrowd(FCombatFighter& F,FVector Goal);
+    bool ResolveStall(FCombatFighter& F,FVector Goal);
+    bool TakeDetour(FCombatFighter& F,FVector Goal);
+    void RecheckEvacuation(FCombatFighter& H,const TCHAR* Reason);
     bool HandleSupplies(FCombatFighter& F);
     UPROPERTY(Transient) TArray<TObjectPtr<class UInstancedStaticMeshComponent>> VehicleParts;
     TArray<TArray<FTransform>> VehicleInstances;
@@ -279,6 +304,8 @@ struct FCombatRescueSystem
 
     void CancelRescue(int SquadId,const TCHAR* Reason);
     void AssignRescue(int SquadId);
+    void RecheckEvacuation(FCombatFighter& Helper,const TCHAR* Reason);
+    bool ProtectedForAid(const FCombatFighter& Helper,const FCombatFighter& Patient,FVector Point) const;
     bool SelectEvacuationRoute(FCombatFighter& Helper,FCombatFighter& Patient);
     bool SafeForAid(const FCombatFighter& Helper,const FCombatFighter& Patient) const;
     bool Rescue(FCombatFighter& Helper);
@@ -292,6 +319,8 @@ struct FCombatWeaponSystem
     ICombatEventSink& Events;
     bool Trace;
 
+    bool CanFireFrom(const FCombatFighter& F,FVector Target) const;
+    bool HandFireClear(const FCombatFighter& F,FVector Foot,FVector Axis,FVector Target,int Side) const;
     void Fire(FCombatFighter& F);
     void StartBurst(FCombatFighter& F,ECombatAction Mode);
     void Suppress(int32 Team,int32 Shooter,FVector From,FVector To,int32 HitId,float Radius,float Force);

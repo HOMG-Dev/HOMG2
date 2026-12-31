@@ -12,9 +12,15 @@ float FTacticalCell::Cost(float Time,float HalfLife) const
 void FTacticalMap::Rebuild(const FCombatRouteProvider& Map)
 {
     ++Revision;
+    RoadLengths.Reset();
     NextUpdate=0;
     for(auto& Side:Fields)for(auto& Pair:Side)Pair.Value.Danger=0;
-    CoverBuckets.Reset(); Entrances.Reset(); Sectors.Reset();
+    CoverBuckets.Reset(); Entrances.Reset(); Sectors.Reset(); Posts.Reset();
+    for(int I=0;I<Map.Nodes.Num();++I)
+    {
+        const auto& N=Map.Nodes[I];
+        if(!N.bRoad && !N.Nearby.IsEmpty())Posts.FindOrAdd(Cell(N.Foot)).Add(I);
+    }
     for(int I=0;I<Map.Cover.Num();++I)
         if(!Map.Cover[I].Surface.IsNone())CoverBuckets.FindOrAdd(Cell(Map.Cover[I].Foot)).Add(I);
     // Split interiors into mutually visible search positions. Crossings of the
@@ -51,6 +57,51 @@ void GatherCells(const TMap<FIntPoint,TArray<int32>>& Index,FVector P,double Rad
     for(int I=A.X;I<=B.X;++I)for(int J=A.Y;J<=B.Y;++J)
         if(const auto* List=Index.Find(FIntPoint(I,J)))Out.Append(*List);
 }
+}
+
+int32 FTacticalMap::StandingNode(const FCombatRouteProvider& Graph,FVector Desired,bool Exact) const
+{
+    const int32 Closest=Graph.Nearest(Desired,false);
+    if(!Graph.Nodes.IsValidIndex(Closest) || !Graph.Nodes[Closest].bRoad)return Closest;
+    TArray<int32> Choices;
+    GatherCells(Posts,Graph.Nodes[Closest].Foot,1350.,Choices);
+    double Best=FMath::Square(1450.);
+    int Result=INDEX_NONE;
+    for(int I:Choices)
+    {
+        const auto& N=Graph.Nodes[I];
+        const double Score=FVector::DistSquared2D(Desired,N.Foot)+(Exact || N.CoverMask?0.:FMath::Square(240.));
+        if(Score<Best && Graph.CanPass(Graph.Nodes[Closest].Foot,N.Foot)){Best=Score;Result=I;}
+    }
+    return Result;
+}
+
+// Charge once at the near kerb and per metre of pavement. A road-spanning
+// edge with dry endpoints must pay the same entry cost as a sampled one.
+float FTacticalMap::CrossingCost(const FCombatRouteProvider& Graph,int A,int B) const
+{
+    const auto& From=Graph.Nodes[A];
+    const auto& To=Graph.Nodes[B];
+    const uint64 Key=(uint64(FMath::Min(A,B))<<32)|uint32(FMath::Max(A,B));
+    const float* Known=RoadLengths.Find(Key);
+    float Length=0;
+    if(Known)Length=*Known;
+    else
+    {
+        const double Distance=FVector::Dist2D(From.Foot,To.Foot);
+        const int N=FMath::Max(1,FMath::CeilToInt(Distance/115.));
+        double Segments=(int(From.bRoad)+int(To.bRoad))*.5;
+        for(int J=1;J<N;++J)
+            Segments+=Graph.Road(FMath::Lerp(From.Foot,To.Foot,double(J)/N))?1.:0.;
+        Length=float(Distance*Segments/N);
+        RoadLengths.Add(Key,Length);
+    }
+    return Length>0?Length*1.3f+(From.bRoad?0.f:520.f):0.f;
+}
+
+void FTacticalMap::NearbyPosts(FVector P,double Radius,TArray<int32>& Out) const
+{
+    GatherCells(Posts,P,Radius,Out);
 }
 
 void FTacticalMap::NearbyCover(FVector P,double Radius,TArray<int32>& Out) const

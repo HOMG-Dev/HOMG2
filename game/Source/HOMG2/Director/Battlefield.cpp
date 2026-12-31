@@ -70,7 +70,7 @@ void FField::Sample(const IDirectorObservation& Scene,double Dt)
         Formation.Centre=Bounds.GetCenter();
         Formation.Spread=Bounds.GetSize().Size2D();
     }
-    else Formation.Centre=(World.Zones[0].Center+World.Zones[1].Center)*.5;
+    else Formation.Centre=World.Layout.Middle;
     bInitialised=true;
 }
 

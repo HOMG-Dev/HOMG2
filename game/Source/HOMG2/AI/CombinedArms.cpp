@@ -92,7 +92,13 @@ void Travel(FTacticalVehicle& V,const FCombatWorldState& World,const FCombatRout
         const FVector Next=Map.Ground(V.Foot+Heading*(V.Spec.Speed*Dt*(Angle==0.?1.:.46)));
         if(!Map.CanDrive(V.Foot,Next+Heading*82.))continue;
         auto Closer=[&](FVector P,double Limit){return FVector::Dist2D(Next,P)<Limit && FVector::Dist2D(Next,P)<FVector::Dist2D(V.Foot,P);};
-        if(World.Units.ContainsByPredicate([&](const auto& F){return !F.bDead && Closer(F.Foot,158.);}) ||
+        if(World.Units.ContainsByPredicate([&](const auto& F){
+            if(F.bDead)return false;
+            if(Closer(F.Foot,158.))return true;
+            if(!F.Crossing.bRunning)return false;
+            const double Gap=FMath::PointDistToSegmentSquared(Next,F.Foot,F.Crossing.Exit);
+            return Gap<FMath::Square(195.) && Gap<FMath::PointDistToSegmentSquared(V.Foot,F.Foot,F.Crossing.Exit);
+        }) ||
             World.Vehicles.ContainsByPredicate([&](const auto& O){return O.Id!=V.Id && Closer(O.Foot,270.);}))continue;
         V.Travel+=float(FVector::Dist(V.Foot,Next));V.Foot=Next;
         if(Angle==0.)V.Stuck=0;
@@ -122,7 +128,7 @@ void ACombatBattleSimulation::DeployVehicles()
         if(Best>=1.e12){UE_LOG(LogCombat,Warning,TEXT("No vehicle deployment near %s"),*Spec.Spawn.ToString());continue;}
         const int32 Id=State.Vehicles.Num();
         auto& V=State.Vehicles.AddDefaulted_GetRef();
-        V.Spec=Spec; V.Id=Id; V.Foot=V.Previous=Position; V.Stores=Spec.Stores; V.Yaw=Spec.Team?180.f:0.f;
+        V.Spec=Spec; V.Id=Id; V.Foot=V.Previous=Position; V.Stores=Spec.Stores; V.Yaw=float(State.Layout.Forward(Spec.Team).Rotation().Yaw);
         V.Aim=V.Foot+FRotator(0,V.Yaw,0).Vector()*1000.;
         V.Home=V.Foot;
         if(Restock && V.Spec.Role==ECombatVehicleRole::Supply)State.Depots[Spec.Team].Add(V.Home);
@@ -131,9 +137,30 @@ void ACombatBattleSimulation::DeployVehicles()
     {
         // A depot survives loss of its truck. A foot-only force may have a
         // supply point too. Never use the player's dragged formation as one.
-        if(!State.Depots[Team].IsEmpty())continue;
-        if(const auto* First=State.Units.FindByPredicate([&](const auto& U){return U.Team==Team;}))
-            State.Depots[Team].Add(First->Foot);
+        if(State.Depots[Team].IsEmpty())
+            if(const auto* First=State.Units.FindByPredicate([&](const auto& U){return U.Team==Team;}))
+                State.Depots[Team].Add(First->Foot);
+        if(State.Depots[Team].IsEmpty())continue;
+        // Place the depot's handover points on actual, dispersed sheltered
+        // positions. A truck may itself park on bare ground. A single
+        // four-metre pickup circle around it would strand the whole squad.
+        const FVector Base=State.Depots[Team][0];
+        TArray<int32> Nearby;
+        State.Tactics.NearbyCover(Base,1800.,Nearby);
+        Nearby.Sort([&](int A,int B)
+        {
+            return FVector::DistSquared2D(Map.Cover[A].Foot,Base)<FVector::DistSquared2D(Map.Cover[B].Foot,Base);
+        });
+        for(int Id:Nearby)
+        {
+            const auto& Post=Map.Cover[Id];
+            const auto P=Post.Foot;
+            if(State.Depots[Team].Num()>=4)break;
+            if(FVector::Dist2D(P,Base)>1800. || Map.Road(P) || Map.IsIndoor(P) ||
+                State.Depots[Team].ContainsByPredicate([&](FVector D){return FVector::Dist2D(P,D)<605.;}) ||
+                !Map.Sheltered(P,P-Post.Normal*6000.) || Map.Nearest(P)==INDEX_NONE)continue;
+            State.Depots[Team].Add(P);
+        }
     }
     for(auto& Q:State.Squads)Q.VehicleContacts.SetNum(State.Vehicles.Num());
 }

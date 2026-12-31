@@ -14,15 +14,40 @@ void ACombatBattleSimulation::EvacuationTestTick()
     if(State.SimFrame==4)
     {
         for(auto& Unit:State.Units)SetAction(Unit,ECombatAction::Look);
-        Patient.Foot=RoutesRef().Ground(FVector(-810,70,0));
-        Medic.Foot=RoutesRef().Ground(FVector(-1040,580,0));
-        Fatality.Foot=RoutesRef().Ground(FVector(-1730,-150,0));
-        Fatality.Path={RoutesRef().Ground(FVector(-630,-150,0))};
-        SetAction(Fatality,ECombatAction::Move);
-        UE_LOG(LogCombat,Display,TEXT("evac_test road=%d"),RoutesRef().Road(Patient.Foot));
+        // Both scripted hits now occur during a genuine crossing. Starting
+        // the actors idle on the road would immediately send them to safety.
+        Medic.Foot=RoutesRef().Ground(FVector(-1220,690,0));
+        auto Cross=[&](FCombatFighter& U,double X,double Y)
+        {
+            U.Foot=RoutesRef().Ground(FVector(X,Y,0));
+            U.Position=U.LastCover={};
+            const auto& Map=RoutesRef();
+            double Best=MAX_dbl;
+            for(int I=0;I<Map.Cover.Num();++I)
+            {
+                const auto& Post=Map.Cover[I];
+                const auto P=Post.Foot;
+                const double D=FVector::Dist2D(P,FVector(X,-920.,0.));
+                const FVector Watch=P-Post.Normal*6000.;
+                if(P.Y> -535. || D>=Best || Map.Road(P) || !Map.CanPass(U.Foot,P) || !Map.Sheltered(P,Watch))continue;
+                Best=D; U.Position={I,P,P,{Watch},false};
+            }
+            U.Path={U.Position.Hide}; U.Step=0; U.FinalGoal=U.Path[0];
+            U.Seen={FVector(7600,150,0),State.Time,7,true};
+            if(PlanCrossing(U))
+            {
+                FVector Screen;
+                for(int I=0;I<3 && !CrossingProtected(U,Screen) && Screen!=U.Foot;++I)
+                    State.Smoke.Add({Screen,State.Time-3.f});
+            }
+            SetAction(U,ECombatAction::Move);
+        };
+        Cross(Patient,-810.,920.);
+        Cross(Fatality,-1730.,780.);
     }
     if(State.SimFrame==ClockHz*2)
     {
+        UE_LOG(LogCombat,Display,TEXT("evac_test road=%d"),RoutesRef().Road(Patient.Foot));
         const FVector Source(7600,150,0);
         Fatality.LastHelped=State.Time-5.f;
         Fatality.Health=0;
@@ -55,15 +80,16 @@ void ACombatBattleSimulation::EvacuationTestTick()
             State.Time,Id,State.Units[Id].Label(),Fig->Body->IsSimulatingPhysics(TEXT("spine_03")),Fig->IsHeld(),
             P.X,P.Y,P.Z,Head.Z,State.Units[Id].Foot.X,State.Units[Id].Foot.Y,FVector::Dist2D(P,State.Units[Id].Foot),RoutesRef().Road(RoutesRef().Ground(P)));
     }
-    if(TestDeadline && (State.SimFrame==ClockHz*62 || State.SimFrame==ClockHz*62+ClockHz/5))
+    const int DeadlineTick=FMath::RoundToInt((2.f+State.Rules.RescueWindow)*ClockHz);
+    if(TestDeadline && (State.SimFrame==DeadlineTick || State.SimFrame==DeadlineTick+ClockHz/5))
     {
-        const bool ExpectedDead=State.SimFrame>ClockHz*62;
+        const bool ExpectedDead=State.SimFrame>DeadlineTick;
         if(State.Units[7].bDead!=ExpectedDead || !Patient.Active() || Patient.LastHelped<32.f)
             UE_LOG(LogCombat,Error,TEXT("Unexpected rescue deadline or delayed treatment failed"));
         UE_LOG(LogCombat,Display,TEXT("rescue_window elapsed=%.2f dead=%d revived_after=%.2f"),
             State.Time-State.Units[7].DownAt,State.Units[7].bDead,Patient.LastHelped-Patient.DownAt);
     }
-    if(State.Time>=(TestDeadline?62.2f:24.f) && !FParse::Param(FCommandLine::Get(),TEXT("CombatRecord")))
+    if(State.Time>=(TestDeadline?State.Rules.RescueWindow+2.2f:State.Rules.TreatmentSeconds+20.f) && !FParse::Param(FCommandLine::Get(),TEXT("CombatRecord")))
     {
         ResetEncounter();
         for(const auto& Fig:Figures)

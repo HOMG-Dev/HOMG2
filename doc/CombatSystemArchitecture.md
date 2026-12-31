@@ -5,13 +5,14 @@
 ## 从编辑器播放到结算
 
 1. [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) 负责地图模式和本地控制器。`ASnowfordBattle::SetupMap` 注册地面、破坏配置和关卡对象，`FSnowfordRoutes` 提供碰撞、路网、室内与地标查询。关卡的大楼与广场用于位置标记和区域行动。
-2. `CombatDeployment.cpp` 的 `BeginDeployment` 冻结战斗时间，待机表现仍可播放。拖放会验证道路、楼层、间距和可达性。拖动预览不写入资产，取消恢复最近确认的点。`StartEncounter` 在已确认阵型上开战。退格重置当前局并回到部署，保留本次运行确认过的阵型。
+2. `CombatDeployment.cpp` 的 `BeginDeployment` 冻结战斗时间，待机表现仍可播放。自动出生和拖放都排除步兵的道路站位，拖放还验证楼层、间距和可达性。拖动预览不写入资产，取消恢复最近确认的点。`StartEncounter` 在已确认阵型上开战。退格重置当前局并回到部署，保留本次运行确认过的阵型。 默认部署优先使用相邻且连通的掩体。
+   移动时由 [CoverRoute.cpp](../game/Source/HOMG2/AI/CoverRoute.cpp) 预订下一处实际掩体，[Exposure.cpp](../game/Source/HOMG2/AI/Exposure.cpp) 检查折线沿途的威胁视线与真实烟幕，[RoadCrossing.cpp](../game/Source/HOMG2/AI/RoadCrossing.cpp) 执行连续穿越。玩家长期命令与当前行进段独立保存。[通用行为和参数](TacticalAI.md#掩体间移动与烟幕) 适用于所有地图。
 3. [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) 的 `StepSimulation` 推进对局。`Present` 消费状态并驱动角色与特效。测试可跳过部分表现，画面和骨骼插槽仍需 PIE 验证。
 4. `ResolveElimination` 按可战斗人数结算。任一方为零即停止，对方获胜，同步归零为平局。倒地者不计入存活战力。地标占有和时钟不触发胜利。结束时停止点射、清空指令、在途弹体和救援，末次爆炸表现可以继续消散。
 
 | 频率 | 顺序与职责 |
 | --- | --- |
-| 120 Hz | `ClockHz` 固定时钟。推进弹体、安排每发射击、核对歼灭。800 发每分钟对应相邻两发相隔 9 个时钟步 |
+| 120 Hz | `ClockHz` 固定时钟。推进弹体、安排每发射击、核对歼灭。按武器的发射时间累计，步枪间隔 0.115 秒，机枪间隔 0.075 秒 |
 | 60 Hz | `Destruction->Animate` 推进破坏表现 |
 | 30 Hz | `TickOrdnance` 复核准备中的投掷物，更新伤势、组织度、体力和压制，执行 `Walk`、姿态与射击 |
 | 30 Hz 内按需 | 临近手雷、感知、个人决策和车辆。感知按交火状态调整间隔，紧急反应单独检查 |
@@ -31,13 +32,13 @@
 | 每方 | 武器及点射 | 手雷 | 烟雾弹 | RPG |
 | --- | --- | --- | --- | --- |
 | 1、2、3、5、6、7 号步兵 | 步枪，3–5 发 | 4 | 2 | 0 |
-| 4、8 号重装 | 轻机枪，6–9 发 | 4 | 3 | 8 |
+| 4、8 号重装 | 轻机枪，9–16 发 | 4 | 3 | 8 |
 
 [CombatOrdnance.h](../game/Source/HOMG2/Combat/CombatOrdnance.h) 中的 `FCombatLoadout::FromSpec` 生成个人初始库存。`PlanSupport`、`TryRocketAttack` 和 `TickOrdnance` 决定准备与实际扣弹。自主支援根据近期情报、危险程度和余量选择，允许整局保留道具。手雷和烟雾弹使用重力、碰撞、反弹及引信，RPG 使用直线扫掠和首次接触。弹体实现在 `CombatProjectile.cpp`。
 
 ## 角色和救援
 
-`DownFighter` 清理指令和准备动作，记录倒地时间。仍有可战斗队友时，`CombatRescue.cpp` 为每个小队选择施救者和安全掩体，接近伤员、拖拽、放下、复核双方遮挡，再完成急救。**60 秒窗口包含接近、转移和治疗**。被打断会松手并释放任务，超过期限仍未获救则阵亡。自行包扎使用独立动作。救援不会补充消耗品。
+倒地时清理指令和准备动作，记录倒地次数与时刻。首次倒地默认有 104 秒完成接近、必要的拖行和急救。可安全接触时就地救治，遇阻时优先恢复当前任务。正常治疗需要 11.5 秒有效时间，医疗兵用时乘 0.52。救援不会补充消耗品。后续倒地、特殊中止和换点规则见[通用战术 AI](TacticalAI.md#地图与行动)。
 
 `ACombatInfantry` 管理 UE Manny、布娃娃、`spine_03` 拖拽锚点和恢复。`CombatRifleAnimation.cpp` 管理持枪和方向步态，按位移驱动步态，结合脚部固定减轻滑步。`SnowfordInfantry.cpp` 指定本地图的枪声和枪口资源。换骨架要同时核对物理资产、手部、枪口和拖拽锚点。
 

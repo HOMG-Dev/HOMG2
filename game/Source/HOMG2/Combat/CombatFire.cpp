@@ -10,6 +10,23 @@ FVector Chest(const FCombatFighter& F)
     return F.Eye()-FVector(0,0,27.-14.*F.Body.Prone)-F.Body.Forward()*(F.Body.Prone*18.);
 }
 
+double Dispersion(const FCombatFighter& F,const FCombatDecisionSpec& Settings,float Smoke)
+{
+    const auto& Body=F.Body;
+    const auto& Weapon=F.Kit.Weapon;
+    const double Speed=F.Move.Size2D()*.01;
+    const double Base=Settings.BaseSpread/Weapon.SpreadScale+
+        Settings.SuppressedSpread*F.Suppression*.01+Settings.MovingSpread*Speed;
+    const double Braced=F.Kit.IsHeavy()?FMath::Max(Body.Prone,Body.Brace):0.;
+    const double Rested=FMath::Lerp(double(Weapon.SettleGain),FMath::Min(.46,double(Weapon.SettleGain)),Braced);
+    const double Steadiness=FMath::Lerp(double(Settings.UnsettledScale),Rested,Body.Settled);
+    const double Posture=FMath::Lerp(FMath::Lerp(1.f,Settings.CrouchSpreadScale,F.Crouch),Settings.ProneSpreadScale,Body.Prone);
+    const double Support=FMath::Lerp(1.,.8,F.Kit.IsHeavy()?Body.Prone:0.f)*FMath::Lerp(1.f,Settings.BracedSpreadScale,Body.Brace);
+    const double Cone=Base*Steadiness*Posture*Support*(1.+3.2*Body.Flinch)*(1.+Smoke);
+    if(Body.HandOnly())return FMath::Min(.1,Cone*4.2);
+    return Body.Intent==EFireIntent::Area?Cone*1.25:Cone;
+}
+
 bool TraceBody(const FCombatFighter& F,FVector Start,FVector Dir,double& Length)
 {
     bool Hit=false;
@@ -74,6 +91,41 @@ void FCombatWeaponSystem::Suppress(int32 Team,int32 Shooter,FVector From,FVector
     }
 }
 
+bool FCombatWeaponSystem::HandFireClear(const FCombatFighter& F,FVector Foot,FVector Axis,FVector Target,int Side) const
+{
+    // A clear muzzle alone can be on the wrong side of a wall. Test the
+    // reach, receiver and barrel up to the frozen report, including allies.
+    const FVector Port=FCombatBody::HandPort(Foot,Axis,Side);
+    const FVector Margin=Side?FVector(Axis.Y,-Axis.X,0.)*(Side*4.):FVector(0,0,-4.);
+    const FVector Inner=Port+Margin;
+    return Routes.Sees(Foot+FVector(0,0,89.),Port) && Routes.Sees(Port,Target) &&
+        Routes.Sees(Inner,Inner+(Target-Inner).GetSafeNormal()*FMath::Min(180.,FVector::Dist(Target,Inner))) &&
+        Host.FriendlyClear(F,Port,Target);
+}
+
+// A reservation is never evidence of protection on its own. Probe the
+// actual firing sector and the short step back to the crouching position.
+bool FCombatPosition::Protects(const FCombatRouteProvider& Map,FVector Foot,FVector Threat) const
+{
+    if(!Valid() || !bReady || FVector::DistSquared2D(Foot,Hide)>MaxPeek*MaxPeek ||
+        Map.Road(Foot) || !Map.Sheltered(Hide,Threat))return false;
+    if(FVector::DistSquared2D(Foot,Hide)<=9.)return true;
+    return FVector::DistSquared2D(Foot,Fire)<=FMath::Square(10.) &&
+        Map.CanPass(Foot,Hide) && !Map.CrossesRoad(Foot,Hide,35.);
+}
+
+bool FCombatWeaponSystem::CanFireFrom(const FCombatFighter& F,FVector Target) const
+{
+    if(F.Crossing.Busy() || F.Moving())return false;
+    if(F.Position.Valid())return F.Position.Protects(Routes,F.Foot,Target);
+    // Contact within a room is the sole exception. No area fire through
+    // a doorway or from an outdoor position, even at point-blank range.
+    return !F.Body.HandOnly() && State.Units.IsValidIndex(F.BurstTarget.Enemy) &&
+        F.Target==F.BurstTarget.Enemy && F.Mind.bVisible && !Routes.Road(F.Foot) &&
+        FVector::DistSquared2D(F.Foot,Target)<=FMath::Square(FCombatPressure::CloseRange) &&
+        Routes.IsIndoor(F.Foot) && Routes.IsIndoor(Target);
+}
+
 void FCombatWeaponSystem::Fire(FCombatFighter& F)
 {
     using Action=ECombatAction;
@@ -88,16 +140,22 @@ void FCombatWeaponSystem::Fire(FCombatFighter& F)
         Host.PullBack(F);
     };
     if(F.Burst<=0 || F.Ammo<=0){Stop(TEXT("dry"));return;}
-    if(F.Position.Valid())F.bDirectRoomFire=F.bDefensiveFire=false;
     const bool Hand=F.Body.HandOnly();
     const auto* Intended=State.Units.IsValidIndex(F.BurstTarget.Enemy)?&State.Units[F.BurstTarget.Enemy]:nullptr;
-    if((F.Position.Valid() && !Routes.Sheltered(F.Position.Hide,F.Position.Watch.Last)) ||
-        (F.bDirectRoomFire && (!Intended || FVector::Dist2D(F.Foot,Intended->Foot)>FCombatPressure::CloseRange ||
-        !Routes.IsIndoor(F.Foot) || !Routes.IsIndoor(Intended->Foot))))
-        {Stop(TEXT("uncovered"));return;}
+    if(!CanFireFrom(F,F.BurstTarget.Last)){Stop(TEXT("uncovered"));return;}
     const FVector From=F.Muzzle();
-    if(Hand && !Routes.Sees(F.Foot+FVector(0,0,89),From)){Stop(TEXT("hand_blocked"));return;}
     FVector Aim=F.BurstTarget.Last+FVector(0,0,126);
+    if(Hand)
+    {
+        if(F.Body.Lift<.99f || F.Body.Forward().Dot((Aim-F.Foot).GetSafeNormal2D())<.999)
+        {
+            if(State.Time-F.LastAction>1.15f)Stop(TEXT("posture"));
+            return;
+        }
+        if(!F.AtCover() || F.Crouch<.98f || Routes.Sees(F.Eye(),Aim) ||
+           !HandFireClear(F,F.Foot,F.Body.Forward(),Aim,int(F.Body.LeanSide)))
+            {Stop(TEXT("hand_blocked"));return;}
+    }
     const float Haze=Host.Obscuration(From,Aim);
     const bool Blind=Hand || Haze>=FCombatSmoke::BlockThreshold;
     const bool Visible=!Blind && Intended && Intended->Active() && F.Mind.bVisible && F.Target==Intended->Id &&
@@ -106,14 +164,15 @@ void FCombatWeaponSystem::Fire(FCombatFighter& F)
     if(Blind && F.Action!=Action::BlindFire)Host.SetAction(F,Action::BlindFire);
     if(Visible)
     {
+        if(!CanFireFrom(F,Intended->Foot)){Stop(TEXT("flanked"));return;}
         F.BurstTarget.Last=Intended->Foot;
         F.AimPoint=Intended->Foot;
         const auto Torso=CombatFire::Chest(*Intended);
         Aim=Routes.Sees(From,Torso)?Torso:Intended->Eye()-FVector(0,0,5.);
     }
-    if((F.bDefensiveFire && (!Visible || F.Moving())) || !Host.FriendlyClear(F,From,Aim))
+    if((F.bDirectRoomFire && !Visible) || !Host.FriendlyClear(F,From,Aim))
         {Stop(TEXT("crossing"));return;}
-    if(F.Body.Forward().Dot((Aim-From).GetSafeNormal2D())<.86 || (Hand && F.Body.Lift<.92f))
+    if(F.Body.Forward().Dot((Aim-From).GetSafeNormal2D())<.86)
     {
         if(State.Time-F.LastAction>1.15f)Stop(TEXT("posture"));
         return;
@@ -121,15 +180,14 @@ void FCombatWeaponSystem::Fire(FCombatFighter& F)
     if(!Routes.Sees(From,From+(Aim-From).GetSafeNormal()*FMath::Min(110.,FVector::Dist(Aim,From))))
         {Stop(TEXT("muzzle"));return;}
     const double Distance=FVector::Dist(From,Aim);
-    const double Steady=1.-.24*F.Body.Settled-.13*F.Body.Prone-.18*F.Body.Brace;
-    const double Spread=(.012+F.Suppression*.00022+.006*(1.-F.Mind.Discipline)+.018*Haze+
-        (Hand?.041:F.Body.Intent==EFireIntent::Area?.012:0.))*Steady/FMath::Max(.3f,F.Kit.Weapon.SpreadScale);
+    const double Spread=CombatFire::Dispersion(F,State.Rules.Decisions,Haze);
     const FVector Forward=(Aim-From).GetSafeNormal();
-    FVector AxisA,AxisB;
-    Forward.FindBestAxisVectors(AxisA,AxisB);
+    FVector AxisA=FVector::UpVector.Cross(Forward).GetSafeNormal();
+    if(AxisA.IsNearlyZero())AxisA=FVector::RightVector;
+    const FVector AxisB=Forward.Cross(AxisA);
     const double Angle=State.Rng().FRandRange(0.f,2.f*PI);
     const double Radius=FMath::Sqrt(-2.*FMath::Loge(FMath::Max(.0001,double(State.Rng().FRand()))))*Spread;
-    const FVector Dir=(Forward+Radius*(AxisA*FMath::Cos(Angle)+AxisB*FMath::Sin(Angle))).GetSafeNormal();
+    const FVector Dir=(Forward+Radius*(AxisA*FMath::Cos(Angle)+AxisB*(.75*FMath::Sin(Angle)))).GetSafeNormal();
     double Reach=FMath::Min(38000.,Distance+5200.);
     FHitResult Block;
     bool Wall=!Routes.Sees(From,From+Dir*Reach,&Block);
@@ -171,12 +229,16 @@ void FCombatWeaponSystem::Fire(FCombatFighter& F)
     --F.Burst; --F.Ammo; ++F.Shots;
     F.Stamina=FMath::Max(0.f,F.Stamina-.31f);
     F.LastShot=State.Time;
-    F.NextShot=float(State.SimFrame+F.Kit.Weapon.ShotTicks)*ACombatBattleSimulation::FixedStep;
+    const float Interval=F.Kit.Weapon.Seconds(ACombatBattleSimulation::ClockHz);
+    const int Fired=F.BurstSize-F.Burst;
+    if(Fired==1 || State.Time>F.NextShot+ACombatBattleSimulation::FixedStep)
+        F.BurstStart=State.Time-(Fired-1)*Interval;
+    F.NextShot=F.BurstStart+Fired*Interval;
     State.Shots.Add({F.Id,From,To,State.Time});
     if(F.Burst==F.BurstSize-1)State.Sounds.Add({From,State.Time,F.Kit.IsHeavy()?9500.f:7100.f,F.Id});
     Events.Fired(F,State.Shots.Last(),Hit,Block);
     Suppress(F.Team,F.Id,From,To,HitId,float(F.Kit.Weapon.NearMissCm),F.Kit.Weapon.SuppressionScale);
-    if(Hit)ApplyWound(State.Units[HitId],State.Rng().FRandRange(22.f,41.f),F.Foot,F.Id);
+    if(Hit)ApplyWound(State.Units[HitId],F.Kit.Weapon.Damage,F.Foot,F.Id);
     FCombatWitness Evidence{ECombatWitnessKind::Shot,State.Time,F.Id,Hit?HitId:F.BurstTarget.Enemy,From,To};
     if(Hit)
     {
@@ -193,11 +255,14 @@ void FCombatWeaponSystem::Fire(FCombatFighter& F)
             F.BurstTarget.Last.X*.01,F.BurstTarget.Last.Y*.01,Blind);
         const auto* Report=Hit?&State.Units[HitId]:Intended;
         const FVector Where=Report?Report->Foot:F.BurstTarget.Last;
-        UE_LOG(LogCombat,Display,TEXT("shot %.3f %d %d %.1f %d %.1f %d %d %d %d %d %d %d %.1f %.1f %.1f %.1f %d %d %.2f %.2f %d %d %d %d %.2f"),
+        UE_LOG(LogCombat,Display,TEXT("shot %.3f %d %d %.1f %d %.1f %d %d %d %d %d %d %d %.1f %.1f %.1f %.1f %d %d %.2f %.2f %d %d %d %d %.2f interval=%.4f left=%d intended=%d area=%d hand=%d covering=%d spread=%.5f protected_origin=%d prone=%d band=%d initial_range=%.2f side=%d offset_cm=%.1f"),
             State.Time,F.Id,Evidence.Target,Distance*.01,Hit,Report?Report->Health:0.f,F.Group,F.BurstSize-F.Burst,F.BurstSize,F.Position.Slot,
             Routes.Road(F.Foot),F.bSheltered,Visible,F.Foot.X*.01,F.Foot.Y*.01,Where.X*.01,Where.Y*.01,
-            Routes.IsIndoor(F.Foot)&&Routes.IsIndoor(Where),Wall,To.X*.01,To.Y*.01,F.bDirectRoomFire,F.bDefensiveFire,
-            F.Moving(),F.Pressure.Pinned(State.Time),State.Time-F.LastTransit);
+            Routes.IsIndoor(F.Foot)&&Routes.IsIndoor(Where),Wall,To.X*.01,To.Y*.01,F.bDirectRoomFire,0,
+            F.Moving(),F.Pressure.Pinned(State.Time),State.Time-F.LastTransit,Interval,F.Ammo,
+            F.BurstTarget.Enemy,F.Body.Intent==EFireIntent::Area,Hand,F.bBurstCovering,Spread,
+            F.Position.Protects(Routes,F.Foot,F.BurstTarget.Last),F.Body.Prone>.8f,int(F.Mind.AmmoBand),
+            F.BurstRangeCm*.01f,Hand?int(F.Body.LeanSide):0,F.Position.Valid()?FVector::Dist2D(F.Foot,F.Position.Hide):0.);
     }
     if(!F.Burst)Host.PullBack(F);
 }

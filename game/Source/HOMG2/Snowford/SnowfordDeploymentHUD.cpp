@@ -336,7 +336,7 @@ void ASnowfordHUD::DrawDeployment(ASnowfordController& PC,ACombatBattleSimulatio
     P.Weapon(IsHeavy,L+36,T+92,46,GunHot?TeamColor:Parchment);
     P.Label(FString::Printf(TEXT("%d / %d"),Unit.Ammo,Unit.Kit.Capacity()),L+91,T+91,10.5f,Parchment,true);
     if(GunHot)Tip=FString::Printf(TEXT("%s    每分钟 %d 发    点射 %d 至 %d 发"),
-        IsHeavy?TEXT("轻机枪"):TEXT("突击步枪"),B.ClockHz*60/Unit.Kit.Weapon.ShotTicks,Unit.Kit.MinBurst(),Unit.Kit.MaxBurst());
+        IsHeavy?TEXT("轻机枪"):TEXT("突击步枪"),FMath::RoundToInt(60.f/Unit.Kit.Weapon.Seconds(B.ClockHz)),Unit.Kit.MinBurst(),Unit.Kit.MaxBurst());
     P.Fill(L+124,T+84,1,16,DeploymentDivider);
     const auto Kit=[&](float Left,EMark Icon,int32 Count,const TCHAR* Item)
     {

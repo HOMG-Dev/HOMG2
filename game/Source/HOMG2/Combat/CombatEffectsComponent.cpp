@@ -22,7 +22,9 @@ void FCombatPresentationEvents::Fired(const FCombatFighter& F,const FCombatShot&
 {
     if(IsRunningDedicatedServer() || IsRunningCommandlet() || Battle.View().bFastForward)return;
     auto* Fighter=Battle.Figures[F.Id].Get();
-    Fighter->Discharge(Shot.To,(F.Shots+F.Id)%3,F.Burst==F.BurstSize-1?F.BurstSize:0);
+    const bool Recorded=FMath::IsNearlyEqual(F.Kit.Weapon.Seconds(ACombatBattleSimulation::ClockHz),.075f) &&
+        (F.Kit.IsHeavy()?F.BurstSize>=6 && F.BurstSize<=9:F.BurstSize>=3 && F.BurstSize<=5);
+    Fighter->Discharge(Shot.To,(F.Shots+F.Id)%3,Recorded?(F.Burst==F.BurstSize-1?F.BurstSize:0):1);
     Battle.Effects->Gunshot(Shot,Fighter->Muzzle(),F.Kit.IsHeavy(),Hit,Block,Battle.RoutesRef(),*Battle.ImpactGround);
     UE_LOG(LogCombatPresentation,Verbose,TEXT("fire %.3f id=%d"),Shot.At,F.Id);
 }

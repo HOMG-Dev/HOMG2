@@ -5,7 +5,7 @@
 #include "CombatRules.h"
 enum class ECombatPayload : uint8 { Frag, Smoke, RPG };
 enum class EImpactGround : uint8 { None, Soil, Pavement, Dressing };
-enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike, Vehicle };
+enum class ECombatRequest : uint8 { Attack, Advance, Withdraw, Evacuate, PlayerStrike, Vehicle, Crossing, DepotScreen };
 
 // A surface designation is independent of both a unit's movement order and any
 // particular throw animation. It can survive a cancelled windup, never a launch.
@@ -73,7 +73,7 @@ struct FCombatLoadout
     }
     static FCombatLoadout For(ECombatRole InRole)
     {
-        return InRole==ECombatRole::Heavy ? FCombatLoadout{InRole,4,3,8,{60,6,9,9,4.2f,.73f,1.38f,440.,1.35f,2.28f},.86} : FCombatLoadout{};
+        return FromSpec(InRole,FCombatRuleSet{}.ForRole(InRole));
     }
     bool IsHeavy() const { return Role==ECombatRole::Heavy; }
     int32 Capacity() const { return Weapon.Magazine; }
@@ -111,6 +111,9 @@ struct FCombatThrow
     bool bWallStrike=false;
     FVector DesignatedSight() const {return ReservedArea()+FVector(0.,0.,bWallStrike?0.:90.);}
     const FVector& ReservedArea() const { return RocketAim.IsSet()?RocketAim.GetValue():End; }
+    // Scale the sampled error, including the short-range cutoff, exactly once.
+    static constexpr float RocketErrorScale=.5f;
+    static float FragErrorCm(float Pressure){return 1.12f*(75.f+Pressure*1.4f);}
     static double DesignatedRadius(double Sample);
     static FVector RocketScatter(FRandomStream& Stream,float Range,float Pressure,float Age,float Cloud);
     float Release=0, Flight=0, Fuse=0;
@@ -124,12 +127,16 @@ struct FCombatThrow
     FVector ImpactNormal=FVector::UpVector;
     int32 Bounces=0;
     bool bResting=false;
+    // Optional diagnostic snapshot of the planned lane, frozen at release.
+    TSharedPtr<const struct FCombatCrossing> ScreenTrace;
+    bool bCoveredFrag=false; // preserve the original reason across windup
     bool bFromPeek=false; // Return to the same cover slot after launching or cancelling.
     // Constant game speed in cm/s. No thrust phases, drag, drop or homing.
     static constexpr double RocketSpeed=22500.;
     static float DamageRadiusFor(ECombatPayload Payload){return FCombatBlastProfile::For(Payload).Radius;}
     static float WindupFor(ECombatPayload Payload){return Payload==ECombatPayload::RPG?.86f:.68f;}
     bool IsRocket() const {return Kind==ECombatPayload::RPG;}
+    bool IsDepotScreen() const {return Kind==ECombatPayload::Smoke && Purpose==ECombatRequest::DepotScreen;}
     bool IsPlayerStrike() const {return IsRocket() && Purpose==ECombatRequest::PlayerStrike;}
     static constexpr double RocketRadius=5.8;
     double Radius() const {return IsRocket()?RocketRadius:Kind==ECombatPayload::Smoke?4.7:4.1;}
@@ -155,19 +162,25 @@ struct FCombatSmoke
     float Born=0;
     int32 Owner=INDEX_NONE;
     float StoryStamp=0.f;
-    static constexpr float Lifetime=18.f;
+    static constexpr float FullRadiusAt=2.5f, FadeAt=13.f, Lifetime=18.f;
     static constexpr float BlockThreshold=.64f;
     float Density(float Time) const
     {
         const float Age=Time-Born;
-        return FMath::SmoothStep(0.f,1.65f,Age)*(1.f-FMath::SmoothStep(13.f,Lifetime,Age));
+        return FMath::SmoothStep(0.f,1.65f,Age)*(1.f-FMath::SmoothStep(FadeAt,Lifetime,Age));
     }
     float Radius(float Time) const
     {
-        return 710.f*FMath::Lerp(.17f,1.f,FMath::SmoothStep(0.f,2.5f,Time-Born));
+        return 710.f*FMath::Lerp(.17f,1.f,FMath::SmoothStep(0.f,FullRadiusAt,Time-Born));
     }
     FVector Center(float Time) const { return Origin+FVector(0,0,Radius(Time)*.185); }
     FVector Extent(float Time) const { return FVector(1.,1.,.51)*Radius(Time); }
+    bool Contains(FVector Point,float Time,double Margin=0.) const
+    {
+        if(Density(Time)<BlockThreshold)return false;
+        const FVector Size=Extent(Time)-FVector(Margin);
+        return Size.GetMin()>0. && ((Point-Center(Time))/Size).SizeSquared()<1.;
+    }
     // Fraction of vision lost along the actual segment. A cloud behind either
     // endpoint or below an elevated sightline cannot obscure that sightline.
     float Opacity(FVector A,FVector B,float Time) const;

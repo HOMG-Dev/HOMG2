@@ -92,7 +92,9 @@ public:
             Mouse(Slot,false);
             Test.TestEqual(TEXT("Select the heavy from the viewport"),PC->DeploymentState().Selected,3);
             FVector2D Target;
-            PC->ProjectWorldLocationToScreen(FVector(-3240.,0.,16.),Target,true);
+            Test.TestTrue(TEXT("Reject deployment on the carriageway"),
+                B->PlaceSoldier(3,FVector(-3240.,0.,16.),true)==ECombatPlacement::Blocked);
+            PC->ProjectWorldLocationToScreen(FVector(-4400.,530.,0.),Target,true);
             Mouse(Slot,true);
             Mouse(Target,false);
             Test.TestTrue(TEXT("Drag places the unit without unpausing"),B->HasCustomDeployment() && B->IsDeploying());

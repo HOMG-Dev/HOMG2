@@ -16,7 +16,8 @@ bool ACombatBattleSimulation::AtOrderedPosition(const FCombatFighter& F) const
 {
     if(!F.Order.Active())return false;
     if(F.Order.Attacking() && !InAttackArea(F.Order,F.Foot))return false;
-    const double Radius=F.Order.Attacking()?(RoutesRef().IsIndoor(F.Order.Slot)?180.:305.):85.;
+    const double Radius=F.Order.Attacking()?(RoutesRef().IsIndoor(F.Order.Slot)?180.:305.):
+        F.AtCover() && RoutesRef().CanPass(F.Foot,F.Order.Slot)?255.:85.;
     return FVector::DistSquared2D(F.Foot,F.Order.Slot)<=Radius*Radius;
 }
 
@@ -34,7 +35,7 @@ ECombatPlacement ACombatBattleSimulation::CheckOrderAnchor(ECombatOrder Kind,FVe
     // The monument is a valid attack target. Preview and commit its exact
     // anchor while staging the soldiers on reachable ground around it.
     AroundObstacle=Kind==ECombatOrder::Attack && Ground==ECombatPlacement::Blocked &&
-        !Point.ContainsNaN() && (FMath::Abs(Point.Z-Anchor.Z)<100. || IsInside(1,Point));
+        !Point.ContainsNaN() && (FMath::Abs(Point.Z-Anchor.Z)<100. || RoutesRef().MayTargetObstacle(Point));
     return AroundObstacle?ECombatPlacement::Clear:Ground;
 }
 
@@ -65,21 +66,21 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
         const auto Ground=Host.CheckOrderAnchor(Kind,Point,Anchor,AroundObstacle);
         if(Ground!=ECombatPlacement::Clear)return Ground;
         if(Kind==ECombatOrder::Attack)
-            for(int32 I=0;I<UE_ARRAY_COUNT(State.Zones);++I)
+            for(int32 I=0;I<State.Zones.Num();++I)
                 if(Host.IsInside(I,Anchor)){Objective=I;break;}
         const bool Indoor=Map.IsIndoor(Anchor);
-        const double Spacing=Indoor?193.:455.;
+        const double Spacing=FCombatOrder::Spacing(Indoor);
         auto Reserve=[&](FVector Candidate)
         {
             FVector Foot;
-            if(Host.CheckGround(Candidate,Foot)!=ECombatPlacement::Clear || Map.IsIndoor(Foot)!=Indoor)return;
+            if(Host.CheckGround(Candidate,Foot)!=ECombatPlacement::Clear || Map.IsIndoor(Foot)!=Indoor || Map.Road(Foot))return;
             if(Kind==ECombatOrder::Attack)
             {
                 if(Objective!=INDEX_NONE && !Host.IsInside(Objective,Foot))return;
                 if(Objective==INDEX_NONE && FVector::DistSquared2D(Foot,Anchor)>FMath::Square(FCombatOrder::AreaRadius))return;
             }
             for(const FVector& Existing:Slots)
-                if(FVector::DistSquared2D(Foot,Existing)<FMath::Square(Spacing*.83))return;
+                if(FVector::DistSquared2D(Foot,Existing)<FMath::Square(FCombatOrder::SlotClearance(Indoor)))return;
             for(const auto& Other:State.Units)
             {
                 if(!Other.Active() || Other.Team!=Side || Members.Contains(Other.Id))continue;
@@ -88,7 +89,26 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
             }
             Slots.Add(Foot);
         };
-        if(!AroundObstacle)Reserve(Anchor);
+        // Commands keep their exact anchor. Match soldiers to nearby real
+        // shelters first, spreading them across different collision surfaces.
+        TArray<int32> Shelters;
+        State.Tactics.NearbyCover(Anchor,2400.,Shelters);
+        const auto Score=[&](int I)
+        {
+            const auto& Post=Map.Cover[I];
+            return FVector::Dist2D(Post.Foot,Anchor)+
+                FMath::Max(0.,Post.Normal.Dot(State.Layout.Forward(Side))+.2)*350.;
+        };
+        Shelters.Sort([&](int A,int B){return Score(A)<Score(B);});
+        for(int I:Shelters)
+        {
+            const auto& Post=Map.Cover[I];
+            if(FVector::DistSquared2D(Post.Foot,Anchor)>FMath::Square(2200.) ||
+               !Map.Sheltered(Post.Foot,Post.Foot-Post.Normal*6000.))continue;
+            Reserve(Post.Foot);
+            if(Slots.Num()==Members.Num())break;
+        }
+        if(!AroundObstacle && Slots.Num()<Members.Num())Reserve(Anchor);
         // Disperse around the clicked location, testing actual reachable ground.
         // Prefer the side facing the group's centre. No random draws affect combat.
         FVector Centre=FVector::ZeroVector;
@@ -188,12 +208,14 @@ ECombatPlacement FCombatOrderSystem::IssueOrder(int32 Side,const TArray<int32>& 
         }
         F.Order={Kind,Anchor,Slots.IsEmpty()?FVector::ZeroVector:Slots[Allocation[I]],Objective};
         F.Order.Task=TaskId;
+        if(!F.Crossing.bRunning)F.Crossing={};
+        F.Mind.Travel={};
         F.Assignment={};
         F.Mind.NextThink=0;
         F.bOverwatch=false;
         F.SearchUntil=0;
         // Do not tear down the path or pose of an in-flight throw, burst or evacuation.
-        if(State.Squads[F.Squad].Helper!=F.Id && !F.Throwing() && !F.Exposing()
+        if(!F.Crossing.bRunning && State.Squads[F.Squad].Helper!=F.Id && !F.Throwing() && !F.Exposing()
             && F.Action!=ECombatAction::Retract && F.Action!=ECombatAction::Bandage && F.Action!=ECombatAction::Reload)
         {
             // Reissuing an order must not evict someone from a firing position

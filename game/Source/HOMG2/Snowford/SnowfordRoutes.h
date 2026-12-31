@@ -32,6 +32,8 @@ struct FSnowfordRoutes : public FCombatRouteProvider
         return !bHallDown && FMath::Abs(P.X-300.)<1635. && FMath::Abs(P.Y+1800.)<645.;
     }
     bool IsIndoor(FVector P) const override { return Hall(P); }
+    int32 ObjectiveCount() const override {return 2;}
+    bool MayTargetObstacle(FVector P) const override {return ContainsObjective(1,P);}
     FVector ObjectiveCenter(int32 Objective) const override
     {
         return Objective==0 ? FVector(300.,-1800.,41.) : FVector(160.,1849.,14.);

@@ -3,10 +3,10 @@
 
 namespace CombatIntel
 {
-bool Facing(const FCombatFighter& Observer,FVector At,float FullView)
+bool Facing(const FCombatFighter& Observer,FVector At,float FullView,float CloseCm)
 {
     const FVector Delta=At-Observer.Foot;
-    return Delta.SizeSquared2D()<FMath::Square(490.) ||
+    return Delta.SizeSquared2D()<FMath::Square(CloseCm) ||
         Observer.Body.Forward().Dot(Delta.GetSafeNormal2D())>=FMath::Cos(FMath::DegreesToRadians(FullView*.5f));
 }
 
@@ -25,7 +25,7 @@ void Report(FCombatWorldState& State,int32 Squad,const FCombatContact& Contact,f
         if(State.Inbox.ContainsByPredicate([&](const auto& Msg){return Msg.Destination==Q.Id &&
                Msg.Report.Enemy==Contact.Enemy && Msg.Report.bVisual==Contact.bVisual &&
                Contact.Stamp-Msg.Report.Stamp<.26f;}))continue;
-        const float Delay=State.Rules.Decisions.RadioDelay+(Q.Id==Squad?0.f:State.Rules.Decisions.ReportRelay);
+        const float Delay=State.Squads[Squad].Delay(State.Rules.Decisions)+(Q.Id==Squad?0.f:State.Rules.Decisions.ReportRelay);
         State.Inbox.Add({Contact,State.Time+Delay,LastFire,Q.Id});
     }
 }
@@ -93,7 +93,9 @@ void ACombatBattleSimulation::Sense()
         auto& P=F.Pressure;
         if(!P.Pinned(Now))P.PinOrigin=F.Foot;
         const float PreviousVisual=P.LastVisual;
-        M.NextSense=Now+(Now-F.LastThreat<3.f || Now-F.LastIncoming<2.f?.105f:.215f)+.004f*(F.Id%4);
+        const bool Alert=Now-F.LastThreat<Spec.MemorySeconds || Now-F.LastIncoming<2.f || F.Exposing();
+        const float Period=1.f/(Alert?Spec.PerceptionHz:Spec.IdlePerceptionHz);
+        M.NextSense=FMath::Max(Now-1.f/30.f,M.NextSense)+Period;
         const FVector Eye=F.Eye();
         int Rays=Spec.ScanBudget;
         const float Range=Spec.SightCm*M.SightScale*(1.f-F.Suppression*.0035f);
@@ -104,9 +106,9 @@ void ACombatBattleSimulation::Sense()
             if(T.LastChecked==Now)return;
             const double D=FVector::Dist2D(F.Foot,E.Foot);
             const bool Loud=Now-E.LastShot<.58f;
-            const double Reach=Range*(Loud?1.22:E.Moving()?1.1:1.)*(1.-.25*E.Body.Prone);
+            const double Reach=Range*(1.-.25*E.Body.Prone);
             bool Visible=false;
-            if(D<=Reach && CombatIntel::Facing(F,E.Foot,Spec.FullViewDegrees) && Rays>0)
+            if(D<=Reach && CombatIntel::Facing(F,E.Foot,Spec.FullViewDegrees,Spec.CloseAwarenessCm) && Rays>0)
             {
                 --Rays;
                 Visible=VisibleLine(Eye,E.Eye());
@@ -123,7 +125,7 @@ void ACombatBattleSimulation::Sense()
                     CombatIntel::Hear(State,F,E.Id,E.Foot,false);
                 return;
             }
-            if(Now-T.LastVisual>1.1f)T.ReadyAt=Now+M.Reaction*(D<1100.?.52f:1.f);
+            if(Now-T.LastVisual>1.1f)T.ReadyAt=Now+M.Reaction*(D<Spec.CloseAwarenessCm?.5f:1.f);
             const bool Transmit=Now-T.LastVisual>.6f || Now-Q.Contacts[E.Number].Stamp>.34f ||
                 (Loud && E.LastShot>T.LastFiring);
             T.Source=EIntelSource::Visual;
@@ -146,14 +148,14 @@ void ACombatBattleSimulation::Sense()
         for(const auto& V:State.Vehicles)
         {
             if(!V.Active() || V.Spec.Team==F.Team || Rays<=0 || FVector::Dist2D(V.Foot,F.Foot)>Range ||
-                !CombatIntel::Facing(F,V.Foot,Spec.FullViewDegrees) || Now-Q.VehicleContacts[V.Id].Stamp<.5f)continue;
+                !CombatIntel::Facing(F,V.Foot,Spec.FullViewDegrees,Spec.CloseAwarenessCm) || Now-Q.VehicleContacts[V.Id].Stamp<.5f)continue;
             --Rays;
             if(!VisibleLine(Eye,V.Centre()+FVector(0,0,35)))continue;
             for(const auto& Allied:State.Squads)
             {
                 if(Allied.Team!=F.Team || State.Inbox.ContainsByPredicate([&](const auto& Msg){
                     return Msg.Destination==Allied.Id && Msg.Vehicle==V.Id && Now-Msg.Report.Stamp<.45f;}))continue;
-                const float Delay=Spec.RadioDelay+(Allied.Id==F.Squad?0.f:Spec.ReportRelay);
+                const float Delay=Q.Delay(Spec)+(Allied.Id==F.Squad?0.f:Spec.ReportRelay);
                 State.Inbox.Add({{V.Foot,Now,INDEX_NONE,true},Now+Delay,-1000.f,Allied.Id,V.Id});
             }
         }
@@ -193,7 +195,7 @@ void ACombatBattleSimulation::Sense()
                 (Visible && D<FCombatPressure::CloseRange?12.:0.)+(Area?1.45:0.)+
                 (F.Target==R.Enemy?.78:0.)+(Now-T.LastFiring<1.f?1.2:0.)+
                 (F.Assignment.Focus.Enemy==R.Enemy?.64:0.)+(Now-F.LastIncoming<1.5f && F.LastIncomingFrom==R.Enemy?1.3:0.)-
-                FMath::Min(3.5,D/5400.);
+                FMath::Min(3.5,D/5400.)-FMath::Min(1.3,FMath::Abs(D-F.Kit.Weapon.IdealRangeCm)*.00055);
             if(Score>BestScore){BestScore=Score; Best=I; Personal=Visible;}
         }
         const int32 Previous=F.Target;
@@ -227,7 +229,15 @@ void ACombatBattleSimulation::Sense()
         if(!P.bLocalDanger && F.Seen.bVisual && Now-F.Seen.Stamp<2.5f && FVector::Dist2D(F.Foot,F.Seen.Last)<7800.)
         {
             const FVector Ahead=F.HasRoute()?F.Foot+(F.Path[F.Step]-F.Foot).GetClampedToMaxSize(350.):F.Foot;
-            P.bLocalDanger=VisibleLine(Ahead+FVector(0,0,132),F.Seen.Last+FVector(0,0,145));
+            const bool Exposed=VisibleLine(Ahead+FVector(0,0,132),F.Seen.Last+FVector(0,0,145));
+            // Clearing the old path on contact must not clear knowledge of
+            // the exposed corner. A different, screened route remains usable.
+            if(Exposed && F.HasRoute() && FVector::DistSquared2D(Ahead,F.Foot)>FMath::Square(70.))
+            {
+                P.ExposedStep=Ahead;
+                P.ExposedUntil=Now+Spec.CoverCommit;
+            }
+            P.bLocalDanger=Exposed || P.RemembersExposure(F.Foot,Ahead,Now);
         }
         F.bSheltered=Now-F.Seen.Stamp<Spec.MemorySeconds && RoutesRef().Sheltered(F.Foot,F.Seen.Last);
     }

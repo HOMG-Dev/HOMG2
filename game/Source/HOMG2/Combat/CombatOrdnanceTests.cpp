@@ -25,6 +25,22 @@ bool ACombatBattleSimulation::RunSupportTest()
     };
     State.bFastForward=true;
     auto& Q=State.Squads[0];
+    // Fixtures need physical firing cover. A hand-written Slot value alone
+    // must never make the bare test range into a protected position.
+    auto Shield=[&](FVector Base,double Width)
+    {
+        auto* Panel=NewObject<UBoxComponent>(this);
+        Panel->SetBoxExtent(FVector(9.,Width,60.));
+        Panel->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        Panel->SetCollisionResponseToAllChannels(ECR_Ignore);
+        Panel->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+        Panel->SetCanEverAffectNavigation(false);
+        Panel->SetWorldLocation(Base+FVector(133.,0.,60.));
+        Panel->RegisterComponent();
+        return Panel;
+    };
+    auto* HeavyWall=Shield(RoutesRef().Ground(FVector(-2470,-490,0)),200.);
+
     auto Arrange=[&](float Now)
     {
         ClearOrdnance();
@@ -33,12 +49,13 @@ bool ACombatBattleSimulation::RunSupportTest()
         Q=FCombatSquad{};
         auto& Thrower=State.Units[3];
         Thrower.Action=EA::Hide;
-        Thrower.Foot=RoutesRef().Ground(FVector(-2200,0,0));
+        Thrower.Foot=RoutesRef().Ground(FVector(-2470,-490,0));
         Thrower.Position.Slot=0;
         Thrower.Position.Hide=Thrower.Foot;
         Thrower.Position.bReady=true;
         auto& Ally=State.Units[0];
-        Ally.Foot=RoutesRef().Ground(FVector(-1700,0,0));
+        // Keep the friendly in the launch lane until a case moves it clear.
+        Ally.Foot=RoutesRef().Ground(FMath::Lerp(Thrower.Foot,FVector(500,0,0),.26));
         Ally.Action=EA::Bound;
         Ally.Move=FVector(260,0,0);
         Q.Contacts[0]={RoutesRef().Ground(FVector(500,0,0)),State.Time,7,true};
@@ -182,7 +199,7 @@ bool ACombatBattleSimulation::RunSupportTest()
     Cluster(500.);
     Release();
     Verify(State.Units[3].Kit.Frags==3 && State.Projectiles.Num()==1,TEXT("confirmed cluster spends one"));
-    Verify(FMath::IsNearlyEqual(State.Units[3].NextThrow-State.Time,3.2f,.001f) && FMath::IsNearlyEqual(Q.NextAttack-State.Time,1.2f,.001f),
+    Verify(FMath::IsNearlyEqual(State.Units[3].NextThrow-State.Time,2.65f,.001f) && FMath::IsNearlyEqual(Q.NextAttack-State.Time,.95f,.001f),
         TEXT("shorter grenade and squad attack cooldowns"));
     // A single visually confirmed firing position is enough while stocked.
     auto FirePosition=[&](bool Peek)
@@ -195,7 +212,7 @@ bool ACombatBattleSimulation::RunSupportTest()
         if(Peek)
         {
             Heavy.Position.Fire=Heavy.Foot;
-            Heavy.Position.Hide.Y+=110.;
+            Heavy.Position.Hide.Y-=85.;
             Heavy.Position.Watch=Q.Contacts[0];
             Heavy.ExposeUntil=State.Time+1.5f;
             Heavy.Action=EA::Aim;
@@ -233,12 +250,14 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(State.Units[3].Kit.Rounds==7 && State.Projectiles.Num()==1,TEXT("acquired-target rocket survives the release recheck"));
 
     Arrange(90.f);
+    auto* RifleWall=Shield(RoutesRef().Ground(FVector(-2200,-530,0)),225.);
     auto& Grenadier=State.Units[1];
     Grenadier.Action=EA::Aim;
-    Grenadier.Foot=RoutesRef().Ground(FVector(-2200.,-350.,0));
+    Grenadier.Foot=RoutesRef().Ground(FVector(-2200.,-530.,0));
+    Verify(!RoutesRef().Road(Grenadier.Foot),TEXT("grenade firing step is on the verge"));
     Grenadier.Position.Slot=1;Grenadier.Position.bReady=true;
     Grenadier.Position.Fire=Grenadier.Foot;
-    Grenadier.Position.Hide=Grenadier.Foot-FVector(0,110.,0);
+    Grenadier.Position.Hide=Grenadier.Foot;
     Grenadier.Position.Watch=Q.Contacts[0];
     Grenadier.ExposeUntil=State.Time+.2f;
     PlanSupport(0);
@@ -249,6 +268,40 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(Grenadier.Kit.Frags==3 && State.Projectiles.Num()==1,
         TEXT("proactive grenade releases once from its existing firing step"));
 
+    // Use the exact same single contact with and without the additional
+    // covered opportunity. A change to the chance cannot cancel a commitment.
+    {
+        TGuardValue<float> Chance(State.Rules.Decisions.CoveredFragChance,0.f);
+        auto Tucked=[&](int Frags)
+        {
+            Arrange(90.f);
+            auto& F=State.Units[1];
+            F.Action=EA::Hide; F.Kit.Frags=Frags;
+            F.Foot=RoutesRef().Ground(FVector(-2200.,-530.,0));
+            F.Position={1,F.Foot,F.Foot,Q.Contacts[0],true};
+            F.Seen=Q.Contacts[0];
+            State.Units[3].Position={};
+            PlanSupport(0);
+        };
+        Tucked(2);
+        Verify(!State.Units[1].Throwing(),TEXT("covered grenade opportunity can be disabled"));
+        State.Rules.Decisions.CoveredFragChance=1.f;
+        Tucked(1);
+        Verify(!State.Units[1].Throwing(),TEXT("covered opportunity preserves the last frag"));
+        Tucked(2);
+        Verify(State.Units[1].Action==EA::ThrowFrag && State.Units[1].Pending.bCoveredFrag,
+            TEXT("throw at a fresh visual contact without standing up to aim first"));
+        State.Rules.Decisions.CoveredFragChance=0.f;
+        Release();
+        Verify(State.Units[1].Kit.Frags==1 && State.Projectiles.Num()==1,TEXT("committed frag is not rerolled at release"));
+        State.Rules.Decisions.CoveredFragChance=1.f;
+        Tucked(2);
+        Q.Contacts[0].Stamp-=2.f;
+        Release();
+        Verify(State.Units[1].Kit.Frags==2 && State.Projectiles.IsEmpty(),TEXT("a stale report cancels a covered grenade"));
+    }
+
+    RifleWall->DestroyComponent();
     FirePosition(true);
     State.Units[3].ExposeUntil=State.Time+.2f;
     PlanSupport(0);
@@ -275,7 +328,7 @@ bool ACombatBattleSimulation::RunSupportTest()
         TEXT("normal gunfire remains available when the rocket is reserved"));
     FirePosition(true);
     State.Units[3].BurstTarget=Q.Contacts[0];
-    State.Units[0].Foot.Y=0.;
+    State.Units[0].Foot=RoutesRef().Ground(FMath::Lerp(State.Units[3].Foot,Q.Contacts[0].Last,.18));
     StartBurst(State.Units[3],EA::CoverFire);
     Verify(!State.Units[3].Throwing() && State.Units[3].Kit.Rounds==8,
         TEXT("launcher priority cannot bypass a friendly crossing the ray"));
@@ -291,6 +344,75 @@ bool ACombatBattleSimulation::RunSupportTest()
     RangeFloor->SetCanEverAffectNavigation(false);
     RangeFloor->SetWorldLocation(RangeOrigin+FVector(15000.,0,-40.));
     RangeFloor->RegisterComponent();
+    // Exercise the real cover and barrel traces on an isolated low wall
+    // and both ends of a tall wall. No map-specific cover markers required.
+    {
+        auto* Wall=NewObject<UBoxComponent>(this);
+        Wall->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        Wall->SetCollisionResponseToAllChannels(ECR_Ignore);
+        Wall->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+        Wall->SetCanEverAffectNavigation(false);
+        Wall->RegisterComponent();
+        TGuardValue<float> Chance(State.Rules.Decisions.BlindFireChance,1.f);
+        for(int Side:{0,-1,1})
+        {
+            Arrange(90.f);
+            const double HalfHeight=Side?105.:61.;
+            Wall->SetBoxExtent(FVector(10.,220.,HalfHeight));
+            Wall->SetWorldLocation(RangeOrigin+FVector(93.,-Side*135.,HalfHeight));
+            auto& F=State.Units[1];
+            F.Foot=RangeOrigin;
+            F.Seen={F.Foot+FVector(3600.,0,0),State.Time,7,true};
+            F.AimPoint=F.Seen.Last;
+            F.Position={0,F.Foot,F.Foot+FVector(0,Side*135.,0),F.Seen,true};
+            F.Action=EA::Hide; F.Crouch=1.f; F.Body.Yaw=0.f;
+            F.Mind.Tracks.Reset();
+            if(Side)
+            {
+                Verify(!TryShelteredShot(F),TEXT("cannot stretch through the middle of a tall wall"));
+                Verify(ApproachCorner(F) && !ApproachCorner(F) && F.Position.bAdjusted,
+                    TEXT("commit to one protected corner approach per reservation"));
+                for(int Tick=0;Tick<24 && !F.AtCover();++Tick)
+                {
+                    State.Time+=1.f/30.f;
+                    Walk(F,1.f/30.f);
+                    UpdatePosture(F,1.f/30.f);
+                }
+                Verify(F.AtCover() && F.Crouch>.98f && RoutesRef().Sheltered(F.Foot,F.Seen.Last),
+                    TEXT("crouch all the way to the protected edge"));
+                State.Time+=.15f;
+                HandleCover(F,F.Foot);
+            }
+            else
+            {
+                F.Seen.bVisual=false;
+                Verify(!TryShelteredShot(F),TEXT("a sound alone cannot authorize hand fire"));
+                F.Seen.bVisual=true;
+                TryShelteredShot(F);
+            }
+            Verify(F.Firing() && F.Body.HandOnly() && F.Body.LeanSide==Side &&
+                F.Body.Intent==EFireIntent::Area && F.BurstTarget.Enemy==INDEX_NONE,
+                TEXT("choose the open side or overhead port without tracking an actor"));
+            const FVector Frozen=F.BurstTarget.Last;
+            State.Units[7].Foot+=FVector(0.,900.,0.);
+            const int Ammo=F.Ammo;
+            State.Time=F.NextShot;
+            Fire(F);
+            Verify(F.Ammo==Ammo,TEXT("rifle cannot fire before arms reach the port"));
+            for(int Tick=0;Tick<14;++Tick)UpdatePosture(F,1.f/30.f);
+            const FVector Aim=Frozen+FVector(0,0,126.);
+            Verify(F.Crouch>.98f && !RoutesRef().Sees(F.Eye(),Aim) && RoutesRef().Sees(F.Muzzle(),Aim),
+                TEXT("protected head and clear muzzle on the same target line"));
+            Fire(F);
+            Verify(F.Ammo==Ammo-1 && F.BurstTarget.Last==Frozen,TEXT("one shot at the immutable reported area"));
+            State.Units[0].Foot=F.Foot+FVector(310.,Side*45.,0.);
+            State.Time=F.NextShot;
+            Fire(F);
+            Verify(!F.Firing() && F.Ammo==Ammo-1,TEXT("a crossing ally stops a blind burst"));
+        }
+        Wall->DestroyComponent();
+    }
+    auto* RangeCover=Shield(RangeOrigin,680.);
     auto OpenFirePosition=[&]()
     {
         FirePosition(false);
@@ -442,7 +564,9 @@ bool ACombatBattleSimulation::RunSupportTest()
     }
     FRandomStream ClearStream(1637),SmokeStream(1637);
     double ClearSum=0.,SmokeSum=0.;
-    int32 Inside20=0,Inside50=0;
+    int32 Inside10=0,Inside25=0;
+    Verify(FMath::IsNearlyEqual(FCombatThrow::FragErrorCm(0.f),84.f,.001f) &&
+        FMath::IsNearlyEqual(FCombatThrow::FragErrorCm(50.f),162.4f,.001f),TEXT("frag aiming error widens by twelve percent"));
     FRandomStream NearStream(2841);
     bool CloseSector=true;
     FVector Bias=FVector::ZeroVector;
@@ -451,9 +575,9 @@ bool ACombatBattleSimulation::RunSupportTest()
         const FVector Clear=FCombatThrow::RocketScatter(ClearStream,15000.f,12.f,1.f,0.f);
         const FVector Hazy=FCombatThrow::RocketScatter(SmokeStream,15000.f,12.f,1.f,1.f);
         const FVector Near=FCombatThrow::RocketScatter(NearStream,2500.f,45.f,5.f,1.f);
-        CloseSector&=Near.Size2D()<2500. && !Near.ContainsNaN();
-        Inside20+=Clear.Size2D()<=2000.;
-        Inside50+=Clear.Size2D()<=5000.;
+        CloseSector&=Near.Size2D()<=1025. && !Near.ContainsNaN();
+        Inside10+=Clear.Size2D()<=1000.;
+        Inside25+=Clear.Size2D()<=2500.;
         ClearSum+=Clear.Size2D();
         SmokeSum+=Hazy.Size2D();
         Bias+=Clear;
@@ -463,7 +587,7 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(SmokeSum>ClearSum*1.2,TEXT("the same reports through smoke have wider dispersion"));
     // This checks the sampler in isolation. check_ground_fire.py measures
     // the actual distribution after route, ally and impact checks.
-    Verify(Inside20>4096*.20 && Inside50-Inside20>4096*.30 && 4096-Inside50>4096*.10,
+    Verify(Inside10>4096*.20 && Inside25-Inside10>4096*.30 && 4096-Inside25>4096*.10,
         TEXT("unfiltered samples populate all three bands before obstacle and safety checks"));
     Verify(CloseSector,TEXT("short-range scatter stays in front of the launcher even in smoke"));
     OpenPeek();
@@ -706,8 +830,8 @@ bool ACombatBattleSimulation::RunSupportTest()
     IssueRocketStrike(0,{3},Mark);
     PlanSupport(0);
     Release();
-    Verify(State.Units[3].Kit.Rounds==7 && State.Units[3].Foot==RangeOrigin && State.Units[3].HasRoute() &&
-        State.Units[3].Path[0]==SavedOrder.Slot,TEXT("unopposed movement can pause briefly without redirecting the path"));
+    Verify(Unspent() && State.Units[3].Strike.Active() && State.Units[3].HasRoute() &&
+        State.Units[3].Path[0]==SavedOrder.Slot,TEXT("an unprotected mover retains the strike and keeps moving"));
     QuietRange();
     State.Units[3].Position={};
     State.Units[3].Action=EA::Move;
@@ -754,22 +878,22 @@ bool ACombatBattleSimulation::RunSupportTest()
             {
                 if(!IntegrateProjectile(P,FixedStep,false))continue;
                 const double Error=FVector::Dist2D(P.Position,Target);
-                Near+=Error<=1000.;
-                Far+=Error<=2000.;
+                Near+=Error<=500.;
+                Far+=Error<=1000.;
                 WrongFloor+=Wall && (FMath::Abs(P.Position.Z-Target.Z)>66. || P.ImpactNormal.Dot(Normal)<.95);
                 ++Arrived;
                 break;
             }
         }
-        UE_LOG(LogCombat,Display,TEXT("designation_accuracy %s samples=%d impacts=%d within10=%d within20=%d wrong_height=%d"),
+        UE_LOG(LogCombat,Display,TEXT("designation_accuracy %s samples=%d impacts=%d within5=%d within10=%d wrong_height=%d"),
             Wall?TEXT("wall"):TEXT("ground"),Trials,Arrived,Near,Far,WrongFloor);
         Verify(Arrived==Trials && WrongFloor==0,Wall?TEXT("upper-wall strikes make physical contact at height"):
             TEXT("designated ground strikes reach physical terrain"));
         Verify(FMath::Abs(double(Near)/Trials-.5)<.02 && FMath::Abs(double(Far)/Trials-.9)<.02,
-            Wall?TEXT("wall designation actual 10 m and 20 m quantiles"):TEXT("ground designation actual 10 m and 20 m quantiles"));
+            Wall?TEXT("wall designation actual 5 m and 10 m quantiles"):TEXT("ground designation actual 5 m and 10 m quantiles"));
     };
-    Verify(FMath::Abs(FCombatThrow::DesignatedRadius(.5)-1000.)<.01 &&
-        FMath::Abs(FCombatThrow::DesignatedRadius(.9)-2000.)<.01,TEXT("manual dispersion is calibrated independently"));
+    Verify(FMath::Abs(FCombatThrow::DesignatedRadius(.5)-500.)<.01 &&
+        FMath::Abs(FCombatThrow::DesignatedRadius(.9)-1000.)<.01,TEXT("manual dispersion is calibrated independently"));
     CheckPlayerAccuracy(false);
 
     auto* Facade=NewObject<UBoxComponent>(this);
@@ -805,11 +929,12 @@ bool ACombatBattleSimulation::RunSupportTest()
     Release();
     Verify(!State.Units[3].Strike.Active() && Unspent() && State.Units[3].Strike.LastWallLost==State.Time,
         TEXT("destroyed target cancels at release instead of shooting the floor"));
+    RangeCover->DestroyComponent();
     RangeFloor->DestroyComponent();
 
     FirePosition(true);
     PlanSupport(0);
-    State.Units[0].Foot.Y=0.;
+    State.Units[0].Foot=RoutesRef().Ground(FMath::Lerp(State.Units[3].Foot,Q.Contacts[0].Last,.18));
     Release();
     Verify(Unspent() && State.Units[3].Action==EA::Retract,TEXT("cancel and retract if a friendly crosses the RPG ray"));
     FirePosition(false);
@@ -842,6 +967,7 @@ bool ACombatBattleSimulation::RunSupportTest()
     Verify(State.Projectiles.Num()==1 && State.Units[3].Kit.Smokes==2,TEXT("support works in extended encounters"));
     ClearOrdnance();
     State.Units=Initial;
+    HeavyWall->DestroyComponent();
     const double Gravity=GetWorld()->GetGravityZ();
     const FVector Road=RoutesRef().Ground(FVector(-2200.,0.,0.));
     const FVector Hand=Road+FVector(27.,0.,171.);
@@ -1007,6 +1133,59 @@ bool ACombatBattleSimulation::RunSupportTest()
     }
     Verify(Variation && Small<.73f && Large>1.27f,TEXT("yield scaling and plus or minus 30 percent size variation"));
     Verify(Shape,TEXT("independent irregular outlines, centre depression and raised rim"));
+    // Both fence ends have occurred in real viewport runs. Pin only
+    // the first refuge. All later decisions, smoke and collisions are live.
+    for(const auto StartPost:{FVector(-686.65,2405.314,0.),FVector(-483.,2280.,0.)})
+    {
+        State.Seed=326;
+        ResetEncounter();
+        BeginDeployment();
+        RestoreDeployment();
+        Verify(PlaceSoldier(3,FVector(-790.,1760.,10.),true)==ECombatPlacement::Clear,
+            TEXT("upper wall approach uses a valid deployment"));
+        StartEncounter();
+        const FVector Upper(-650.167,-1117.5,540.572);
+        const auto Order=IssueRocketStrike(0,{3},Upper,FVector::RightVector);
+        Verify(Order.Valid(),TEXT("upper wall visible from the deployment square"));
+        const auto& Grid=RoutesRef();
+        const int FenceSlot=Grid.Cover.IndexOfByPredicate([&](const auto& Post){
+            return FVector::Dist2D(Post.Foot,StartPost)<5.;
+        });
+        Verify(FenceSlot>=0,TEXT("find the alternate real fence post"));
+        if(Order.Valid() && FenceSlot>=0)
+        {
+            auto& G=State.Units[3];
+            const auto Fence=Grid.Cover[FenceSlot];
+            const auto Watch=Fence.Foot-Fence.Normal*6000.;
+            const int32 Spread=G.Strike.SpreadSeed;
+            for(int32 Tick=0;Tick<ClockHz+ClockHz/10 && !State.bFinished;++Tick)StepSimulation();
+            G.Position={FenceSlot,Fence.Foot,Fence.Foot,{Watch},false};
+            G.Path={Fence.Foot}; G.FinalGoal=Fence.Foot; G.Step=0;
+            SetAction(G,EA::GetCover);
+            Verify(PlanCrossing(G) && G.Position.Slot==FenceSlot,
+                TEXT("the alternate approach starts with a real protected bound"));
+            bool Reached=false,Protected=true,Screened=false;
+            while(State.SimFrame<42*ClockHz && G.Strike.Active() && !State.bFinished)
+            {
+                StepSimulation();
+                Reached|=FVector::Dist2D(G.Foot,Fence.Foot)<3.;
+                Screened|=G.Crossing.bRunning && !G.Crossing.Rays.IsEmpty();
+                if(G.Crossing.bRunning)Protected&=G.Moving() && !G.Firing() && !G.Throwing();
+            }
+            UE_LOG(LogCombat,Display,TEXT("wall_approach slot=%d reached=%d time=%.2f travel=%.2f launch=%.3f stock=%d"),
+                FenceSlot,Reached,State.Time,G.Travel*.01,G.Strike.LastLaunch,G.Kit.Rounds);
+            Verify(Reached && Screened && Protected && !RoadAudit.Missing && !RoadAudit.OpenStops,
+                TEXT("wait for actual screening and run continuously from the fence"));
+            Verify(G.Strike.LastLaunch>0.f && G.Strike.SpreadSeed==Spread && G.Kit.Rounds==7 &&
+                !G.Strike.Active(),TEXT("upper wall strike reaches a firing post and releases once"));
+            for(int32 Tick=0;Tick<ClockHz/2 && !State.bFinished;++Tick)StepSimulation();
+            Verify(State.Blasts.ContainsByPredicate([&](const auto& B){
+                return B.Kind==EP::RPG && B.Owner==G.Id && B.Born>=G.Strike.LastLaunch &&
+                    FMath::Abs(B.Normal.Z)<.3 && FMath::Abs(B.Origin.Y-Upper.Y)<25. &&
+                    FMath::Abs(B.Origin.Z-Upper.Z)<70.;
+            }),TEXT("upper wall strike impacts the selected storey"));
+        }
+    }
     UE_LOG(LogCombat,Display,TEXT("support_test cases=%d failures=%d"),Cases,Failures);
     return Failures==0;
 }

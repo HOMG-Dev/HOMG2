@@ -78,13 +78,29 @@ const UStaticMesh* MeshOf(const FHitResult& Hit)
 
 bool FSnowfordRoutes::Road(FVector Pos) const
 {
+    // A snow drift, ground decal with collision, or a dirt track can sit
+    // above the lane. Keep the classification of the carriageway beneath.
     FHitResult Hit;
-    if (Sees(Pos+Up(29.),Pos-Up(40.),&Hit)) return false;
-    if(Hit.GetComponent() && Hit.GetComponent()->ComponentHasTag(UCombatGroundComponent::PavedTag()))return true;
-    const auto* Mesh=MeshOf(Hit);
-    if (!Mesh) return false;
-    const FString Name=Mesh->GetName();
-    return Name==TEXT("SM_County") || Name.StartsWith(TEXT("SM_Lane_"));
+    auto Pavement=[&]()
+    {
+        if(Hit.GetComponent() && Hit.GetComponent()->ComponentHasTag(UCombatGroundComponent::PavedTag()))return true;
+        const auto* Mesh=MeshOf(Hit);
+        if(!Mesh)return false;
+        const FString Name=Mesh->GetName();
+        return Name==TEXT("SM_County") || Name==TEXT("SM_CountyDeck") || Name.StartsWith(TEXT("SM_Lane_")) ||
+            Name.StartsWith(TEXT("SM_Track_")) || Name.StartsWith(TEXT("SM_Access"));
+    };
+    if(Sees(Pos+Up(29.),Pos-Up(55.),&Hit))return false;
+    if(Pavement())return true;
+    if(const auto* Mesh=MeshOf(Hit);Mesh && Mesh->GetName().StartsWith(TEXT("SM_Valley_")))return false;
+    auto Layers=Geometry;
+    for(int I=0;I<3 && Hit.GetComponent();++I)
+    {
+        Layers.AddIgnoredComponent(Hit.GetComponent());
+        if(!World->LineTraceSingleByChannel(Hit,Pos+Up(29.),Pos-Up(55.),ECC_Visibility,Layers))break;
+        if(Pavement())return true;
+    }
+    return false;
 }
 
 bool FSnowfordRoutes::Sheltered(FVector Pos,FVector Threat) const
@@ -432,15 +448,13 @@ TArray<FVector> FSnowfordRoutes::TacticalPath(FVector Start,FVector Destination,
             if (Lane==0 && P.Y>400.)Weight+=.46f;
             if (Lane==1 && P.Y<-325.)Weight+=.53f;
             if (Lane==1 && Hall(P)) Weight+=.78f;
-            // Prefer a parallel covered street when both endpoints are on
-            // the same side. Prevent a route to the green from repeatedly
-            // feeding the same bottleneck on the exposed county road.
-            if(Cautious && Threat.IsSet() && Start.Y*Destination.Y>0. &&
-               FMath::Abs(Start.Y)>800. && FMath::Abs(Destination.Y)>800. && FMath::Abs(P.Y)<720.)
-                Weight+=1.4f;
+            // Prefer local shelter on any pedestrian route. The shared
+            // controller checks continuous exposure before departure.
+            if(Cautious && !Risk.bVehicle && !Nodes[J].CoverMask)Weight+=.41f;
             for(const FVector& Friend : Friends)
                 if(FVector::DistSquared2D(P,Friend)<515.*515.)Weight+=Cautious?1.4f:.70f;
-            const float G=Cost[I]+FVector::Dist(Nodes[I].Foot,P)*Weight;
+            const float Crossing=!Risk.bVehicle && Risk.Map?Risk.Map->CrossingCost(*this,I,J):0.f;
+            const float G=Cost[I]+FVector::Dist(Nodes[I].Foot,P)*Weight+Crossing;
             if(G<Cost[J])
             {
                 Parent[J]=I;
@@ -460,6 +474,7 @@ TArray<FVector> FSnowfordRoutes::TacticalPath(FVector Start,FVector Destination,
     {
         int K=FMath::Min(I+(Cautious?2:4),Raw.Num()-1);
         while(K>I && (FVector::DistSquared2D(Last,Raw[K])>1520.*1520. || !Fits(Last,Raw[K])
+            || (!Risk.bVehicle && Risk.Map && CrossesRoad(Last,Raw[K],105.))
             || (Cautious && ((!Risk.bVehicle && Road((Last+Raw[K])*.5)) || Risk.Cost(Last,Raw[K])>1.45f))
             || (!Exposed.IsEmpty() && FVector::DistSquared2D(Last,*Threat)<FMath::Square(7800.) &&
                  Sees((Last+Raw[K])*.5+Up(132.),*Threat+Up(145.)))))--K;

@@ -75,14 +75,14 @@ ERocketCheck ACombatBattleSimulation::RefreshStrikeLane(FCombatFighter& F)
     return F.Strike.Lane;
 }
 
-// Invert a continuous radial CDF with P(R <= 10 m) = .5 and P(R <= 20 m) = .9.
+// Invert a continuous radial CDF with P(R <= 5 m) = .5 and P(R <= 10 m) = .9.
 // Units are cm. The automatic support profile lives in RocketScatter and is
 // unaffected by a player's designation or by any of the local random draws.
 double FCombatThrow::DesignatedRadius(double Sample)
 {
     constexpr double Exponent=.5773602566704804; // ln(2) / ln(ln(10) / ln(2))
     const double Mass=-FMath::Loge(1.-FMath::Clamp(Sample,0.,1.-1.e-8));
-    return 1000.*FMath::Pow(Mass/.6931471805599453,Exponent);
+    return RocketErrorScale*1000.*FMath::Pow(Mass/.6931471805599453,Exponent);
 }
 
 bool ACombatBattleSimulation::PlanDesignatedRocket(const FCombatFighter& F,FCombatThrow& Choice) const
@@ -113,7 +113,7 @@ bool ACombatBattleSimulation::PlanDesignatedRocket(const FCombatFighter& F,FComb
         const FVector Normal=F.Strike.WallNormal;
         const FVector Across=FVector::UpVector.Cross(Normal).GetSafeNormal();
         const double Side=Spread.FRand()<.5f?-1.:1.;
-        const double Rise=Spread.FRandRange(-1.f,1.f)*FMath::Min(Radius*.12,65.);
+        const double Rise=Spread.FRandRange(-1.f,1.f)*FMath::Min(Radius*.12,65.*FCombatThrow::RocketErrorScale);
         for(double Sign:{Side,-Side})
         {
             const FVector Offset=Mark+Across*(Sign*Radius);
@@ -131,13 +131,19 @@ bool ACombatBattleSimulation::PlanDesignatedRocket(const FCombatFighter& F,FComb
     // nearby intercept at the sampled radius, never force a hit at the foot
     // of the selected facade. In clutter try other bearings at that radius.
     const double Start=Spread.FRand()*360.;
-    for(int32 I=0;I<12;++I)
+    auto TryGround=[&](double Angle)
     {
-        const FVector P=Mark+FRotator(0.,Start+137.508*I,0.).Vector()*Radius;
+        const FVector P=Mark+FRotator(0.,Angle,0.).Vector()*Radius;
         const FVector Ground=RoutesRef().Ground(P);
-        if(FMath::Abs(Ground.Z-F.Foot.Z)>240.)continue;
-        if(TryRay(Ground+FVector(0.,0.,FCombatThrow::RocketRadius)))return true;
-    }
+        return FMath::Abs(Ground.Z-F.Foot.Z)<=240. &&
+            TryRay(Ground+FVector(0.,0.,FCombatThrow::RocketRadius));
+    };
+    for(int32 I=0;I<12;++I)if(TryGround(Start+137.508*I))return true;
+    // The first bearings may all leave a narrow gap between obstacles.
+    // Sample either side of the clear centre line at the SAME miss radius.
+    const double Heading=(Mark-Eye).Rotation().Yaw;
+    for(double Offset:{0.,4.,-4.,9.,-9.,15.,-15.})
+        if(TryGround(Heading+Offset) || TryGround(Heading+180.+Offset))return true;
     return false;
 }
 
@@ -246,23 +252,18 @@ bool ACombatBattleSimulation::RocketPositionSafe(const FCombatFighter& F) const
 {
     using EA=ECombatAction;
     const auto& Q=State.Squads[F.Squad];
-    if(!F.Active() || F.bDressing || F.Health<22.f || F.Suppression>38.f || F.Stamina<19.f ||
+    if(!F.Active() || F.Crossing.Busy() || RoutesRef().Road(F.Foot) || F.bDressing || F.Health<22.f || F.Suppression>38.f || F.Stamina<19.f ||
        F.Organisation<25.f || F.Pressure.Pinned(State.Time) || State.Time-F.LastIncoming<.65f ||
        F.bCQBSearch || Q.Helper==F.Id || Q.bWithdrawing || State.Time<F.RetreatUntil ||
        State.Time<F.StopUntil || State.Time<F.TuckUntil)return false;
     const bool Preparing=F.Pending.Owner==F.Id && F.Pending.IsPlayerStrike();
     if(F.Position.Valid())
     {
+        if(F.Strike.Active() && !F.Position.Protects(RoutesRef(),F.Foot,F.Strike.Target.GetValue()))return false;
         if(!F.Position.bReady || F.Moving())return false;
         if(F.Action==EA::Aim || (Preparing && F.Pending.bFromPeek))
             return State.Time<F.ExposeUntil && FVector::Dist2D(F.Foot,F.Position.Fire)<=10.;
         return F.AtCover() && (Preparing || F.Action==EA::Hide || F.Action==EA::Hold || F.Action==EA::Look);
     }
-    // In quiet terrain a soldier can pause in place. In contact he must wait
-    // for his normal cover/peek cycle. Never route to the designated target.
-    // A remote radio report can refresh Seen while this position stays quiet.
-    if(F.Pressure.bLocalDanger || State.Time-F.Pressure.LastVisual<3.f || State.Time-F.LastIncoming<3.f ||
-       F.Target!=INDEX_NONE)return false;
-    return (Preparing && !F.Pending.bFromPeek) || F.Action==EA::Hold || F.Action==EA::Look ||
-        F.Action==EA::Search || F.Action==EA::Move || F.Action==EA::Flank || F.Action==EA::Deploy;
+    return false;
 }

@@ -19,6 +19,7 @@ void FCombatWeaponSystem::DownFighter(FCombatFighter& F,FVector Source)
 {
     F.Order={};
     F.Assignment={};
+    F.Crossing={};
     F.Mind.EvadeUntil=F.Mind.DiveUntil=F.Mind.ProneUntil=0;
     F.Body.Weapon=EWeaponPosture::Ready;
     if(Trace && F.Strike.Active())UE_LOG(LogCombat,Display,TEXT("strike_cancel %.3f %d"),State.Time,F.Id);
@@ -30,6 +31,9 @@ void FCombatWeaponSystem::DownFighter(FCombatFighter& F,FVector Source)
     F.FailedHelper=F.FailedShelter=INDEX_NONE;
     F.Lift=0;
     F.FallVelocity=F.Move*.7+(F.Foot-Source).GetSafeNormal2D()*72.;
+    ++F.WoundCount;
+    F.Care=0; F.LastCare=-1000;
+    F.Mind.Travel={};
     F.DownAt=State.Time;
     F.RetryRescueAt=State.Time+.85f;
     Host.LetGo(F);
@@ -39,7 +43,7 @@ void FCombatWeaponSystem::DownFighter(FCombatFighter& F,FVector Source)
     if(F.Burst>0)Events.BurstInterrupted(F.Id);
     F.bDead=State.Time-F.LastHelped<State.Rules.RepeatWoundSeconds;
     F.Burst=0;
-    F.bDirectRoomFire=F.bDefensiveFire=false;
+    F.bDirectRoomFire=false;
     F.bOverwatch=false;
     Host.SetAction(F,F.bDead?EA::Lost:EA::Wounded);
 }
@@ -65,6 +69,8 @@ void FCombatRescueSystem::CancelRescue(int SquadId,const TCHAR* Reason)
     D.FailedShelter=Q.Evac.Slot;
     D.RetryShelterAt=State.Time+5.f;
     H.AidTime=0;
+    if(H.Crossing.bWaiting)H.Crossing={};
+    H.Crossing.bPickup=false;
     H.NextPlan=0;
     H.Path.Reset();
     if(H.Active())Host.SetAction(H,EA::Look);
@@ -82,7 +88,7 @@ void ACombatBattleSimulation::AssignRescue(int SquadId)
         for(auto& D:State.Units)
         {
             if(D.Squad!=SquadId || D.Action!=EA::Wounded || !Figures[D.Id]->IsRagdoll() ||
-               (Q.Casualty==D.Id && Q.Evac.Slot>=0))continue;
+               (Q.Casualty==D.Id && Q.Evac.Planned()))continue;
             const FVector Rest=RoutesRef().Ground(Figures[D.Id]->DragAnchor());
             if(Gap(Rest,D.Foot)>5. && RoutesRef().CanPass(D.Foot,Rest))D.Foot=Rest;
         }
@@ -93,101 +99,230 @@ void ACombatBattleSimulation::AssignRescue(int SquadId)
 void FCombatRescueSystem::AssignRescue(int SquadId)
 {
     auto& Q=State.Squads[SquadId];
+    const float Now=State.Time;
+    const auto& Spec=State.Rules.Decisions;
     if(Q.Helper>=0)
     {
         const auto& H=State.Units[Q.Helper];
         const auto& D=State.Units[Q.Casualty];
+        // Selection thresholds apply once. The assigned helper owns this job
+        // until a real interruption or a failure to make progress.
         if(!H.Active() || D.Active() || D.bDead)CancelRescue(SquadId,TEXT("unavailable"));
-        else if(H.Suppression>82 || H.Stamina<4 || H.Health<16 ||
-           (H.Pressure.Pinned(State.Time) && H.Action!=EA::Drag && H.Action!=EA::Aid))CancelRescue(SquadId,TEXT("pinned"));
-        else if(State.Time-Q.Evac.LastProgress>3.f && H.Action!=EA::Aid)CancelRescue(SquadId,TEXT("stuck"));
+        else if(H.Action!=EA::Drag && H.Action!=EA::Aid && !Q.Evac.Planned() &&
+                H.Pressure.Pinned(Now) && Now-Q.Evac.LastProgress>Spec.StallSeconds)
+            CancelRescue(SquadId,TEXT("pinned"));
         else return;
     }
-    if(Host.CountActive(Q.Team)<2)return;
-    double Best=3000.;
-    for(const auto& D:State.Units)
+    int Able=0;
+    for(const auto& U:State.Units)if(U.Squad==SquadId && U.Active())++Able;
+    double Best=1.e12;
+    for(auto& D:State.Units)
     {
-        if(D.Squad!=SquadId || D.Active() || D.bDead || State.Time<D.RetryRescueAt ||
-           State.Time-D.DownAt>State.Rules.RescueWindow-State.Rules.TreatmentSeconds-.6f)continue;
+        if(D.Squad!=SquadId || D.Active() || D.bDead || Now<D.RetryRescueAt)continue;
+        if(Now-D.LastCare>Spec.CoverDwell)D.Care=0;
+        const double Remaining=D.BleedSeconds(State.Rules)-(Now-D.DownAt);
         for(const auto& H:State.Units)
         {
-            if(H.Squad!=SquadId || !H.Active() || H.Health<29 || H.Suppression>62 ||
-               H.Pressure.Pinned(State.Time) || State.Time-H.LastIncoming<1.4f ||
+            if(H.Squad!=SquadId || !H.Active() || H.Crossing.Busy() || H.Health<16 || H.Suppression>Spec.CalmSuppression ||
+               H.Pressure.Pinned(Now) || Now-H.LastIncoming<1.4f || Now<H.Mind.EvadeUntil ||
                H.Stamina<14 || H.Action==EA::Reload || H.Action==EA::Bandage ||
-               H.Exposing() || H.Throwing() || H.Action==EA::Retract || State.Time<H.StopUntil)continue;
-            const double Cost=Gap(H.Foot,D.Foot)+H.Suppression*16.+(H.Kit.IsHeavy()?380.:H.Kit.Role==ECombatRole::Medic?-760.:0.)+(H.Lane!=D.Lane?420.:0.)
-                +(D.FailedHelper==H.Id && State.Time<D.RetryShelterAt?720.:0.);
+               H.Exposing() || H.Throwing() || H.Action==EA::Retract || Now<H.StopUntil)continue;
+            const double Dist=Gap(H.Foot,D.Foot);
+            const double Adjusted=Dist*H.Mind.TreatmentScale;
+            if(Adjusted>Spec.RescueRangeCm || (Able==1 && Dist>720.))continue;
+            if(Remaining<(1.-D.Care)*State.Rules.TreatmentSeconds*H.Mind.TreatmentScale+
+                FMath::Max(0.,Dist-112.)/Spec.RunSpeed)continue;
+            const double Cost=Adjusted*(H.Order.Active()?1.7:1.)+H.Suppression*10.+
+                (H.Kit.IsHeavy() && Able>2?Spec.RescueRangeCm:0.)+(D.FailedHelper==H.Id && Now<D.RetryShelterAt?720.:0.)-
+                D.Care*500.;
             if(Cost<Best){Best=Cost;Q.Helper=H.Id;Q.Casualty=D.Id;}
         }
     }
     if(Q.Helper<0)return;
     auto& H=State.Units[Q.Helper];
     H.bOverwatch=false;
+    H.Mind.Travel={}; H.Mind.NextThink=State.Time; H.BoundUntil=0;
+    H.Trapped=0;
     H.AidTime=0;
     Host.LetGo(H);
     Q.Evac={};
     Q.Evac.LastProgress=State.Time;
     Q.Evac.Threat=State.Units[Q.Casualty].WoundSource;
+    Host.SetAction(H,EA::Rescue);
     Events.Add({ECombatWitnessKind::Rescue,State.Time,Q.Helper,Q.Casualty,State.Units[Q.Helper].Foot,State.Units[Q.Casualty].Foot});
     if(Trace)UE_LOG(LogCombat,Display,TEXT("t=%.1f rescue %d -> %d"),State.Time,Q.Helper,Q.Casualty);
+}
+
+void ACombatBattleSimulation::RecheckEvacuation(FCombatFighter& H,const TCHAR* Reason)
+{
+    FCombatRescueSystem{State,RoutesRef(),*this,Witnesses,bTrace}.RecheckEvacuation(H,Reason);
+}
+
+void FCombatRescueSystem::RecheckEvacuation(FCombatFighter& H,const TCHAR* Reason)
+{
+    auto& Q=State.Squads[H.Squad];
+    if(Q.Helper!=H.Id || Q.Casualty<0)return;
+    auto& E=Q.Evac;
+    auto& D=State.Units[Q.Casualty];
+    const int Attempt=E.Attempts+1;
+    if(Attempt>3 || !H.Active() || D.Active() || D.bDead)
+    {
+        CancelRescue(H.Squad,Reason);
+        D.RetryRescueAt=State.Time+State.Rules.Decisions.StallSeconds;
+        return;
+    }
+    if(Trace)UE_LOG(LogCombat,Display,TEXT("evac_retry %.2f %d %d %s attempt=%d pulled=%.2f care=%.3f"),
+        State.Time,H.Id,D.Id,Reason,Attempt,E.Distance*.01,D.Care);
+    if(D.Action==EA::Dragged)Host.SetAction(D,EA::Wounded);
+    D.Move=FVector::ZeroVector; D.Lift=0;
+    D.FailedShelter=E.Slot; D.RetryShelterAt=State.Time+State.Rules.Decisions.StallSeconds;
+    const auto Threat=E.Threat;
+    E={}; E.Attempts=Attempt; E.Threat=Threat;
+    E.LastProgress=State.Time; E.NextRoute=State.Time+.45f;
+    H.Path.Reset(); H.NextPlan=0; H.Trapped=0;
+    H.Move=FVector::ZeroVector;
+    Host.SetAction(H,EA::Rescue);
+}
+
+bool FCombatRescueSystem::ProtectedForAid(const FCombatFighter& H,const FCombatFighter& D,FVector P) const
+{
+    const auto& Q=State.Squads[H.Squad];
+    const auto& Spec=State.Rules.Decisions;
+    if(Routes.Road(P) || State.Tactics.Cost(H.Team,P,State.Time)>=10.f)return false;
+    auto Protected=[&](FVector Threat)
+    {
+        const auto Eye=UpAt(Threat,145.);
+        return Routes.Sheltered(P,Threat) || !Routes.Sees(UpAt(P,109.),Eye) ||
+            Host.Obscuration(UpAt(P,109.),Eye)>=FCombatSmoke::BlockThreshold;
+    };
+    // In an open field the original shooter is not assumed present forever.
+    // Every fresh firing direction must still be screened, including flanks.
+    if((State.Time-D.DownAt<Spec.MemorySeconds || State.Time-H.LastIncoming<2.5f) &&
+        !Protected(Q.Evac.Threat))return false;
+    if(H.Seen.bVisual && State.Time-H.Seen.Stamp<Spec.FireWindow && !Protected(H.Seen.Last))return false;
+    for(const auto& C:Q.ObservedFire)
+        if(C.bVisual && State.Time-C.Stamp<Spec.FireWindow && !Protected(C.Last))return false;
+    return true;
 }
 
 bool FCombatRescueSystem::SelectEvacuationRoute(FCombatFighter& H,FCombatFighter& D)
 {
     auto& E=State.Squads[H.Squad].Evac;
-    // The attacker position is frozen at the hit. No tracking through solid walls.
-    const double Budget=FMath::Min(1840.,(State.Rules.RescueWindow-(State.Time-D.DownAt)-State.Rules.TreatmentSeconds-1.6)*State.Rules.DragSpeed);
-    struct FSpot {int32 Slot; FVector Medic; double Cost;};
+    const auto& Spec=State.Rules.Decisions;
+    const float CareTime=State.Rules.TreatmentSeconds*H.Mind.TreatmentScale*(1.f-D.Care);
+    const double Budget=FMath::Min(double(Spec.CoverSearchCm),
+        (D.BleedSeconds(State.Rules)-(State.Time-D.DownAt)-CareTime-1.6)*State.Rules.DragSpeed);
+    struct FSpot {int32 Slot; FVector Patient, Medic; double Cost;};
     TArray<FSpot> Choices;
-    auto Occupied=[this,&H](FVector P)
+    auto Occupied=[this,&H,&D](FVector P)
     {
         for(const auto& U:State.Units)
         {
-            if(U.Id==H.Id || !U.Active())continue;
-            if(Gap(P,U.Foot)<124. || (U.Position.Valid() && Gap(P,U.Position.Hide)<133.))return true;
+            if(U.Id==H.Id || U.Id==D.Id || U.bDead)continue;
+            if(Gap(P,U.Foot)<112. || (U.Position.Valid() && Gap(P,U.Position.Hide)<133.))return true;
         }
+        for(const auto& V:State.Vehicles)if(Gap(P,V.Foot)<190.)return true;
+        for(const auto& Other:State.Squads)
+            if(Other.Id!=H.Squad && Other.Evac.Planned() &&
+               (Gap(P,Other.Evac.PatientSpot)<150. || Gap(P,Other.Evac.MedicSpot)<150.))return true;
         return false;
     };
-    for(int32 I=0;I<Routes.Cover.Num();++I)
+    // A patient already in a protected position needs no ceremonial drag.
+    if(Gap(H.Foot,D.Foot)<=112. && ProtectedForAid(H,D,D.Foot) && ProtectedForAid(H,D,H.Foot) &&
+       Host.CheckReleasedBody(H,D))
     {
-        const auto& C=Routes.Cover[I];
-        if(C.Surface.IsNone())continue;
-        const FVector P=C.Foot;
-        if(State.Time<D.RetryShelterAt && Routes.Cover.IsValidIndex(D.FailedShelter) &&
-           Gap(P,Routes.Cover[D.FailedShelter].Foot)<120.)continue;
+        H.Path.Reset(); H.Move=FVector::ZeroVector;
+        E.bInPlace=true; E.PatientSpot=D.Foot; E.MedicSpot=H.Foot;
+        E.LastProgress=E.Dropped=State.Time;
+        if(Trace)UE_LOG(LogCombat,Display,TEXT("aid_site %.2f %d %d in_place"),State.Time,H.Id,D.Id);
+        return true;
+    }
+    if(Budget<=0.)return false;
+    // A road pickup has an open, screened path back to the bank. Take
+    // the grip on arrival and pull along that same line, without turning
+    // in place, crossing another lane or treating the patient on the road.
+    if(H.Crossing.bPickup)
+    {
+        const FVector Back=(H.Crossing.Start-D.Foot).GetSafeNormal2D();
+        const double ToEdge=Gap(D.Foot,H.Crossing.Entry);
+        for(double Dist=ToEdge+170.;Dist+GripDistance<Budget && Dist<ToEdge+720.;Dist+=55.)
+        {
+            const FVector Patient=Routes.Ground(D.Foot+Back*Dist);
+            const FVector Medic=Routes.Ground(Patient+Back*GripDistance);
+            const FVector Feet=Routes.Ground(Patient-Back*125.);
+            if(Routes.Road(Feet) || Occupied(Medic) || Occupied(Patient) ||
+               !Routes.CanPass(H.Foot,Medic) || !Routes.CanPass(Patient,Feet) ||
+               !ProtectedForAid(H,D,Patient) || !ProtectedForAid(H,D,Medic))continue;
+            E.bFallback=true; E.Pickup=H.Foot; E.PatientSpot=Patient; E.MedicSpot=Medic;
+            E.LastProgress=State.Time;
+            Host.SetAction(H,EA::Rescue);
+            return true;
+        }
+        return false;
+    }
+    auto Offer=[&](int Slot,FVector P,FVector Along)
+    {
         const double Dist=Gap(D.Foot,P);
-        if(Dist<95. || Dist+GripDistance>Budget || Occupied(P))continue;
-        if(C.Normal.Dot((P-E.Threat).GetSafeNormal2D())<.08 || !Routes.Sheltered(P,E.Threat) || Routes.Road(P))continue;
-        const FVector Tangent(-C.Normal.Y,C.Normal.X,0);
-        if(!Routes.Sheltered(P+Tangent*30.,E.Threat) || !Routes.Sheltered(P-Tangent*30.,E.Threat))continue;
-        // Leave room for the casualty's legs and for a kneeling teammate on the protected side.
+        if(Dist<95. || Dist+GripDistance>Budget || Occupied(P) || !ProtectedForAid(H,D,P))return;
+        if(State.Time<D.RetryShelterAt && Routes.Cover.IsValidIndex(D.FailedShelter) &&
+           Gap(P,Routes.Cover[D.FailedShelter].Foot)<120.)return;
+        // Both ends of the grip and the full body must fit on walkable ground.
         for(double Side:{1.,-1.})
         {
-            const FVector Medic=Routes.Ground(P+Tangent*(Side*GripDistance));
-            const FVector Feet=Routes.Ground(P-Tangent*(Side*125.));
-            if(Occupied(Medic) || Routes.Road(Medic) || Routes.Road(Feet) ||
-               !Routes.Sheltered(Medic,E.Threat) || !Routes.CanPass(P,Medic) || !Routes.CanPass(P,Feet) ||
-               FMath::Abs(P.Z-Medic.Z)>35.)continue;
-            const double Turn=1.-(P-D.Foot).GetSafeNormal2D().Dot(Tangent*Side);
-            const double Cost=Dist+Turn*86.+(Routes.CanPass(H.Foot,P)?0.:430.);
-            Choices.Add({I,Medic,Cost});
+            const FVector Medic=Routes.Ground(P+Along*(Side*GripDistance));
+            const FVector Feet=Routes.Ground(P-Along*(Side*125.));
+            if(Occupied(Medic) || Routes.Road(Feet) || !ProtectedForAid(H,D,Medic) ||
+               !Routes.CanPass(P,Medic) || !Routes.CanPass(P,Feet) ||
+               FMath::Abs(P.Z-Medic.Z)>35. || FMath::Abs(P.Z-Feet.Z)>40.)continue;
+            const double Turn=1.-(P-D.Foot).GetSafeNormal2D().Dot(Along*Side);
+            double Crowd=0.;
+            for(const auto& Ally:State.Units)
+            {
+                if(!Ally.Active() || Ally.Id==H.Id || Ally.Team!=H.Team)continue;
+                const FVector Post=Ally.Position.Valid()?Ally.Position.Hide:Ally.Foot;
+                Crowd+=FMath::Max(0.,510.-FMath::Min(Gap(P,Post),Gap(Medic,Post)))*1.8;
+            }
+            const double Cost=Dist+Turn*86.+Crowd+(Routes.CanPass(H.Foot,P)?0.:430.)+
+                (Slot<0?190.:0.)+(Routes.Sheltered(P,E.Threat)?0.:550.)+
+                115.*State.Tactics.PathRisk(H.Team,D.Foot,P,State.Time);
+            Choices.Add({Slot,P,Medic,Cost});
         }
+    };
+    TArray<int32> Nearby;
+    State.Tactics.NearbyCover(D.Foot,Budget,Nearby);
+    for(int I:Nearby)
+    {
+        const auto& C=Routes.Cover[I];
+        if(!C.Surface.IsNone())Offer(I,C.Foot,FVector(-C.Normal.Y,C.Normal.X,0.));
+    }
+    State.Tactics.NearbyPosts(D.Foot,Budget,Nearby);
+    for(int I:Nearby)
+    {
+        const FVector P=Routes.Nodes[I].Foot;
+        const FVector Axis=(P-D.Foot).GetSafeNormal2D();
+        Offer(INDEX_NONE,P,Axis);
+        Offer(INDEX_NONE,P,FVector(-Axis.Y,Axis.X,0.));
     }
     Choices.Sort([](const FSpot& A,const FSpot& B){return A.Cost<B.Cost;});
     for(const auto& C:Choices)
     {
-        const FVector P=Routes.Cover[C.Slot].Foot;
+        const FVector P=C.Patient;
         if(!Host.AssignPath(H,P,true) || Gap(H.Path.Last(),P)>4.)continue;
         double Len=GripDistance;
         FVector Prev=H.Foot;
-        for(FVector Next:H.Path){Len+=Gap(Prev,Next);Prev=Next;}
+        for(FVector Next:H.Path)
+        {
+            if(Routes.CrossesRoad(Prev,Next)){Len=Budget+1.;break;}
+            Len+=Gap(Prev,Next); Prev=Next;
+        }
         if(Len>Budget || Len>Gap(P,D.Foot)*1.8+390.)continue;
         const FVector Toward=(Routes.CanPass(D.Foot,P)?P:H.Path[0])-D.Foot;
         const FVector Pickup=Routes.Ground(D.Foot+Toward.GetSafeNormal2D()*GripDistance);
-        if(!Routes.CanPass(D.Foot,Pickup))continue;
+        if(!Routes.CanPass(D.Foot,Pickup) || Routes.Road(Pickup))continue;
         H.Path.Reset();
         if(Gap(H.Foot,Pickup)>18. && (!Host.AssignPath(H,Pickup,true) || Gap(H.Path.Last(),Pickup)>4.))continue;
         E.Slot=C.Slot;
+        E.bFallback=C.Slot==INDEX_NONE;
         E.Pickup=Pickup;
         E.PatientSpot=P;
         E.MedicSpot=C.Medic;
@@ -201,13 +336,10 @@ bool FCombatRescueSystem::SelectEvacuationRoute(FCombatFighter& H,FCombatFighter
 bool FCombatRescueSystem::SafeForAid(const FCombatFighter& H,const FCombatFighter& D) const
 {
     const auto& E=State.Squads[H.Squad].Evac;
-    if(E.Slot<0 || E.Dropped<0.f || E.Distance<85. || D.Active() || D.bDead ||
-       Gap(H.Foot,E.MedicSpot)>8. || Gap(D.Foot,E.PatientSpot)>8. ||
-       Routes.Road(H.Foot) || Routes.Road(D.Foot) ||
-       !Routes.Sheltered(H.Foot,E.Threat) || !Routes.Sheltered(D.Foot,E.Threat) ||
-       !Routes.Sees(UpAt(H.Foot,86.),UpAt(D.Foot,38.)))return false;
-    if(State.Time-H.LastIncoming<1.6f && H.Seen.bVisual && State.Time-H.Seen.Stamp<1.6f &&
-       (!Routes.Sheltered(H.Foot,H.Seen.Last) || !Routes.Sheltered(D.Foot,H.Seen.Last)))return false;
+    if(!E.Planned() || E.Dropped<0.f || D.Active() || D.bDead || !H.Active() ||
+       Gap(H.Foot,E.MedicSpot)>16. || Gap(D.Foot,E.PatientSpot)>16. || Gap(H.Foot,D.Foot)>115. ||
+       !Routes.CanPass(H.Foot,D.Foot) || !Routes.Sees(UpAt(H.Foot,86.),UpAt(D.Foot,38.)) ||
+       !ProtectedForAid(H,D,H.Foot) || !ProtectedForAid(H,D,D.Foot))return false;
     return Host.CheckReleasedBody(H,D);
 }
 
@@ -223,78 +355,140 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
     auto& D=State.Units[Q.Casualty];
     auto& E=Q.Evac;
     H.AimPoint=D.Foot;
-    if(E.Slot==INDEX_NONE)
+    const auto& Spec=State.Rules.Decisions;
+    const float Now=State.Time;
+    if(!H.Active() || D.Active() || D.bDead){CancelRescue(H.Squad,TEXT("unavailable"));return false;}
+    if(Now<E.NextRoute)return true;
+    // Do not wait on a road with a patient forever when the direct grip is blocked.
+    auto Blocked=[&](const TCHAR* Reason,float Grace)
     {
-        if(Gap(H.Foot,D.Foot)<=112. && Routes.CanPass(H.Foot,D.Foot) &&
+        if(E.BlockedSince<0)E.BlockedSince=Now;
+        if(Now-E.BlockedSince>=Grace)RecheckEvacuation(H,Reason);
+        return true;
+    };
+    if(!E.Planned())
+    {
+        const double Left=Gap(H.Foot,D.Foot);
+        if(Left<=112. && Routes.CanPass(H.Foot,D.Foot) &&
            Routes.Sees(UpAt(H.Foot,89.),UpAt(D.Foot,42.)))
         {
-            if(SelectEvacuationRoute(H,D))return true;
-            CancelRescue(H.Squad,TEXT("no_shelter"));
-            D.RetryRescueAt=State.Time+3.f;
-            return false;
+            H.Path.Reset();
+            if(!H.Crossing.bPickup)H.Move=FVector::ZeroVector;
+            if(!SelectEvacuationRoute(H,D))
+            {
+                H.Path.Reset();
+                E.NextRoute=Now+.58f;
+                return Blocked(TEXT("no_shelter"),Spec.DragPathGrace);
+            }
+            E.BlockedSince=-1;
+            return true;
         }
-        H.AidTime=0;
-        if(H.Action!=EA::Rescue || State.Time>=H.NextPlan || !H.HasRoute())
+        if(Left+32.<E.BestApproach)
+        {
+            E.LastProgress=Now; E.BestApproach=Left;
+        }
+        if(Now-E.LastProgress>Spec.StallSeconds)
+        {
+            RecheckEvacuation(H,TEXT("approach_stalled"));return true;
+        }
+        if(H.Action!=EA::Rescue || !H.HasRoute() || Gap(H.FinalGoal,D.Foot)>95.)
+        {
             if(!Host.AssignPath(H,D.Foot,true))
             {
-                CancelRescue(H.Squad,TEXT("unreachable"));
-                return false;
+                E.NextRoute=Now+.32f;
+                return Blocked(TEXT("unreachable"),Spec.DragPathGrace);
             }
-        if(H.Moving())E.LastProgress=State.Time;
+            E.BlockedSince=-1;
+        }
         Host.SetAction(H,EA::Rescue);
         return true;
     }
-    if(H.Action==EA::Rescue)
+    if(E.Dropped<0 && H.Action==EA::Rescue)
     {
         if(Gap(H.Foot,E.Pickup)>21.)
         {
-            if(!H.HasRoute())CancelRescue(H.Squad,TEXT("pickup_blocked"));
+            if(Now-E.LastProgress>Spec.StallSeconds)
+            {
+                RecheckEvacuation(H,TEXT("pickup_stalled"));return true;
+            }
+            if(!H.HasRoute() && !Host.AssignPath(H,E.Pickup,true))return Blocked(TEXT("pickup_blocked"),Spec.DragPathGrace);
             return true;
         }
-        if(!Routes.CanPass(H.Foot,D.Foot) || Gap(H.Foot,D.Foot)>96. ||
-           !Host.WithinGrip(H,D) ||
-           !Host.AssignPath(H,E.PatientSpot,true) || Gap(H.Path.Last(),E.PatientSpot)>4.)
+        if(!Routes.CanPass(H.Foot,D.Foot) || Gap(H.Foot,D.Foot)>96. || !Host.WithinGrip(H,D))
+            return Blocked(TEXT("lost_grip"),Spec.DragBlockGrace);
+        if(H.Crossing.bPickup && Routes.CanPass(H.Foot,E.PatientSpot))
         {
-            CancelRescue(H.Squad,TEXT("lost_grip"));
-            return true;
+            H.Path={E.PatientSpot}; H.Step=0;
+        }
+        else if(!Host.AssignPath(H,E.PatientSpot,true) || Gap(H.Path.Last(),E.PatientSpot)>4.)
+        {
+            H.Path.Reset();
+            return Blocked(TEXT("pickup_blocked"),Spec.DragPathGrace);
         }
         H.Path.Add(E.MedicSpot);
+        // A replan from the pickup point need not use the same edges as
+        // the original search. Only a pre-screened pickup can tow on a road.
+        if(!H.Crossing.bPickup)
+        {
+            FVector Prev=H.Foot;
+            for(const FVector& Next:H.Path)
+            {
+                if(Routes.CrossesRoad(Prev,Next,35.))
+                {
+                    H.Path.Reset();
+                    return Blocked(TEXT("drag_road"),Spec.DragPathGrace);
+                }
+                Prev=Next;
+            }
+        }
+        E.BlockedSince=-1;
         H.FinalGoal=E.MedicSpot;
         E.Trail={H.Foot};
-        E.Started=E.LastProgress=State.Time;
+        E.Started=E.LastProgress=Now;
         D.Lift=0;
         Host.SetAction(H,EA::Drag);
         Host.SetAction(D,EA::Dragged);
-        Events.Add({ECombatWitnessKind::Drag,State.Time,H.Id,D.Id,H.Foot,D.Foot});
+        Events.Add({ECombatWitnessKind::Drag,Now,H.Id,D.Id,H.Foot,D.Foot});
         if(Trace)UE_LOG(LogCombat,Display,TEXT("drag %.2f %d %d %d %d %.2f %.2f %.2f %.2f %s"),
-            State.Time,H.Id,D.Id,E.Slot,Routes.Road(D.Foot),D.Foot.X*.01,D.Foot.Y*.01,E.PatientSpot.X*.01,E.PatientSpot.Y*.01,
-            *Routes.Cover[E.Slot].Surface.ToString());
+            Now,H.Id,D.Id,E.Slot,Routes.Road(D.Foot),D.Foot.X*.01,D.Foot.Y*.01,E.PatientSpot.X*.01,E.PatientSpot.Y*.01,
+            E.bFallback?TEXT("Terrain"):*Routes.Cover[E.Slot].Surface.ToString());
     }
-    if(E.Dropped<0)return true;
-    if(State.Time-E.Dropped<.5f)return true;
+    if(E.Dropped<0 || Now-E.Dropped<(E.bInPlace?0.f:.5f))return true;
     if(!SafeForAid(H,D))
     {
-        H.AidTime=0;
-        if(H.Action==EA::Aid || State.Time-E.Dropped>1.4f)CancelRescue(H.Squad,TEXT("unsafe"));
+        // A blocked frame never earns treatment time. Retain previous work
+        // through brief obstructions, then look for another physical site.
+        E.LastAid=-1;
+        if(E.UnsafeSince<0)E.UnsafeSince=Now;
+        if(Now-E.UnsafeSince>=Spec.DragBlockGrace)RecheckEvacuation(H,TEXT("unsafe"));
         return true;
     }
+    E.UnsafeSince=-1;
+    const float Duration=State.Rules.TreatmentSeconds*H.Mind.TreatmentScale;
     if(H.Action!=EA::Aid)
     {
         Host.SetAction(H,EA::Aid);
-        Events.Add({ECombatWitnessKind::Aid,State.Time,H.Id,D.Id,H.Foot,D.Foot});
-        if(Trace)UE_LOG(LogCombat,Display,TEXT("aid %.2f %d %d %d %.2f %d %d %d %d %.2f %.2f"),
-            State.Time,H.Id,D.Id,E.Slot,E.Distance*.01,Routes.Road(H.Foot),Routes.Road(D.Foot),
-            Routes.Sheltered(H.Foot,E.Threat),Routes.Sheltered(D.Foot,E.Threat),D.Foot.X*.01,D.Foot.Y*.01);
+        Events.Add({ECombatWitnessKind::Aid,Now,H.Id,D.Id,H.Foot,D.Foot});
+        if(Trace)UE_LOG(LogCombat,Display,TEXT("aid %.2f %d %d %d %.2f %d %d %d %d %.2f %.2f required=%.3f prior=%.4f"),
+            Now,H.Id,D.Id,E.Slot,E.Distance*.01,Routes.Road(H.Foot),Routes.Road(D.Foot),
+            ProtectedForAid(H,D,H.Foot),ProtectedForAid(H,D,D.Foot),D.Foot.X*.01,D.Foot.Y*.01,Duration,D.Care);
     }
-    H.AidTime=State.Time-H.LastAction;
-    if(H.AidTime+.001f>=State.Rules.TreatmentSeconds*H.Mind.TreatmentScale)
+    if(E.LastAid>=0)D.Care=FMath::Min(1.f,D.Care+FMath::Max(0.f,Now-E.LastAid)/Duration);
+    D.LastCare=E.LastAid=E.LastProgress=Now;
+    H.AidTime=D.Care*Duration;
+    if(H.AidTime+.001f>=Duration)
     {
-        D.Health=46;D.Suppression=24;D.Organisation=55;D.Stamina=48;
+        D.Health=State.Rules.ReviveHealth*FMath::Pow(State.Rules.WoundHealthFactor,float(FMath::Max(0,D.WoundCount-1)));
+        D.Suppression=24;D.Organisation=55;D.Stamina=48;D.Care=0;
         D.NextPlan=0;D.LastHelped=State.Time;D.bDressing=false;
         D.StopUntil=State.Time+1.05f;D.NextShot=State.Time+1.05f;
         D.Move=FVector::ZeroVector;
         D.Crouch=1.f;
-        D.Body=FCombatBody{}; D.Body.PreviousYaw=D.Body.Yaw=D.Team?180.f:0.f;
+        D.Body=FCombatBody{}; D.Body.PreviousYaw=D.Body.Yaw=State.Layout.Forward(D.Team).Rotation().Yaw;
+        D.Mind.Travel={}; H.Mind.Travel={};
+        // Give the recovering casualty room before both choose another task.
+        H.Mind.Travel.NextSplit=State.Time;
+        D.Mind.Travel.NextSplit=D.StopUntil;
         D.Mind.bVisible=false;D.Mind.NextThink=State.Time;
         D.Target=INDEX_NONE; D.Seen={}; D.CloseContact={};
         D.AimPoint=E.Threat;
@@ -304,7 +498,7 @@ bool FCombatRescueSystem::Rescue(FCombatFighter& H)
         Q.Helper=Q.Casualty=INDEX_NONE;
         Q.Evac={};
         Events.Add({ECombatWitnessKind::Revive,State.Time,H.Id,D.Id,H.Foot,D.Foot});
-        if(Trace)UE_LOG(LogCombat,Display,TEXT("t=%.1f treatment %d revived %d"),State.Time,H.Id,D.Id);
+        if(Trace)UE_LOG(LogCombat,Display,TEXT("t=%.3f treatment %d revived %d"),State.Time,H.Id,D.Id);
     }
     return true;
 }
@@ -314,12 +508,13 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
     auto& Q=State.Squads[H.Squad];
     auto& E=Q.Evac;
     H.Move=FVector::ZeroVector;
-    if(Q.Helper!=H.Id || Q.Casualty<0 || E.Slot<0){SetAction(H,EA::Look);return;}
+    if(Q.Helper!=H.Id || Q.Casualty<0 || !E.Planned()){SetAction(H,EA::Look);return;}
     auto& D=State.Units[Q.Casualty];
     D.Move=FVector::ZeroVector;
     if(E.Dropped>=0)return;
     D.Lift=FMath::Clamp((State.Time-E.Started)/.42f,0.f,1.f);
-    if(D.Lift<1.f)return;
+    const bool InRoad=RoutesRef().Road(H.Foot);
+    if(D.Lift<1.f && !InRoad)return;
     if(E.Lowering>=0)
     {
         D.Lift=1.f-FMath::Clamp((State.Time-E.Lowering)/.45f,0.f,1.f);
@@ -331,21 +526,34 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
             State.Time,H.Id,D.Id,E.Slot,E.Distance*.01,D.Foot.X*.01,D.Foot.Y*.01);
         return;
     }
+    const auto& Spec=State.Rules.Decisions;
+    auto Blocked=[&](const TCHAR* Reason,float Grace)
+    {
+        if(E.BlockedSince<0)E.BlockedSince=State.Time;
+        if(State.Time-E.BlockedSince>=Grace)RecheckEvacuation(H,Reason);
+    };
     // Stop pulling when a limb snags or the physical body is lagging behind a corner.
-    if(!State.bFastForward && Figures[D.Id]->IsRagdoll() &&
-       (!Figures[D.Id]->IsHeld() || Gap(Figures[D.Id]->DragAnchor(),D.Foot)>80.))return;
+    if(D.Lift>=1.f && !State.bFastForward && Figures[D.Id]->IsRagdoll() &&
+       (!Figures[D.Id]->IsHeld() || Gap(Figures[D.Id]->DragAnchor(),D.Foot)>80.))
+    {Blocked(TEXT("snagged"),Spec.DragBlockGrace);return;}
     const double Step=Dt*State.Rules.DragSpeed*(.75+.0025*H.Stamina);
     if(H.HasRoute())
     {
         const FVector Toward=H.Path[H.Step]-H.Foot;
         const FVector Next=Toward.Size2D()<=Step ? H.Path[H.Step] :
             RoutesRef().Ground(H.Foot+Toward.GetSafeNormal2D()*Step);
-        if(!RoutesRef().CanPass(H.Foot,Next))return;
+        // A new crater or obstruction can change the surface after planning.
+        // Never drag a patient back into the carriageway from dry ground.
+        if(!InRoad && RoutesRef().Road(Next)){Blocked(TEXT("drag_road"),Spec.DragPathGrace);return;}
+        if(!RoutesRef().CanPass(H.Foot,Next)){Blocked(TEXT("drag_path"),Spec.DragPathGrace);return;}
         for(const auto& U:State.Units)
         {
             if(U.Id==H.Id || !U.Active() || Gap(Next,U.Foot)>=97.)continue;
-            if(Gap(Next,U.Foot)<Gap(H.Foot,U.Foot) && RoutesRef().Sees(UpAt(Next,110.),UpAt(U.Foot,110.)))return;
+            if(Gap(Next,U.Foot)<Gap(H.Foot,U.Foot) && RoutesRef().Sees(UpAt(Next,110.),UpAt(U.Foot,110.)))
+            {Blocked(TEXT("drag_occupied"),Spec.DragBlockGrace);return;}
         }
+        if(!E.Trail.IsEmpty() && !RoutesRef().CanPass(D.Foot,E.Trail[0]))
+        {Blocked(TEXT("body_path"),Spec.DragPathGrace);return;}
         H.Move=(Next-H.Foot)/Dt;
         H.Move.Z=0;
         H.Travel+=Gap(Next,H.Foot);
@@ -364,7 +572,7 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
         const FVector To=E.Trail[0]-D.Foot;
         const bool Reached=To.Size2D()<=Advance+.001;
         const FVector Next=Reached?E.Trail[0]:RoutesRef().Ground(D.Foot+To.GetSafeNormal2D()*Advance);
-        if(!RoutesRef().CanPass(D.Foot,Next)){CancelRescue(H.Squad,TEXT("blocked"));return;}
+        if(!RoutesRef().CanPass(D.Foot,Next)){Blocked(TEXT("body_path"),Spec.DragPathGrace);return;}
         const double Moved=Gap(D.Foot,Next);
         D.Move+=(Next-D.Foot)/Dt;
         D.Foot=Next;
@@ -374,7 +582,9 @@ void ACombatBattleSimulation::MoveEvacuation(FCombatFighter& H,float Dt)
         E.Trail.RemoveAt(0,1,EAllowShrinking::No);
     }
     H.AimPoint=D.Foot;
+    E.BlockedSince=-1;
     if(!H.HasRoute() && Gap(D.Foot,E.PatientSpot)<5.)E.Lowering=State.Time;
+    else if(State.Time-E.LastProgress>Spec.DragPathGrace)RecheckEvacuation(H,TEXT("drag_stalled"));
 }
 
 bool ACombatBattleSimulation::WithinGrip(const FCombatFighter& H,const FCombatFighter& D) const
@@ -384,7 +594,6 @@ bool ACombatBattleSimulation::WithinGrip(const FCombatFighter& H,const FCombatFi
 
 bool ACombatBattleSimulation::CheckReleasedBody(const FCombatFighter& H,const FCombatFighter& D) const
 {
-    const auto& E=State.Squads[H.Squad].Evac;
     // The fixed-clock audit has no physics frames. In play also check the actual released body.
     if(!State.bFastForward)
     {
@@ -393,7 +602,10 @@ bool ACombatBattleSimulation::CheckReleasedBody(const FCombatFighter& H,const FC
         if(!Pawn->IsRagdoll() || Pawn->IsHeld() || Gap(Torso,D.Foot)>70. ||
            Torso.Z-D.Foot.Z>72. || Torso.Z<D.Foot.Z-12.)return false;
         const FVector Point=RoutesRef().Ground(Torso);
-        if(RoutesRef().Road(Point) || !RoutesRef().Sheltered(Point,E.Threat) ||
+        if(RoutesRef().Road(Point) || Gap(Torso,H.Foot)>145. ||
+           (!RoutesRef().Sheltered(Point,D.WoundSource) && State.Time-D.DownAt<State.Rules.Decisions.MemorySeconds &&
+            RoutesRef().Sees(UpAt(Point,109.),UpAt(D.WoundSource,145.)) &&
+            Obscuration(UpAt(Point,109.),UpAt(D.WoundSource,145.))<FCombatSmoke::BlockThreshold) ||
            !RoutesRef().Sees(UpAt(H.Foot,86.),Torso))return false;
         static const FName BodyPoints[]={TEXT("head"),TEXT("pelvis"),TEXT("foot_l"),TEXT("foot_r")};
         for(FName Bone:BodyPoints)

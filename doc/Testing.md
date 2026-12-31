@@ -162,13 +162,13 @@ if ($LASTEXITCODE) { throw '游戏构建失败' }
 
 ## 验证指令与真实视口
 
-需要渲染器和 PIE 视口。以下命令在后台渲染，`-NoSound` 关闭本次测试声音。脚本检查过程日志和三条成功结果。
+需要渲染器和 PIE 视口。以下命令在后台渲染，`-NoSound` 关闭本次测试声音。脚本检查过程日志和四条成功结果。
 
 ```powershell
 & $Editor $Project -RenderOffscreen -windowed -ForceRes -ResX=1600 -ResY=900 -unattended -nop4 -NoSplash -NoSound -NoLiveCoding -NoRestoreOpenAssetTabs -CombatTrace -SnowfordPIEShots '-ExecCmds=Automation RunTests HOMG2.Snowford;Quit' '-TestExit=Automation Test Queue Empty' "-abslog=$Out\PIE.log"
 if ($LASTEXITCODE) { throw 'PIE 进程失败' }
 $PieLog = Get-Content -LiteralPath "$Out\PIE.log" -Raw
-foreach ($Case in 'DeploymentPIE','IntentPIE','OrdersPIE') {
+foreach ($Case in 'DeploymentPIE','DirectorPIE','IntentPIE','OrdersPIE') {
     if (!$PieLog.Contains("Result={Success} Name={$Case}")) { throw "$Case 未通过" }
 }
 if ($PieLog -match 'Fatal error:|Ensure condition failed|LogAutomationController: Error:') { throw '请检查 PIE.log' }
@@ -179,6 +179,7 @@ if ($LASTEXITCODE) { throw '单次打击日志检查失败' }
 | 测试 | 检查内容 |
 | --- | --- |
 | [DeploymentPIE](../game/Source/HOMG2/Snowford/SnowfordPIETest.cpp) | 战前状态、鼠标拖放、部署界面、正式开战和重开 |
+| [DirectorPIE](../game/Source/HOMG2/Snowford/SnowfordDirectorPIETest.cpp) | 观战镜头、冻结与恢复、手动接管时保持相机位置和朝向 |
 | [IntentPIE](../game/Source/HOMG2/Snowford/SnowfordIntentPIETest.cpp) | 移动、区域攻击与接敌时的自保行为 |
 | [OrdersPIE](../game/Source/HOMG2/Snowford/SnowfordOrdersPIETest.cpp) | 框选、点地、墙面选点、标记朝向、指令保留、指定 RPG、发射与库存 |
 
@@ -231,7 +232,7 @@ foreach ($Case in 'BlastSheetClock','BlastSheetContent','SnowfordExplosionPrevie
 if ($Report.failed -or $Report.notRun -or $Report.succeededWithWarnings -or $Report.succeeded -lt 3) { throw '请核对爆炸测试报告' }
 ```
 
-要一并复查部署、指令和指定打击，将过滤器改为 `HOMG2.FX+HOMG2.Snowford`，添加 `-CombatTrace -SnowfordPIEShots`。核对以上三项与[三项雪渡测试](#验证指令与真实视口)，再用 `check_battle.py --orders-pie` 检查本次日志。
+要一并复查部署、观战、指令和指定打击，将过滤器改为 `HOMG2.FX+HOMG2.Snowford`，添加 `-CombatTrace -SnowfordPIEShots`。核对以上三项与[四项雪渡测试](#验证指令与真实视口)，再用 `check_battle.py --orders-pie` 检查本次日志。
 
 ### 固定机位、绕拍与连续起爆
 
@@ -288,10 +289,36 @@ if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\support.log" -Pattern '
 if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\fracture.log" -Pattern 'fracture_test cases=[1-9]\d* failures=0\b')) { throw '场景破坏检查未通过' }
 ```
 
-- [支援测试](../game/Source/HOMG2/Combat/CombatOrdnanceTests.cpp) 覆盖有限库存、烟幕、友军横穿、冷却、危险中止、单次指定和自主任务并存等。地面与墙面各用 16,384 个种子，在空旷测试场按 120 Hz 推进弹体到首次真实碰撞。筛选 `designation_accuracy` 查看 10 米和 20 米内的累计数量及 `wrong_height`。两项分别允许相对目标 50% 和 90% 偏差小于 2 个百分点，所有弹体必须发生碰撞，高墙测试不得掉层。检查日志内 `support_test failed` 定位失败项。
+- [支援测试](../game/Source/HOMG2/Combat/CombatOrdnanceTests.cpp) 覆盖有限库存、烟幕、友军横穿、冷却、危险中止、单次指定和自主任务并存等。独立试验场还检查低墙上举、两侧拐角、到位前禁射、友军横穿停火和掩体后投雷的库存与时效。指定 RPG 对地面与墙面各用 16,384 个种子，在空旷测试场按 120 Hz 推进弹体到首次真实碰撞。筛选 `designation_accuracy` 查看 5 米和 10 米内的累计数量及 `wrong_height`。两项分别允许相对目标 50% 和 90% 偏差小于 2 个百分点，所有弹体必须发生碰撞，高墙测试不得掉层。检查日志内 `support_test failed` 定位失败项。
+- 支援测试的两条 `wall_approach` 对应广场围栏的两个起步位置。测试只指定第一处掩体，之后由实际寻路、烟幕、射位和弹体模拟处理。两次都必须到达首个掩体、等烟通行、保持指定散布、42 秒内出手一发、剩 7 枚并命中二层。与真实视口的 `OrdersPIE` 互补。
 - [破坏测试](../game/Source/HOMG2/Snowford/SnowfordFractureTest.cpp) 在已知位置逐次命中，验证完整墙、替换后的墙芯、贯通后指定点失效，以及树干、废墟的射线、通路和重置。测试点位随地图几何一起维护。
 
 ## 战术 AI 与动作
+
+战术专项 `-CombatTacticsTest` 使用协同示例和独立路网。后者经过平移、旋转，没有预设掩体，还能关闭道路标记。成功条件为 `ai_test` 的 `failures=0`。
+
+- 路线：检查路外落点、受压离开车道、起步遇到台阶、出口受阻、穿越中途断路或缺弹、相向让行和折返识别。车辆堵路后再选的路线也须避开车身。短拐角后方无直连路点时可按来路接回，出现新障碍则不允许通过。`cover_rejoin` 只记录找到连接，实际放行仍看 `cover_leg`。
+- 跨队室内选位：检查单个邻兵、另一小队预订出口、明确的玩家命令、迫近危险和仅剩一处掩体。整局对照可用 `-CombatCombinedArms -CombatCheck -CombatSeed=324`，比较 `group_5s` 和 `mixed_5s` 占 `samples` 的比例，同时核对结算与逐步保护。不同战斗时长不能直接比较累计次数。
+- 烟幕：检查转弯、交叉火力、未送达的侧翼报告、路线上的烟、遮住整段路线的墙、烟幕衔接和补烟时延。友军车辆即将驶入落点时不能投烟。等待即将超时时烟弹才落地，仍需等烟团成形。
+- 烟边：在两个相差 90 度的路网上分别检查左右两侧。身宽遮住六成可跑，五成和四成要等；在途、未成形、提前消散、反向火力仍可见时不能放行。两条 `smoke_edge_test` 应各走完 9 米，`width_pct=60`、`edge_steps` 大于 0，且 `gaps=0 stopped=0`。
+- 战斗：检查空地禁射、原地急救、受阻续救、二次倒地和路外拖行。带物理的拖行另用 `-CombatEvacTest`，救援者倒地加 `-CombatDropTest`，救援截止时刻加 `-CombatRescueWindowTest`。
+- 地图实测：`HOMG2.Snowford.IntentPIE` 包含外墙、树干和围栏旁的近敌对峙。检查短距离退路以及实际开火时的方向掩护。`OrdersPIE` 在实际视口验证三人绕行、落位和指定发射。非录制模式在模拟第 29 步重新确认地面指定，覆盖原先会找不到散布落点的情况。
+
+### 检查掩体、烟幕与射击日志
+
+从仓库根目录执行 `python -B -X utf8 game/Scripts/Combat/measure_tactics.py --check <日志路径...>`，每局输出一行 JSON。普通和协同场景均可使用。严格检查需要当前版本的 `-CombatTrace` 整局日志，包括 `end` 之后同一时刻的快照。`final_snapshot` 按 `posture` 核对各方存活人数，按每人的 `unit` 累计发射数核对逐发 `shot`。结算或审计缺失、移动或遮挡违规、漏记出膛等均返回非零。对照旧版或只分析一段日志时去掉 `--check`。
+
+改动日志字段或检查器时，运行 `python -B -X utf8 game/Scripts/Combat/test_measure_tactics.py -v`。这组离线正反例不启动 UE，也不依赖本机录像或历史日志。它会检查多局日志中某一局失败后是否继续检查其余局。
+
+- `road_audit` 是每秒 30 次按脚下道路标记记录的辅助检查，验证路面没有停步和作战动作。`exposure_audit` 独立核对所有行进段。`transit` 为行进采样，`stopped` 统计停步或开火等冲突动作，`sightlines` 记录需要烟幕的可见采样，`gaps` 记录这些位置的遮光不足，`no_shelter` 记录没有掩体的普通落点。预期 `stopped`、`gaps`、`no_shelter` 都为 0。
+- `cover_leg.width_pct` 是起步前按沿途各采样点、各方向估计的最小遮挡身宽百分比。60 表示六成放行，100 表示全宽，0 表示地形等条件下这段无需烟幕。`exposure_edge` 单独记录实际脚步中只有六成至九成被挡住的位置和观察方向。`exposure_audit` 的 `edge_legs` 和 `edge_steps` 分别核对部分遮挡的放行段数与实际采样数。烟会继续扩散，二者不要求相等。整局统计中的 `six_tenths_legs` 与 `six_tenths_steps` 只计恰好六成的记录。
+- `cover_leg` 记录起止点、路径长度、转弯、等待、射线和放行状态。`screen_impact` 按出手时保存的路线核对真实烟弹落点，`clear_m` 是到全部路径折线的最短距离，`between` 标记是否挡在行进段和威胁之间。`shot` 的 `protected_origin` 按实际射击方向验证，`offset_cm` 记录到可缩回位置的距离。`measure_tactics.py` 的 `protection` 汇总以上指标。原始 8 对 8 的整局检查要求幸存者预订过掩体，保留 `smoke_stock`、`smoke_delivery`、`smoke_issue` 和 `smoke_call` 的后方库存核对。
+- `smoke` 分开统计本人投烟（`own`）、队友协助（`assisted`）和补给点直发（`depot`）。`delivered` 是到库数量，`issued` 是领走数量，`remaining` 是按阵营核算的期末库存。检查器还会对照每名士兵的初始携行量、领用、实际投掷和局末余量。阵营来自 `posture` 的 `team`，不按编号切半。
+- 穿越烟按发射者、受护者和时间配对。手投烟等引信，补给点直发烟可以提前碰撞起烟。未匹配的发射只有在结算时尚未超过引信期限才计入 `airborne`，详情见 `in_flight`。超期、失效、重复或错配落点均判失败。时间允许 0.02 秒误差，涵盖模拟步和日志舍入。不能把局末在途弹计作实测落点。
+- `spacing` 中的 `samples` 是可行动人员的每秒快照数。`pair_3m` 为 3 米内有友军的采样，`group_5m` 为 5 米内至少两名友军的采样，`group_5s` 要求连续至少 5 个这样的快照。`mixed_5s` 另要求每次都至少有一名来自友方其他小队。`longest_group` 是单人连续满足聚集条件的最长采样数。距离只按同阵营人员的水平坐标算，不区分墙的两侧，包含过门和短时交汇。同一秒多人同时满足条件会分别计数。旧日志未记阵营时只按原始两种示例的交替小队编号推断阵营。
+- `road_still` 仅用于与旧版比对。它统计脚下是道路且过去约一秒累计路程增加不超过 20 厘米的采样。即将踏入车道前的等待也可能占去这一秒的大部分时间，验收停步应看逐步的 `stops`。`per_1000s` 仍保留历史口径，依次给出每千个可战斗人秒的无近期接敌停滞、路面静止战斗和短时折返。短时折返要求 2 至 5 秒走过至少 4.75 米且终点距起点不超过 1.55 米，排除开枪和探身等动作。该统计用于定位可疑时段，不能区分所有合理回撤与卡位。`posture` 记录任务和下个路点，`disperse`、`relocate` 记录分散和换位，`evac_retry`、`evac_cancel` 记录救援换点与释放任务。
+
+输出的 `fire` 按实际出膛记录计算。`rifle_cover` 为有掩体的步枪点射总数，`overhead`、`left`、`right` 分别为上举、左伸、右伸。`shared_start` 和 `shared_end` 统计第一发或最后一发与同小队其他射手相差不超过 120 毫秒的点射轮数，分母是 `squad_bursts`。中断时按最后实际打出的一发计算。`frag_first_180s` 只算开局三分钟内真正出手的破片手雷，比较时使用相同的阵容和种子。
 
 构建编辑器后，沿用上方的 `$Base`、`$Project`、`$Out` 和 `$Editor`。默认地图配置使用 8 对 8，`-CombatCombinedArms` 扩充为每边两个小队、三辆支援车。参见[配置与职责](TacticalAI.md)。
 
@@ -299,13 +326,15 @@ if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\fracture.log" -Pattern 
 & $Editor $Project @Base -CombatAutoStart -CombatCombinedArms -CombatTacticsTest -DisablePlugins=UnrealAgentLink "-abslog=$Out\tactics.log"
 if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\tactics.log" -Pattern 'ai_test cases=[1-9]\d* failures=0\b')) { throw '战术检查失败' }
 
-& $Editor $Project @Base -CombatCombinedArms -CombatCheck -CombatAIProfile -CombatSeed=323 -CombatRounds=1 -CombatAuditLimit=900 -DisablePlugins=UnrealAgentLink "-abslog=$Out\combined.log"
+& $Editor $Project @Base -CombatCombinedArms -CombatCheck -CombatAIProfile -CombatSeed=323 -CombatRounds=1 -CombatAuditLimit=7200 -DisablePlugins=UnrealAgentLink "-abslog=$Out\combined.log"
 if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\combined.log" -Pattern 'end .* elimination remaining')) { throw '协同对局未完成' }
+python -B -X utf8 game/Scripts/Combat/measure_tactics.py --check "$Out\combined.log"
+if ($LASTEXITCODE) { throw '协同对局移动或射击检查失败' }
 ```
 
 [TacticsTests.cpp](../game/Source/HOMG2/AI/TacticsTests.cpp) 的独立用例覆盖成员归属、旧指令、跨队转报、阵营火力记忆、弹道近失、姿态、躲雷、补给、车辆和重置。另用 `HOMG2.Snowford` 运行编辑器内的部署、观战、战斗意图和指令用例。用 `-CombatCombinedArms -CombatDeploymentCheck` 启动独立游戏模式且保留部署界面，可以检查额外队员的选择、开局、Ctrl 选择小队及 Ctrl + Shift 追加小队。检查 `Combined deployment complete failures=0` 并查看 `game/Saved/Support/CombinedDeployment`。旧的 `check_battle.py` 包含原始阵容、旧日志格式和行为阈值，不用于新增的协同场景。`ai_profile` 按十秒模拟时间列出感知和战术地图、小队协调、车辆与个人决策的累计耗时，未含绘制、物理和图形驱动。
 
-用以下命令复查举枪、侧伸、卧倒和匍匐。该镜头在空路面演示姿势，只在编辑器开发模式且带 `-unattended` 时生效。要判断士兵有没有实际执行盲射，请把普通对局日志中的 `sheltered_fire` 与同一人的后续 `shot` 对照。移除 `-CombatPoseStudy` 后，`-CombatScene=29 -CombatSubject=10` 可跟拍实战中的内部编号 10，`-CombatScene=30 -CombatVehicle=3` 可跟拍车辆 3。前者使用内部编号，与阵营内显示的序号不同。
+用以下命令复查举枪、左伸、右伸、卧倒和匍匐。加 `-CombatPoseTrace` 可用 `hand_pose` 核对头、枪口和双腕相对角色的位置，单位为厘米。该镜头在空路面演示姿势，只在编辑器开发模式且带 `-unattended` 时生效。要判断士兵有没有实际执行盲射，请看普通对局中的 `shot`，`hand=1` 且 `side` 为 0、-1、1 分别表示上举、左伸、右伸。`corner_step` 和 `sheltered_fire` 只记录靠边和准备动作。移除 `-CombatPoseStudy` 后，`-CombatScene=29 -CombatSubject=10` 可跟拍实战中的内部编号 10，`-CombatScene=30 -CombatVehicle=3` 可跟拍车辆 3。前者使用内部编号，与阵营内显示的序号不同。
 
 ```powershell
 & $Editor $Project -game -RenderOffscreen -windowed -ForceRes -ResX=1280 -ResY=720 -UseFixedTimeStep -FPS=60 -unattended -NoSound -nop4 -NoSplash -DisablePlugins=UnrealAgentLink -CombatAutoStart -CombatScene=29 -CombatYaw=-106 -CombatPoseStudy -CombatFrames=333 -SnowfordWarmup=18 "-CombatRecord=$Out\PoseStudy" "-abslog=$Out\PoseStudy.log"
@@ -318,8 +347,10 @@ if ($LASTEXITCODE -or !(Select-String -Quiet -Path "$Out\combined.log" -Pattern 
 ```powershell
 & $Editor $Project @Base -CombatCameraCheck "-abslog=$Out\mainkeys.log"
 if ($LASTEXITCODE) { throw '相机测试进程失败' }
-& $Editor $Project @Base -CombatCheck -CombatSeed=323 -CombatRounds=4 -CombatAuditLimit=1200 "-abslog=$Out\mainrounds.log"
+& $Editor $Project @Base -CombatCheck -CombatSeed=323 -CombatRounds=4 -CombatAuditLimit=7200 "-abslog=$Out\mainrounds.log"
 if ($LASTEXITCODE) { throw '整局测试进程失败' }
+python -B -X utf8 game/Scripts/Combat/measure_tactics.py --check "$Out\mainrounds.log"
+if ($LASTEXITCODE) { throw '整局移动或射击检查失败' }
 python -B -X utf8 game/Scripts/Snowford/check_battle.py --dir $Out --support "$Out\support.log"
 if ($LASTEXITCODE) { throw '对战日志检查失败' }
 ```

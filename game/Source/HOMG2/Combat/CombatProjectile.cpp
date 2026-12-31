@@ -54,10 +54,17 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
         double PushOut=Hit.bStartPenetrating?Hit.PenetrationDepth:0.;
         // Visual infantry meshes don't block map queries. Check body capsules
         // separately so a moving actor can intercept a real projectile.
-        if(!bForecast)
+        const bool ScreenForecast=bForecast && P.Purpose==ECombatRequest::Crossing &&
+            P.Kind==ECombatPayload::Smoke && State.Units.IsValidIndex(P.Owner);
+        if(!bForecast || ScreenForecast)
         {
             for(const auto& V:State.Vehicles)
             {
+                // Crossing smoke can ricochet from a friendly hull. The
+                // prediction must not reveal the position of a hidden enemy.
+                if(bForecast && V.Spec.Team!=State.Units[P.Owner].Team)continue;
+                if(bForecast && FVector::DistSquared2D(Start,V.Foot)>
+                    FMath::Square(V.Radius+58.+P.Radius()+FVector::Dist(Start,End)))continue;
                 const FVector Axis=V.HullAxis();
                 FVector A,B;
                 FMath::SegmentDistToSegmentSafe(Start,End,V.Centre()-Axis,V.Centre()+Axis,A,B);
@@ -71,7 +78,8 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
             for(const auto& U:State.Units)
             {
                 if(U.Id==P.Owner || !U.Active())continue;
-                const double Radius=P.Radius()+24.;
+                if(bForecast && U.Team!=State.Units[P.Owner].Team)continue;
+                const double Radius=P.Radius()+FCombatFighter::BodyRadius;
                 if(FVector::DistSquared2D(Start,U.Foot)>FMath::Square(Radius+FVector::Dist(Start,End)+U.Body.Prone*92.+35.))continue;
                 FVector A,B;
                 FMath::SegmentDistToSegmentSafe(Start,End,U.Foot+FVector(0,0,25)-U.Body.Forward()*(U.Body.Prone*83.),
@@ -95,7 +103,7 @@ bool ACombatBattleSimulation::IntegrateProjectile(FCombatThrow& P,float Dt,bool 
             P.Rotation=(FQuat(P.Angular.GetSafeNormal(),P.Angular.Size()*Step)*P.Rotation).GetNormalized();
         if(!Blocked)break;
         P.ImpactNormal=Normal;
-        if(P.IsRocket())return true;
+        if(P.IsRocket() || P.IsDepotScreen())return true;
         P.Position+=Normal*(.035+PushOut);
         const double Into=FMath::Max(0.,-P.Velocity.Dot(Normal));
         const FVector Tangent=P.Velocity+Normal*Into;
@@ -155,6 +163,33 @@ FVector ACombatBattleSimulation::PreviewLanding(const FCombatThrow& Live,TArray<
 
 bool ACombatBattleSimulation::ClearArc(const FCombatThrow& P) const
 {
+    if(P.Purpose==ECombatRequest::Crossing && State.Units.IsValidIndex(P.Owner))
+    {
+        // A carrier can drive under the arc after release. Keep the descent
+        // and bounce area clear of the route it can travel before ignition.
+        const double T=FMath::Max(0.,P.Flight-.24);
+        FVector Approach=P.Start+(P.Velocity+P.Acceleration*(.5*T))*T;
+        Approach.Z=P.End.Z;
+        for(const auto& V:State.Vehicles)
+        {
+            if(V.Spec.Team!=State.Units[P.Owner].Team || !V.Active())continue;
+            const double Radius=V.Radius+V.HullAxis().Size2D()+P.Radius()+25.;
+            double Budget=V.Spec.Speed*(P.Fuse+FMath::Max(0.f,P.Release-State.Time));
+            FVector Start=V.Foot;
+            Start.Z=P.End.Z;
+            for(int I=V.Waypoint;V.Path.IsValidIndex(I) && Budget>0.;++I)
+            {
+                FVector Target=V.Path[I];
+                Target.Z=Start.Z;
+                const FVector Next=Start+(Target-Start).GetClampedToMaxSize(Budget);
+                FVector A,B;
+                FMath::SegmentDistToSegmentSafe(Start,Next,Approach,P.End,A,B);
+                if(FVector::DistSquared2D(A,B)<Radius*Radius)return false;
+                Budget-=FVector::Dist2D(Start,Next);
+                Start=Next;
+            }
+        }
+    }
     FCombatThrow Probe=P;
     if(P.IsRocket())
     {
@@ -173,7 +208,10 @@ bool ACombatBattleSimulation::ClearArc(const FCombatThrow& P) const
 
 void ACombatBattleSimulation::ReleaseProjectile(const FCombatThrow& P)
 {
-    State.Projectiles.Add(P);
+    auto& Flight=State.Projectiles.Add_GetRef(P);
+    if(bTrace && (P.Purpose==ECombatRequest::Crossing || P.IsDepotScreen()) &&
+        State.Units.IsValidIndex(P.Beneficiary))
+        Flight.ScreenTrace=MakeShared<FCombatCrossing>(State.Units[P.Beneficiary].Crossing);
     Witnesses.Payload(ECombatWitnessKind::Release,State.Time,P);
     if(bTrace && P.IsRocket())UE_LOG(LogCombat,Display,
         TEXT("rocket %.3f %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.5f"),
@@ -214,7 +252,7 @@ void ACombatBattleSimulation::TickProjectiles()
         if(!Impact && State.Time-P.Release+UE_KINDA_SMALL_NUMBER<P.Fuse)continue;
         const FCombatThrow Landed=P;
         State.Projectiles.RemoveAt(I,1,EAllowShrinking::No);
-        if(Landed.IsRocket() && !Impact)
+        if((Landed.IsRocket() || Landed.IsDepotScreen()) && !Impact)
         {
             Witnesses.Payload(ECombatWitnessKind::Expired,State.Time,Landed);
             if(bTrace)UE_LOG(LogCombat,Display,TEXT("expired %.3f %d"),State.Time,Landed.Owner);

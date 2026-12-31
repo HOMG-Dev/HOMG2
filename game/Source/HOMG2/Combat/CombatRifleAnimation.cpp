@@ -1,4 +1,5 @@
 #include "Combat/CombatRifleAnimation.h"
+#include "AI/TacticalState.h"
 #include "Animation/AnimInstanceProxy.h"
 #include "Animation/AnimationPoseData.h"
 #include "Animation/AnimSequence.h"
@@ -312,6 +313,8 @@ void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
 {
     const double Flat=FMath::SmoothStep(0.,1.,double(Frame.Prone));
     const double Raise=FMath::SmoothStep(0.,1.,double(Frame.Lift));
+    const bool Corner=FMath::Abs(Frame.Side)>.5;
+    const double Twist=Corner?Frame.Side*Raise:0.;
     const double Duck=Frame.Fold*(1.-Flat);
     const double Side=Frame.Lean*(1.-Flat);
     const double Startle=Frame.Flinch*(1.-Flat);
@@ -362,11 +365,28 @@ void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
         Pelvis.SetRotation((Terrain*Rot(Z,6.*Pull-9.*Strafe)*Rot(X,-84.*Flat)*Pelvis.GetRotation()).GetNormalized());
         Pose.SetComponentSpaceTransform(Hip,Pelvis);
     }
-    Turn(Chest,Rot(Y,-Side*13.)*Rot(X,5.*Flat-20.*Duck-8.*Startle-7.*Raise-22.*Halfway));
-    Turn(Mid,Rot(Z,3.*Side+2.*Startle+7.*Strafe)*Rot(Y,-Side*9.-Pull*4.)*
-        Rot(X,8.*Flat-6.*Duck+Pitch*.62-Frame.Brace*3.));
-    Turn(Neck,Rot(Y,Side*8.)*Rot(X,Flat*32.+11.*Duck+7.*Halfway-7.*Raise));
-    Turn(Head,Rot(X,Flat*19.+7.*Duck-8.*Startle+3.*Raise));
+    // Turn the far shoulder forward without following the rifle around
+    // the corner with the head. No hip translation or exposed lean.
+    // The rifle idle already favours the right shoulder. Counterbalance
+    // that bias as the support arm crosses in front of the chest.
+    const double Counter=FMath::Max(0.,Twist);
+    Turn(Chest,Rot(Z,13.*Twist)*Rot(Y,-Side*13.-4.*Twist+9.*Counter)*Rot(X,5.*Flat-20.*Duck-8.*Startle-6.*Raise-22.*Halfway));
+    Turn(Mid,Rot(Z,3.*Side+2.*Startle+7.*Strafe+20.*Twist)*Rot(Y,-Side*9.-Pull*4.-3.*Twist)*
+        Rot(X,8.*Flat-6.*Duck+Pitch*.62*(1.-Raise)-Frame.Brace*3.));
+    Turn(Neck,Rot(Z,-19.*Twist)*Rot(Y,Side*8.+14.*Twist-6.*Counter)*Rot(X,Flat*32.+11.*Duck+7.*Halfway-6.*Raise));
+    Turn(Head,Rot(Z,-10.*Twist)*Rot(X,Flat*19.+7.*Duck-8.*Startle+3.*Raise));
+    // Overhead reach starts at the collarbones. Lift the shoulders so
+    // settling the support palm on the handguard does not pull the barrel
+    // back below the top of the wall.
+    if(!Corner && Raise>.001)
+    {
+        const auto Left=Index(TEXT("clavicle_l")),Right=Index(TEXT("clavicle_r"));
+        if(Left.GetInt()>=0 && Right.GetInt()>=0)
+        {
+            Turn(Left,Rot(Y,-30.*Raise));
+            Turn(Right,Rot(Y,22.*Raise));
+        }
+    }
     auto Solve=[&](int Limb,FVector Target,FVector Pole,FQuat Orientation,double Alpha)
     {
         const auto& Id=Limbs[Limb];
@@ -402,11 +422,33 @@ void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
     const double Arm=FMath::Max(AimWeight,FMath::Max(Halfway,Frame.Brace*.64));
     if(Arm>.001)
     {
-        const bool Corner=FMath::Abs(Frame.Side)>.5;
-        const double Lateral=Corner?-Frame.Side*Raise:0.;
-        const FQuat Bore=Rot(X,Pitch+2.*Duck-2.*Raise)*Rot(Y,5.*Side+Lateral*22.);
+        // A free, unshouldered rifle tips and kicks at the wrists. Lift
+        // the butt clear of the helmet before swinging to the side.
+        const double Kick=Raise*FMath::Max(0.,1.-FMath::Abs(Frame.FireTime-.033)/.073);
+        const double Arc=4.*Raise*(1.-Raise);
+        const double Lateral=-Frame.Side;
+        const FQuat Bore=Rot(X,Pitch+2.*Duck+2.4*Kick)*Rot(Y,5.*Side-Twist*(46.+4.*Kick));
         const FVector Shoulder=Pose.GetComponentSpaceTransform(Limbs[1][0]).GetLocation();
-        const FVector GripUp=Corner?FVector(Lateral*45.,26.,109.):FVector(-8.,13.,139.);
+        FVector GripUp=Corner?
+            FVector(Lateral*(FCombatBody::SideReach-5.)+2.5,8.,FCombatBody::SideHeight-5.4+2.6*Frame.Side):
+            FVector(3.,8.,FCombatBody::OverHeight-3.);
+        GripUp.Y+=19.*Arc-2.8*Kick;
+        GripUp.Z+=Corner?Arc*9.:0.;
+        const FTransform Rifle=Frame.RifleInHand*Original.GetComponentSpaceTransform(Limbs[1][2]);
+        auto WristOffset=[&](int I)
+        {
+            FVector Offset=Original.GetComponentSpaceTransform(Limbs[I][2]).GetLocation()-OldGrip;
+            // The idle support palm is authored for a shouldered weapon.
+            // Place it under the actual handguard in rifle space, drawing
+            // it back toward the magazine for the cross-body reach.
+            if(I==0 && Raise>.001)
+            {
+                const double Along=Corner?(Frame.Side>0?12.:19.):14.5;
+                const FVector Support=Rifle.TransformPosition(FVector(5.,Along,7.8));
+                Offset=FMath::Lerp(Offset,Support-OldGrip,Raise);
+            }
+            return Bore.RotateVector(Offset);
+        };
         const FVector GripProne=Terrain.RotateVector(FVector(-11.+3.*Pull,51.+3.*Pull,28.+2.*FMath::Abs(Pull)));
         FVector Grip=Shoulder+FVector(7.,22.,-7.);
         Grip=FMath::Lerp(Grip,GripUp,Raise);
@@ -420,15 +462,14 @@ void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
             if(!I && Crawl>.4)continue;
             const FVector Base=Pose.GetComponentSpaceTransform(Limbs[I][0]).GetLocation();
             const double Reach=Local[Limbs[I][1]].GetLocation().Size()+Local[Limbs[I][2]].GetLocation().Size()-1.;
-            const auto Wrist=Original.GetComponentSpaceTransform(Limbs[I][2]).GetLocation();
-            const FVector Delta=Grip+Bore.RotateVector(Wrist-OldGrip)-Base;
+            const FVector Delta=Grip+WristOffset(I)-Base;
             Grip+=Delta.GetClampedToMaxSize(Reach)-Delta;
         }
         for(int I=0;I<2;++I)
         {
             const auto Wrist=Original.GetComponentSpaceTransform(Limbs[I][2]);
             const double Sign=I?-1.:1.;
-            FVector Goal=Grip+Bore.RotateVector(Wrist.GetLocation()-OldGrip);
+            FVector Goal=Grip+WristOffset(I);
             if(I==0 && Crawl>0.)
             {
                 // Plant the palm for the pull and lift it only on recovery.
@@ -437,7 +478,11 @@ void ApplyCombatPose(FCompactPose& Local,const FRiflePose& Frame)
                 Goal=FMath::Lerp(Goal,Terrain.RotateVector(Plant),Crawl);
             }
             FVector Pole(Sign*(.62+Flat*.55),-.5+.4*Flat,-.96);
-            if(Raise>.001)Pole=FMath::Lerp(Pole,FVector(Sign*.85,.7,-.82),Raise);
+            if(Raise>.001)
+            {
+                const FVector Extend=Corner?FVector(Sign*.6,.42,-1.35):FVector(Sign*1.16,.56,-.5);
+                Pole=FMath::Lerp(Pole,Extend,Raise);
+            }
             Solve(I,Goal,Pole,Bore*Wrist.GetRotation(),Arm);
         }
     }
