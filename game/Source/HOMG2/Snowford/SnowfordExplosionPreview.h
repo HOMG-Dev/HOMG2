@@ -22,6 +22,11 @@ protected:
 
 private:
     void ReplayExplosion();
+    void SelectPreset(int32 Number);
+    void FramePreset();
+    FRotator OriginalView=FRotator::ZeroRotator;
+    FVector OriginalLocation=FVector::ZeroVector;
+    float OriginalFOV=27.2f;
 
     UPROPERTY(Transient)
     TObjectPtr<ACombatExplosion> Explosion;

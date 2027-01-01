@@ -1,0 +1,192 @@
+// One source take, its ground pass and a short additive flash. All distances
+// are in metres. Only shade the exit face, including from inside the bounds.
+#if !PIXELSHADER
+return 0.;
+#else
+if(Face>0.)discard;
+struct FSheetDetail
+{
+    float Hash(float2 p)
+    {
+        float3 q=frac(p.xyx*float3(.1031,.1030,.0973));
+        q+=dot(q,q.yzx+33.33);
+        return frac((q.x+q.y)*q.z);
+    }
+    float Noise(float2 p)
+    {
+        float2 g=floor(p), w=frac(p);
+        w=w*w*(3.-2.*w);
+        return lerp(lerp(Hash(g),Hash(g+float2(1,0)),w.x),
+                    lerp(Hash(g+float2(0,1)),Hash(g+1.),w.x),w.y);
+    }
+    float Fbm(float2 p)
+    {
+        return Noise(p)*.58+Noise(p*2.13+17.1)*.28+Noise(p*4.37+7.4)*.14;
+    }
+};
+FSheetDetail detail;
+float3 eye=(Eye-Center)*.01-Source.xyz;
+float3 ray=normalize(WPos-Eye);
+float opaque=OpaqueZ*length(WPos-Eye)*.01/max(PixelZ,.001);
+float3 ground=eye+ray*opaque;
+float3 right=ResolvedView.ViewRight;
+float3 up=ResolvedView.ViewUp;
+float3 forward=normalize(cross(right,up));
+float denom=max(.001,dot(ray,forward));
+float3 sun=normalize(Sun.xyz);
+bool column=MotionDepth.z>MotionDepth.y;
+float3 focus=0.;
+float2 pivot=PivotUV.xy;
+if(!column)
+{
+    // The Niagara sheets are seated at deck height, measured on the
+    // vertical world axis. Their baked pitch is already in the images.
+    focus.z=Span*(pivot.y-.5);
+    pivot.y=.5;
+}
+else
+{
+    // EmberGen supplied an explicit origin relative to the captured view.
+    focus.z=Span*(pivot.y-.5)/max(.35,up.z);
+    focus+=right*Span*PivotUV.z*(.5-pivot.x);
+    pivot=.5;
+}
+float plane=dot(focus-eye,forward)/denom;
+float3 offset=eye+ray*plane-focus;
+float2 uv=pivot+float2(dot(right,offset)/PivotUV.z,-dot(up,offset))/Span;
+float2 footprint=max(abs(ddx(uv)),abs(ddy(uv)));
+float2 cell=rcp(Layout.xy);
+float f0=min(Layout.z,floor(FramePos));
+float f1=min(Layout.z,f0+1.);
+float mixT=FramePos-f0;
+float2 tile0=float2(fmod(f0,Layout.x),floor(f0/Layout.x));
+float2 tile1=float2(fmod(f1,Layout.x),floor(f1/Layout.x));
+float dissolve=smoothstep(Tail,1.,Progress);
+float alpha=0.;
+float3 rgb=0.;
+if(plane>0. && all(uv>0.) && all(uv<1.))
+{
+    uint w,h;
+    ColorAtlas.GetDimensions(w,h);
+    float2 pixels=float2(w,h)*cell;
+    float lod=clamp(log2(max(.001,max(footprint.x*pixels.x,footprint.y*pixels.y))),0.,3.);
+    float2 pad=(1.5+exp2(lod))/pixels;
+    float2 base=clamp(uv,pad,1.-pad);
+    float2 fwd=MotionAtlas.SampleLevel(MotionAtlasSampler,(tile0+base)*cell,0.).rg;
+    float2 bwd=MotionAtlas.SampleLevel(MotionAtlasSampler,(tile1+base)*cell,0.).ba;
+    float cap=max(.035,MotionDepth.x);
+    float2 a=(tile0+clamp(uv-clamp((2.*fwd-1.)*MotionDepth.x*mixT,-cap,cap),pad,1.-pad))*cell;
+    float2 b=(tile1+clamp(uv-clamp((2.*bwd-1.)*MotionDepth.x*(1.-mixT),-cap,cap),pad,1.-pad))*cell;
+    float4 plate=lerp(ColorAtlas.SampleLevel(ColorAtlasSampler,a,lod),
+                      ColorAtlas.SampleLevel(ColorAtlasSampler,b,lod),mixT);
+    float4 field=lerp(LightAtlas.SampleLevel(LightAtlasSampler,a,max(0.,lod-1.)),
+                      LightAtlas.SampleLevel(LightAtlasSampler,b,max(0.,lod-1.)),mixT);
+    // The Niagara inputs were sampled as source colour before alpha
+    // division. Only the large columns undo premultiplication in sRGB.
+    float3 raw=column?saturate(plate.rgb/max(plate.a,.0001)):plate.rgb;
+    float3 albedo=lerp(raw/12.92,pow((raw+.055)/1.055,2.4),step(.04045,raw));
+    if(!column)albedo=saturate(albedo/max(plate.a,.0001));
+    // No age-based cut on glowing particles. The heat channel and the
+    // source's calibrated progress determine when each individual ember cools.
+    float heat=saturate(field.b)*(1.-.82*pow(Progress,1.4));
+    float temp=11.+25.*heat;
+    float3 bb=float3(1.,saturate(.39008*log(temp)-.63184),saturate(.54321*log(temp-10.)-1.19625));
+    float bright=max(albedo.r,max(albedo.g,albedo.b));
+    float3 flame=lerp(albedo,pow(bb,2.2)*bright,.6)*1.9*pow(heat,1.15);
+    // Convert the source's emissive unit to the exposure of the Snowford sun.
+    flame*=column?2.75:3.05;
+    float2 normal=(field.rg*2.-1.)*.85;
+    float3 n=float3(normal,sqrt(saturate(1.-dot(normal,normal))));
+    float3 key=float3(dot(right,sun),dot(up,sun),-dot(forward,sun));
+    float wrap=saturate((.68+dot(n,key))/1.68);
+    float scatter=pow(saturate(dot(sun,ray)),4.)*field.a*1.6;
+    float2 moving=uv+float2(0.,Progress*.15);
+    float turbulence=detail.Fbm(moving*5.);
+    float3 smoke=albedo*float3(.944,.916,.88)*(column?1.02:.24+1.72*wrap+scatter);
+    // Light scatters through the front rolls while the core is still hot.
+    // Derive it from the local coverage, so holes do not become glowing discs.
+    if(!column)
+    {
+        float through=smoothstep(.12,.8,field.a)*pow(saturate(1.-Progress),4.);
+        smoke+=through*float3(.61,.235,.062)*(.42+turbulence);
+    }
+    if(!column)smoke*=1.+.44*(turbulence-.5);
+    float coverage=pow(saturate(plate.a),column?1.:.5);
+    if(!column)
+    {
+        float grain=detail.Fbm(moving*26.);
+        coverage*=lerp(1.,.35+.90*grain,.5);
+        float soft=1.-smoothstep(.003,.018,max(footprint.x,footprint.y));
+        float micro=detail.Fbm(uv*97.+float2(.5,Progress*2.));
+        float body=smoothstep(.1,.42,coverage)*(1.-smoothstep(.1,.55,heat));
+        smoke*=1.+soft*body*(micro-.5)*.85;
+    }
+    if(dissolve>.001)
+    {
+        float ragged=.72*detail.Fbm(moving*6.)+.28*detail.Fbm(moving*18.6+11.);
+        float cut=2.35*dissolve-.75*ragged;
+        coverage*=smoothstep(cut,cut+.6,coverage);
+    }
+    float2 rim=min(uv,1.-uv);
+    coverage*=smoothstep(.003,.023,min(rim.x,rim.y));
+    float front=column?plane+lerp(MotionDepth.y,MotionDepth.z,field.a)*Span:plane;
+    float clipScene=smoothstep(-.08,.65,opaque-front);
+    if(Wall>.5)clipScene*=smoothstep(-.24,.14,dot(Contact.xyz,-ray));
+    else clipScene*=smoothstep(-.22,.48,eye.z+ray.z*front);
+    alpha=saturate(coverage)*clipScene*smoothstep(.08,.62,plane);
+    rgb=(smoke*(1.-heat)+flame)*alpha;
+}
+
+// Project the take's own footprint onto the visible ground receiver.
+if(Wall<.5 && abs(ground.z)<.85)
+{
+    float2 sunXY=-sun.xy/max(.001,length(sun.xy));
+    float2 projection=float2(dot(ground.xy,sunXY),dot(ground.xy,float2(-sunXY.y,sunXY.x)))/Span;
+    float2 guv=(projection+float2(.55,.76))/1.52;
+    float2 edge=min(guv,1.-guv);
+    float feather=smoothstep(.014,.119,min(edge.x,edge.y));
+    if(feather>0.)
+    {
+        float2 g0=GroundAtlas.SampleLevel(GroundAtlasSampler,(tile0+guv)*cell,0.).rg;
+        float2 g1=GroundAtlas.SampleLevel(GroundAtlasSampler,(tile1+guv)*cell,0.).rg;
+        float2 g=lerp(g0,g1,mixT);
+        float shade=saturate(g.x*.43+g.y*.26)*feather*(1.-dissolve);
+        alpha+=(1.-alpha)*shade*(1.-smoothstep(.16,.85,abs(ground.z)));
+    }
+}
+
+// A brief condensation shell is present on the three large presets only.
+if(DomeReach>0. && Age<.55)
+{
+    float u=Age/.55;
+    float r=DomeReach*(1.-pow(1.-u,3.));
+    float t=-dot(ray,eye);
+    float3 p=eye+t*ray;
+    float q=length(p)/max(.01,r);
+    float shell=smoothstep(.48,.97,q)*(1.-smoothstep(.97,1.,q));
+    float front=t-sqrt(max(0.,r*r-dot(p,p)));
+    float veil=.28*shell*smoothstep(.0,.08,u)*(1.-smoothstep(.13,.86,u));
+    veil*=smoothstep(0.,.4,opaque-front)*smoothstep(-.14,.32,eye.z+ray.z*front);
+    rgb=lerp(rgb,float3(.93,.89,.83),veil);
+    alpha+=veil*(1.-alpha);
+}
+if(Age<.32)
+{
+    float3 source=Contact.xyz*FlashReach*.2;
+    float t=dot(source-eye,forward)/denom;
+    float3 r=eye+ray*t-source;
+    float2 p=float2(dot(right,r),dot(up,r))/FlashReach;
+    float angle=atan2(p.y,p.x);
+    float q=length(p)*(1.+.08*sin(angle*3.+Seed)+.05*sin(angle*5.-Seed*1.7));
+    float norm=q/lerp(.75,1.,smoothstep(0.,.05,Age));
+    float core=24.*exp(-2.*norm*norm/(.18*.18)-Age/.028);
+    float halo=3.*pow(saturate(1.-norm*norm),3.)*(.5+.5*exp(-norm*5.))*exp(-Age/.09);
+    float seen=smoothstep(-.36*FlashReach-1.2,-.36*FlashReach,opaque-t)*step(0.,t);
+    if(Wall>.5)seen*=smoothstep(-.25,.12,dot(-ray,Contact.xyz));
+    float3 flash=seen*1.3*(core*float3(1.,.85,.54)+halo*float3(1.,.275,.04));
+    rgb+=flash;
+    alpha=max(alpha,min(.025,flash.x));
+}
+clip(alpha-.0004);
+return float4(rgb/max(.0001,alpha),saturate(alpha));
+#endif

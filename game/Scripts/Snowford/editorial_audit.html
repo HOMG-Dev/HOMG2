@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雪渡镇 · 导演复看</title>
+<style>
+:root{color-scheme:dark;--bg:#10151b;--line:#303b47;--white:#edf2f7;--dim:#b3bfcb;--ice:#7fc6e1;--warn:#ffad86}
+*{box-sizing:border-box}
+body{font:14px/1.55 "Microsoft YaHei UI",system-ui,sans-serif;color:var(--white);background:var(--bg);max-width:1440px;margin:auto;padding:18px 3vw;font-variant-numeric:tabular-nums}
+header,.row,nav,.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin:0 0 12px}
+h1{font-size:20px;letter-spacing:.06em;margin:0}h2{font-size:15px;margin:0}
+small,.meta,#status,p{font-size:13px;color:var(--dim)}p{margin:5px 0}
+select,button{background:#202a35;border:1px solid var(--line);border-radius:5px;color:inherit;font:inherit;padding:6px 11px;cursor:pointer}
+button:hover,button:focus,select:hover{background:#32475a}button:focus-visible,select:focus-visible{outline:2px solid var(--ice)}
+select{max-width:100%}#play{color:#101c29;background:var(--ice);font-weight:bold;min-width:72px}
+#stats{display:grid;grid-template-columns:repeat(5,1fr);border-block:1px solid var(--line);padding:9px 0;gap:8px;margin-bottom:16px}
+strong{font-size:21px;margin-right:6px;font-weight:600;color:var(--white)}
+main{display:grid;grid-template-columns:minmax(0,2fr) minmax(290px,1fr);gap:20px}
+#screen{aspect-ratio:16/9;background:#070b0f;position:relative;overflow:hidden}
+#screen img,#screen canvas{position:absolute;width:100%;height:100%;inset:0}
+#hint{position:absolute;margin:10px;color:var(--dim)}
+#detail{padding:8px 0;min-height:37px}nav{gap:6px}nav output{min-width:75px;color:var(--ice);font:16px monospace}
+label{cursor:pointer;margin-left:auto}
+#timeline{height:110px;position:relative;margin-top:15px}
+#plot{width:100%;height:100%;cursor:crosshair;background:#0b1016;display:block}
+#cursor{position:absolute;top:0;bottom:0;width:2px;background:white;pointer-events:none;box-shadow:0 0 2px 1px #132029}
+#seek{width:100%;margin:4px 0 0;accent-color:var(--ice)}
+aside{display:flex;flex-direction:column;min-height:0}#events{overflow-y:auto;flex:1;height:0;border-block:1px solid var(--line);margin:8px 0}
+#events button{display:flex;text-align:left;width:100%;border:0;background:none;padding:8px 6px;gap:12px;color:var(--dim)}
+#events button:hover,#events button.chosen{background:#263342;color:white}
+#events .warn span{color:var(--warn)}
+time{font:14px/1.65 monospace;min-width:55px;text-align:right;color:var(--ice)}
+aside select{margin-left:auto}#projectile{line-height:1.8}
+footer{color:var(--dim);margin-top:14px;border-top:1px solid var(--line);padding-top:10px;font-size:12px}
+@media (max-width:920px){main{grid-template-columns:1fr}#events{min-height:265px}#stats{grid-template-columns:repeat(3,1fr)}}
+</style></head><body>
+<header><h1>雪渡镇　<span style="color:#97afc4">导演复看</span></h1>
+<div class="row"><small id="status"></small><select id="log" aria-label="回放场次"></select></div></header>
+<div id="stats"></div>
+<main><section>
+<div id="screen"><img id="frame" alt="采集画面" hidden><canvas id="overlay" width="960" height="540"></canvas><div id="hint"></div></div>
+<div id="detail"></div>
+<nav>
+<output id="time"></output>
+<button id="play">播放</button><button id="prev" title="左方向键">上一帧</button><button id="next" title="右方向键">下一帧</button>
+<select id="rate" aria-label="播放速度"><option value=".25">¼ 倍</option><option value=".5">½ 倍</option><option value="1" selected>原速</option></select>
+<label><input type="checkbox" id="markers"> 标出主体</label>
+</nav>
+<div id="timeline"><canvas id="plot" width="1600" height="220"></canvas><i id="cursor"></i></div>
+<input type="range" id="seek" min="0" step="1" value="0" aria-label="按帧定位">
+<div class="meta"><span style="color:#91b9de">■ 全景</span><span style="color:#6cc4af">■ 交火</span><span style="color:#d8b372">■ 救援</span>
+<span style="color:#ee8b75">■ 投掷物</span><span>│ 直切</span><span>◆ 待复查</span></div>
+<p>上轨为镜头，浅蓝线为移速，金线为水平转速绝对值。点击曲线可定位，空格播放，左右键逐帧。</p>
+</section>
+<aside>
+<div class="row"><h2>复查点</h2><select id="filter" aria-label="选择复查类别">
+<option value="findings">全部提示</option><option value="warn">优先复查</option><option value="edits">所有切镜和转场</option><option value="acquisition">切入后主角可见性</option><option value="long">长镜头</option><option value="launch">实战发射与跟拍</option><option value="handoff">飞行中换机位</option><option value="impact">落点与受击者</option></select></div>
+<p id="summary"></p><div id="events"></div>
+<h2>从发射到命中</h2><p id="projectile"></p>
+<p>导演自报的出手判据随版本不同。RPG 完整链要求同发出手、飞行和爆炸；手雷另验持续可读的飞行或人物参照。跨版本对照只看同键实机几何：出手前连续 0.28 秒见人、至少一帧见弹、首个爆炸镜可见爆点，不证明看清手势或伤者。</p>
+</aside></main>
+<footer>时间标签按战斗时钟标注，色带按实际应用帧时长绘制。标点表示投影位置，不代表观众注视数据。未采集的时段仅显示投影。提示供人工复查，静态构图本身不计作失误。</footer>
+<script id="data" type="application/json">__EDITORIAL_DATA__</script>
+<script>
+"use strict";
+const reports=JSON.parse(document.getElementById("data").textContent);
+const $=id=>document.getElementById(id);
+const kinds=["全景","战术中景","微观交火","投掷物","救援","结果","越肩"];
+const colors=["#4a749e","#347e70","#448e81","#b75e48","#9f7e44","#4a749e","#346c62"];
+const reasons={opening:"开场",global_return:"回到全景",long_transfer_cut:"远距离转移",throw_preparation:"举筒或投掷",windup_in_place:"原机位接发射",follow_shooter:"留在原机位跟随射手",
+flight_angle:"切入飞行",impact_angle:"切入命中",quick_sequence:"连续动作",editorial_reframe:"原机位换构图",reveal_partner:"带出同伴",cover_reaction:"掩体反应",
+unreadable_path_cut:"运镜路线受阻",rpg_second_shot:"再次举筒",incoming_same_sector:"同一落区再次来袭",local_continuity_reset:"重建方位",forced_cut:"强制直切",
+exit_on_action:"跟随出画动作",subject_lost_cut:"主体丢失",score_switch:"交火转移",rescue_recovery:"绕开遮挡继续救援",resume_rescue:"回到救援",treatment:"治疗",action_timing_cut:"动作切点",moving_subject_cut:"移动主体"};
+const fmt=t=>t.toFixed(2)+"s";
+let report,frames,idx=0,playing=false,base,token=0;
+const line=$("plot").getContext("2d"),marks=$("overlay").getContext("2d");
+function stop(){playing=false;$("play").textContent="播放";token++}
+function nearest(t,field){
+ let lo=0,hi=frames.length-1;
+ while(lo<hi){const mid=(lo+hi)>>1;if(frames[mid][field]<t)lo=mid+1;else hi=mid}
+ return lo>0&&t-frames[lo-1][field]<frames[lo][field]-t?lo-1:lo
+}
+function dot(x,y,color,label){
+ marks.fillStyle=color;marks.strokeStyle="#101820";marks.lineWidth=3;marks.beginPath();
+ marks.arc(480*(1+x),270*(1-y),8,0,Math.PI*2);marks.fill();marks.stroke();
+ marks.font="bold 22px sans-serif";marks.strokeText(label,480*(1+x)+12,270*(1-y)+5);marks.fillText(label,480*(1+x)+12,270*(1-y)+5)
+}
+function show(i){
+ idx=Math.max(0,Math.min(frames.length-1,i)); const f=frames[idx];
+ $("cursor").style.left=100*f[0]/report.duration_seconds+"%";$("time").textContent=fmt(f[1]);$("seek").value=idx;
+ const phase=f[20]==="transition"?"运镜":f[10]&&idx?"直切":f[20]==="blocked"?"受阻":"留镜";
+ const names=f[5]<0?"":f[3]===3?("发射者 "+f[5]+"　"+["","准备","飞行","命中"][f[4]]):("主角 "+f[5]+(f[6]>=0?"　关联 "+f[6]:""));
+ $("detail").textContent="#"+f[2]+"　故事线 "+(f[23]||"—")+"　"+(f[24]||"unknown")+" / "+(f[25]||"unknown")+"　"+kinds[f[3]]+" · "+phase+"　"+names+"　"+Math.round(f[7])+" cm/s　"+f[8].toFixed(1)+"°/s"+(f[9]===0?"　构图待查":"");
+ if(f[22]!==null)$("detail").textContent+="　弹体直径约 "+f[22].toFixed(2)+" px（画宽 1280）";
+ $("frame").hidden=!f[21];if(f[21])$("frame").src=f[21];
+ $("hint").textContent=f[21]?"":"此时段没有实拍帧 · 仅显示投影";
+ marks.clearRect(0,0,960,540);
+ if(!f[21]||$("markers").checked){
+   if(f[13]===1)dot(f[11],f[12],"#72d6ff",f[5]);
+   if(f[16]===1)dot(f[14],f[15],"#ffb379",f[6]);
+   if(f[19]===1)dot(f[17],f[18],"#fff585","弹体")
+ }
+}
+function play(){
+ if(playing){stop();return}
+ if(idx===frames.length-1)show(0); playing=true;$("play").textContent="暂停";const id=++token,rate=Number($("rate").value);
+ base=performance.now()-frames[idx][0]*1000/rate;
+ function tick(now){
+   if(id!==token)return;
+   const t=(now-base)*rate/1000;
+   let next=idx;while(next+1<frames.length&&frames[next+1][0]<=t)next++;
+   if(next!==idx)show(next);
+   if(t>=report.duration_seconds)stop();else requestAnimationFrame(tick)
+ }
+ requestAnimationFrame(tick)
+}
+function goto(i){stop();show(i)}
+function draw(){
+ const w=1600,h=220,scale=w/report.duration_seconds;line.clearRect(0,0,w,h);
+ for(const a of report.edits.ranges){
+   line.fillStyle=colors[a.shot];line.fillRect(a.offset*scale,0,a.duration*scale+.4,48);
+   if(a.duration*scale>30){line.fillStyle="#fff";line.font="20px monospace";line.fillText(a.sequence,a.offset*scale+3,32)}
+ }
+ for(const [field,limit,color] of [[7,700,"#80c8e5"],[8,16,"#dbba7d"]]){
+   line.strokeStyle=color;line.lineWidth=2;line.beginPath();
+   frames.forEach((f,i)=>{const x=f[0]*scale,y=h-Math.min(1,Math.abs(f[field])/limit)*134-4;
+     if(!i||f[10]||frames[i-1][10])line.moveTo(x,y);else line.lineTo(x,y)});
+   line.stroke()
+ }
+ for(const e of report.edits.edits)if(e.hard_cut){line.fillStyle="#dae5f088";line.fillRect(e.offset*scale,0,2,h)}
+ for(const issue of report.findings){
+   const x=frames[nearest(issue.t,1)][0]*scale;
+   line.save();line.translate(x,64);line.rotate(Math.PI/4);line.fillStyle=issue.level==="warn"?"#ff905e":"#bcd6df";line.fillRect(-6,-6,12,12);line.restore()
+ }
+}
+function list(){
+ const box=$("events"),filter=$("filter").value;box.replaceChildren();
+ let items=report.findings;
+ if(filter==="warn")items=items.filter(x=>x.level==="warn");
+ if(filter==="edits")items=report.edits.edits.map(e=>({t:e.t,message:(e.hard_cut?"直切":"连续")+" · "+(reasons[e.reason]||e.reason)+" · "+kinds[e.to_shot]+
+    (e.hard_cut&&e.shared_visible.length?" · 仍可见 #"+e.shared_visible.join("、#"):"")}));
+ if(filter==="acquisition")items=report.edits.acquisition.map(e=>({
+    t:e.t,level:e.duration>=.35||!e.acquired?"warn":"",
+    message:kinds[e.shot]+" · #"+e.primary+(e.acquired?" · "+fmt(e.duration)+" 后连续可见":" · "+fmt(e.duration)+" 内未连续可见")
+ }));
+ if(filter==="handoff")items=report.events.handoffs.map(e=>({
+   t:e.t, message:({rpg:"RPG",frag:"手雷"}[e.payload]||"弹体")+
+     (e.hidden_before_seconds===null?" · 切前未知":" · 切前不可见 "+fmt(e.hidden_before_seconds))+
+     (e.entry_visible===null?" · 切入未知":e.entry_visible?" · 切入可见":" · 切入不可见")+
+     (e.projectile_shift_widths===null?" · 偏移未知":" · 偏移 "+(100*e.projectile_shift_widths).toFixed(1)+"% 画宽")
+ }));
+ const people=ids=>ids==null?"资料不全":ids.length?"#"+ids.join("、#"):"无";
+ const outcome=e=>e.affected_ids==null?"":(e.aimed>=0?" · 原瞄准 #"+e.aimed:"")+
+   " · 实际受伤 "+people(e.affected_ids)+(e.affected_ids.length?" · 收束时读清 "+people(e.observed_ids):"");
+ if(filter==="impact")items=report.events.impacts.map(e=>({
+   t:e.t,message:({rpg:"RPG",frag:"手雷"}[e.payload]||"弹体")+(e.impact_cut?" · 换机位":" · 留镜")+
+     (e.scale_percent===null?" · 尺度未知":" · 1.8 米占画宽 "+e.scale_percent.toFixed(1)+"%")+
+     (e.burst_visible===null?"":e.burst_visible?" · 爆点可见":" · 爆点受挡")+
+     (e.victim<0?" · 未指定受击者":" · 初始机位 #"+e.victim+(e.victim_visible_percent===null?" 可见性未知":
+       " 可见 "+e.victim_visible_percent+"% / "+fmt(e.observed_seconds))+
+       (e.victim_readable===null?" · 观察不足":e.victim_readable?" · 已连续可见":" · 未连续可见"))+outcome(e)
+ }));
+ if(filter==="launch")items=report.events.launches.map(e=>{
+   const parts=[e.release_visible?"出手":"",e.flight_visible?"飞行":"",e.impact_visible?"爆炸":""].filter(Boolean);
+   const decisions=Object.entries(e.windup_cuts).map(([reason,count])=>reason+" ×"+count).join("、");
+   const tick=e.release_camera_t==null?"":" · 同帧镜头 "+e.release_camera_t.toFixed(3)+" s";
+   return {t:e.t,sample:e.release_sample,message:(e.payload==="rpg"?"RPG":"手雷")+" · #"+e.primary+tick+" · "+(parts.join(" / ")||"未记录可见出手")+" · 出手前画面为"+e.context+
+     " · 同键见人 "+fmt(e.lead_seconds)+(e.camera_chain?" · 几何三段齐全":"")+outcome(e)+(decisions?" · 准备期切镜候选："+decisions:"")}
+ });
+ if(filter==="long")items=report.edits.takes.filter(e=>e.duration>=6).map(e=>({t:e.start,message:fmt(e.duration)+" · "+e.sequences.length+" 段动作"}));
+ $("summary").textContent=items.length+" 处 · "+(filter==="acquisition"?"主角连续可见满 0.2 秒，按首帧计时":"点击定位到起点");
+ for(const a of items){
+   const b=document.createElement("button"),t=document.createElement("time"),desc=document.createElement("span");
+   b.className=a.level||"";t.textContent=fmt(a.t);desc.textContent=a.message;b.append(t,desc);
+   b.onclick=()=>{for(const el of box.children)el.classList.remove("chosen");b.classList.add("chosen");goto(a.sample??nearest(a.t,1))};
+   box.append(b)
+ }
+}
+function load(){
+ stop();report=reports[$("log").selectedIndex];frames=report.frames;
+ $("seek").max=frames.length-1;
+ $("status").textContent=fmt(report.duration_seconds)+" · "+report.image_count+" 帧图像";
+ const ed=report.edits;
+ $("stats").replaceChildren();
+ for(const [value,label] of [[ed.hard_cut_count,"直切"],[fmt(ed.median_edit_interval),"中位切镜间隔"],[ed.rapid_triplets+" / "+ed.cut_clumps.length,"五秒三切组数 / 合并段数"],
+    [report.composition.composition_visible_percent==null?"—":report.composition.composition_visible_percent+"%","稳定时构图有效"],[ed.visible_bridges+" / "+ed.hard_cut_count,"直切保留可见人物"]]){
+   const div=document.createElement("div"),v=document.createElement("strong"),s=document.createElement("small");
+   v.textContent=value;s.textContent=label;div.append(v,s);$("stats").append(div)
+ }
+ $("projectile").replaceChildren();
+ if(report.photography){
+   const lens=report.photography,p=document.createElement("div");
+   p.textContent="摄影 v1　运动 "+fmt(lens.moving_seconds)+" / "+lens.distance_m+" m　加速度峰值 "+(lens.peak_acceleration??"—")+" m/s²　加速度 / 加加速度超限 "+(lens.acceleration_peaks?.length??"—")+" / "+(lens.jerk_peaks?.length??"—")+" 帧　留镜观察 "+fmt(lens.rest_seconds)+"　非留镜时事实齐全 "+(lens.active_proof_percent??"—")+"%　主动作与参照丢失 "+lens.lost_actions.length+" 段　无依据超切 "+lens.excess_cuts.filter(item=>!item.exception).length+" 次";
+   $("projectile").append(p)
+ }
+ for(const [key,label] of [["rpg","RPG"],["frag","手雷"]]){
+   const e=report.events[key],p=document.createElement("div");
+   p.textContent=label+"　出手 "+e.visible_releases+" / "+(e.combat_releases??"—")+(key==="frag"?"　可读链路 ":"　完整链路 ")+e.complete+"　弹体可见 "+(e.visible_percent===null?"—":e.visible_percent+"%");
+   if(e.combat_releases)p.textContent+="　同口径见人 / 三段 "+e.camera_leads+" / "+e.camera_chains;
+   if(e.subpixel_percent!==null){
+     p.textContent+="　小于 1 px 占 "+e.subpixel_percent+"%";
+     p.title="按 1280 像素画宽估算可见飞行中碰撞体的直径，不含火焰与尾迹"
+   }
+   $("projectile").append(p)
+ }
+ draw();list();show(Math.max(0,frames.findIndex(f=>f[21])))
+}
+reports.forEach(r=>$("log").add(new Option(r.file)));
+$("log").onchange=load;$("filter").onchange=list;
+$("play").onclick=play;$("prev").onclick=()=>goto(idx-1);$("next").onclick=()=>goto(idx+1);
+$("seek").oninput=e=>goto(+e.target.value);$("rate").onchange=()=>{if(playing){stop();play()}};
+$("markers").onchange=()=>show(idx);$("frame").onerror=()=>{$("frame").hidden=true;$("hint").textContent="图像文件已移动"};
+$("plot").onclick=e=>goto(nearest(e.offsetX/$("plot").clientWidth*report.duration_seconds,0));
+$("plot").onmousemove=e=>{$("plot").title=fmt(frames[nearest(e.offsetX/$("plot").clientWidth*report.duration_seconds,0)][1])};
+document.onkeydown=e=>{
+ if(e.target.matches("select,input")||e.altKey||e.metaKey||e.ctrlKey)return;
+ if(!["ArrowRight","ArrowLeft"," "].includes(e.key))return;
+ e.preventDefault();if(e.key===" ")play();else goto(idx+(e.key==="ArrowRight"?1:-1))
+};
+load()
+</script></body></html>

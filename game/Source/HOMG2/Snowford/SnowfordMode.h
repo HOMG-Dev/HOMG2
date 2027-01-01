@@ -5,6 +5,10 @@
 #include "GameFramework/PlayerController.h"
 #include "Snowford/SnowfordDeployment.h"
 #include "Snowford/SnowfordOrders.h"
+#include "Director/BattleDirector.h"
+#if WITH_EDITOR
+#include "Snowford/SnowfordMotionCapture.h"
+#endif
 #include "SnowfordMode.generated.h"
 
 class ACameraActor;
@@ -21,7 +25,7 @@ struct FSnowfordCanopy
     bool Hidden=false;
 };
 
-/** Map-local exploration controls. The M1 menu and match keep their original modes. */
+/** Snowford overrides the global GameModeBase in World Settings. */
 UCLASS()
 class HOMG2_API ASnowfordMode : public AGameModeBase
 {
@@ -58,7 +62,17 @@ public:
     const FSnowfordDeployment& DeploymentState() const { return Deployment; }
     const FSnowfordOrderInput& OrderState() const { return Orders; }
     bool InSelectionBox(int32 Id) const;
+    bool IsAutoDirectorActive() const { return Director.IsActive(); }
+    bool IsAutoDirectorShowingGlobal() const { return Director.IsShowingGlobal(); }
+    const FBattleDirectorPose& DirectorView() const {return Director.CurrentView();}
+    bool GetDirectorDebug(FBattleDirectorDebug& Out) const;
+    void SetDirectorScrollRange(int32 MaxScroll)
+    {
+        DirectorMaxScroll=MaxScroll;
+        DirectorScroll=FMath::Min(DirectorScroll,MaxScroll);
+    }
 private:
+    friend struct FSnowfordCameraHost;
     int32 FastRenderMode=0;
     UPROPERTY(Transient)
     TObjectPtr<ACameraActor> Rig;
@@ -70,7 +84,11 @@ private:
     bool bAnyClipped=false;
     FCollisionQueryParams GroundQuery;
     double EyeHeight = 14500., DesiredHeight=14500., PendingTurn=0., PendingTilt=0.;
-    bool bOrbit=false, bHallOpen=false, bFloorPlan=false;
+    double FPSWindowSeconds=0.;
+    int32 FPSWindowFrames=0;
+    float CurrentFPS=0.f;
+    bool bOrbit=false, bHallOpen=false, bFloorPlan=false, bPreserveDirectorGround=false;
+    double ManualRadiusScale=1.;
     FVector2D LocalPanVelocity=FVector2D::ZeroVector;
     void FreeLook(float DeltaSeconds);
     void RefreshHall(bool bOpen);
@@ -94,7 +112,7 @@ private:
     bool TraceCommandSurface(FVector2D Pixel,FHitResult& Hit,bool AllowUpward=false) const;
     ECombatPlacement TraceCommandGround(FVector2D Pixel,FVector& Ground) const;
     void CancelDeploymentInput();
-    bool ReadPointer();
+    bool ReadPointer(FVector2D& Out) const;
     bool HandleDeploymentInput(const FInputKeyEventArgs& Params);
     void TickDeployment(float Dt);
     void UpdatePlacement(bool bCommit);
@@ -120,7 +138,18 @@ private:
     void ShowStorey(int32 Index);
     void MoveTo(int32 Index);
     void UpdateRig();
+    void ApplyDirectorPose(const FBattleDirectorPose& Pose,bool bCut);
+    bool bDirectorEnabled=true;
+    bool bDirectorDebug=false;
+    int32 DirectorPage=0,DirectorScroll=0,DirectorMaxScroll=0;
+    bool bDirectorCompact=false,bDirectorRight=false;
+    TArray<FBattleDirectorDebug> FrozenDirectorPages;
+    FBattleDirectorDebug ReadDirectorPage(int32 Page) const;
+    TOptional<float> PriorMaxFPS;
+    void ApplyFrameLimit();
+    FBattleDirector Director;
 #if WITH_EDITOR
+    FSnowfordMotionCapture MotionCapture;
     FString ShotList;
     int32 ShotFrame = 0;
     int32 Warmup = 75;
@@ -132,6 +161,15 @@ private:
     FVector OriginalPivot = FVector::ZeroVector;
     void CaptureTick();
     bool bAudit=false;
+    float DirectorAuditSeconds=0.f;
+    float DirectorAuditElapsed=0.f;
+    bool bDirectorAudio=false;
+    bool bDirectorTake=false;
+    FDelegateHandle TakeHandle;
+    int32 TakeFrames=0;
+    double TakeStart=0.,TakeStamp=-1.;
+    float TakeBattleTime=0.f;
+    void WriteTakeFrame(int32 Width,int32 Height,const TArray<FColor>& Pixels);
     bool bRecord=false;
     bool bListen=false;
     float AudioStart=-1.f;

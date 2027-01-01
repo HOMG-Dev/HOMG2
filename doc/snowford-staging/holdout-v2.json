@@ -1,0 +1,14 @@
+{
+  "suite": "staging-1",
+  "comparison": "v2-v1",
+  "map": "/Game/Maps/Snowford/L_Snowford",
+  "fps": 30,
+  "seconds": 120,
+  "width": 1280,
+  "height": 720,
+  "cases": [
+    {"layout": 1, "seeds": [19181, 21799, 27077, 28621]},
+    {"layout": 2, "seeds": [33563, 36637, 43013, 48907]},
+    {"layout": 3, "seeds": [50069, 52837, 59159, 64793]}
+  ]
+}

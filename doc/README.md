@@ -9,6 +9,9 @@
 | 想解决的问题 | 先读 | 直接看实现 |
 | --- | --- | --- |
 | 第一次打开、部署、开始游戏、镜头按键 | [雪渡操作手册](../game/Scripts/Snowford/README.md) | [SnowfordMode.cpp](../game/Source/HOMG2/Snowford/SnowfordMode.cpp) |
+| 雪渡自动观战、全局图与手动接管 | [观看与操作](../game/Scripts/Snowford/README.md#自动观战导演) · [录制](../game/Scripts/Snowford/README.md#连续运镜检查) | [导演入口](../game/Source/HOMG2/Director/BattleDirector.cpp) · [交战区域](../game/Source/HOMG2/Director/Battlefield.cpp) · [构图与遮挡](../game/Source/HOMG2/Director/Framing.cpp) · [连续运镜](../game/Source/HOMG2/Director/CameraMotion.cpp) |
+| 历史摄影方案与旧录像 | [早期研究](雪渡镇高级运镜与取景研究.md) · [原设计](雪渡镇自动导演设计框架.md) · [摄影 v1](雪渡镇自动导演摄影系统设计案.md) · [调度 v2](snowford-staging/README.md) | [历史试映记录](snowford-staging/08-试映记录.md) · [旧日志审片](../game/Scripts/Snowford/staging_audit.py)。这些版本已从游戏移除 |
+| 单兵视野、小队计划、步车协同和姿态 | [战术 AI 与协同示例](TacticalAI.md) | [决策](../game/Source/HOMG2/AI/SoldierBrain.cpp) · [小队](../game/Source/HOMG2/AI/SquadCommand.cpp) · [车辆](../game/Source/HOMG2/AI/CombinedArms.cpp) |
 | AI 在哪里判断开火、隐蔽、撤退、救援或胜负 | [通用战斗与地图边界](CombatSystemArchitecture.md) | [CombatBattle.cpp](../game/Source/HOMG2/Combat/CombatBattle.cpp) |
 | 枪口白烟、曳光、雪粉和硬表面弹着 | [表现与材质](../game/Scripts/Snowford/README.md#枪口曳光与弹着) · [实机检查](Testing.md#枪口和弹着实机检查) | [CombatGunEffects.cpp](../game/Source/HOMG2/Combat/CombatGunEffects.cpp) · [SmallArms.ush](../game/Shaders/Combat/SmallArms.ush) |
 | 如何框选、改变移动或攻击意图、指定一发 RPG | [玩家指令](PlayerOrders.md) | [输入](../game/Source/HOMG2/Snowford/SnowfordOrders.cpp) · [指定打击](../game/Source/HOMG2/Combat/CombatRocketOrders.cpp) |
@@ -16,11 +19,11 @@
 | 跑步滑步、持枪、包扎、拖救与物理倒地 | [角色和救援](CombatSystemArchitecture.md#角色和救援) | [步兵表现](../game/Source/HOMG2/Combat/CombatInfantry.cpp) · [救援](../game/Source/HOMG2/Combat/CombatRescue.cpp) |
 | 抛物、烟幕、爆炸烟尘、音效和远近听感 | [投掷物手册](../game/Scripts/Snowford/README.md#投掷物烟幕与重装兵) · [战斗声音](../game/Scripts/Snowford/README.md#战斗声音) | [表现组件](../game/Source/HOMG2/Combat/CombatEffectsComponent.cpp) · [混音](../game/Source/HOMG2/Combat/CombatAcoustics.cpp) |
 | 循环查看爆炸、固定随机种子或复用蓝图 | [独立爆炸资产](../game/Scripts/Snowford/README.md#独立爆炸资产) · [验收与录制](Testing.md#独立爆炸资产) | [蓝图](../game/Content/Combat/FX/BP_ProceduralExplosion.uasset) · [预览关卡](../game/Content/Combat/FX/L_SnowfordExplosionPreview.umap) · [播放 Actor](../game/Source/HOMG2/Combat/CombatExplosion.cpp) |
-| 调整喷土、火星、烟团和雪粉 | [爆炸烟尘](../game/Scripts/Snowford/README.md#爆炸烟尘) · [雪渡地面命中](Testing.md#雪渡地面命中) | [喷土和碎块](../game/Source/HOMG2/Combat/CombatEjecta.cpp) · [烟团运动](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp) · [体积材质](../game/Shaders/Combat/ProceduralBlast.ush) |
+| 调整爆炸序列、余烬和烟团 | [爆炸烟尘](../game/Scripts/Snowford/README.md#爆炸烟尘) · [雪渡地面命中](Testing.md#雪渡地面命中) · [本机爆炸序列](Testing.md#本机爆炸序列) | [序列与烟幕](../game/Source/HOMG2/Combat/CombatBlastSheet.cpp) · [材质](../game/Shaders/Combat/BlastSheet.ush) · [烟尘和碎块](../game/Source/HOMG2/Combat/CombatEjecta.cpp) · [播放与灯光](../game/Source/HOMG2/Combat/CombatBlastVolume.cpp) · [余烟材质](../game/Shaders/Combat/BlastPuff.ush) |
 | 调整虚拟阴影和 Lumen 显存 | [阴影与光照显存复测](Testing.md#阴影与光照显存复测) · [投影策略](../game/Scripts/Snowford/README.md#虚拟阴影贴图) | [项目画质分档](../game/Config/DefaultScalability.ini) |
 | 试用高帧率模式、定位 GPU 满载或检查 Nanite 几何缓存 | [本局画质切换](../game/Scripts/Snowford/README.md#本局画质切换) · [几何缓存与实战帧率](Testing.md#几何缓存与实战帧率) | [渲染参数](../game/Config/DefaultScalability.ini) · [对照检查](../game/Scripts/Snowford/check_render.py) |
 | 雪渡默认补光、房屋采光与倒塌后光照 | [混合光照](../game/Scripts/Snowford/README.md#混合光照) · [复测](Testing.md#混合光照与破坏复测) | [楼层预计算](../game/Scripts/Snowford/bake_indirect.py) · [房屋状态](../game/Source/HOMG2/Snowford/SnowfordLighting.cpp) · [着色器](../game/Shaders/Snowford/Indirect.usf) |
-| 核对爆炸网格精度和并发开销 | [GPU 与显存](Testing.md#gpu-与显存) · [流体诊断](Testing.md#完整体积流体诊断) | [GPU 调度](../game/Source/HOMG2Volumes/Private/ImpactVolume.cpp) · [密度与光照](../game/Shaders/Combat/ImpactGas.usf) |
+| 核对爆炸时序与并发开销 | [GPU 与显存](Testing.md#gpu-与显存) · [自动化检查](Testing.md#自动化检查) | [预览测试](../game/Source/HOMG2/Snowford/SnowfordExplosionPreviewPIETest.cpp) · [本地素材准备](../game/Scripts/Combat/prepare_blast_sheets.py) |
 | 道路炸坑、碎砖、房屋倒塌、树干掩体和路线更新 | [破坏与动态掩体](Destruction.md) | [破坏组件](../game/Source/HOMG2/Combat/CombatDestruction.cpp) · [路线更新](../game/Source/HOMG2/Snowford/SnowfordRoutes.cpp) |
 | 改道路、楼层、植被、冬季光照或来源授权 | [场景编辑](../game/Scripts/Snowford/README.md#编辑) · [素材出处](../game/Scripts/Snowford/SCANS.md) | [地图生成器](../game/Scripts/Snowford/) · [编辑器导入](../game/Source/SnowfordEditor/SnowfordBuildCommandlet.cpp) |
 | 编译、跑 PIE、无画面对战、保存截图、查断言 | [编译与回归](Testing.md) | [日志检查器](../game/Scripts/Snowford/check_battle.py) |

@@ -78,13 +78,29 @@ const UStaticMesh* MeshOf(const FHitResult& Hit)
 
 bool FSnowfordRoutes::Road(FVector Pos) const
 {
+    // A snow drift, ground decal with collision, or a dirt track can sit
+    // above the lane. Keep the classification of the carriageway beneath.
     FHitResult Hit;
-    if (Sees(Pos+Up(29.),Pos-Up(40.),&Hit)) return false;
-    if(Hit.GetComponent() && Hit.GetComponent()->ComponentHasTag(UCombatGroundComponent::PavedTag()))return true;
-    const auto* Mesh=MeshOf(Hit);
-    if (!Mesh) return false;
-    const FString Name=Mesh->GetName();
-    return Name==TEXT("SM_County") || Name.StartsWith(TEXT("SM_Lane_"));
+    auto Pavement=[&]()
+    {
+        if(Hit.GetComponent() && Hit.GetComponent()->ComponentHasTag(UCombatGroundComponent::PavedTag()))return true;
+        const auto* Mesh=MeshOf(Hit);
+        if(!Mesh)return false;
+        const FString Name=Mesh->GetName();
+        return Name==TEXT("SM_County") || Name==TEXT("SM_CountyDeck") || Name.StartsWith(TEXT("SM_Lane_")) ||
+            Name.StartsWith(TEXT("SM_Track_")) || Name.StartsWith(TEXT("SM_Access"));
+    };
+    if(Sees(Pos+Up(29.),Pos-Up(55.),&Hit))return false;
+    if(Pavement())return true;
+    if(const auto* Mesh=MeshOf(Hit);Mesh && Mesh->GetName().StartsWith(TEXT("SM_Valley_")))return false;
+    auto Layers=Geometry;
+    for(int I=0;I<3 && Hit.GetComponent();++I)
+    {
+        Layers.AddIgnoredComponent(Hit.GetComponent());
+        if(!World->LineTraceSingleByChannel(Hit,Pos+Up(29.),Pos-Up(55.),ECC_Visibility,Layers))break;
+        if(Pavement())return true;
+    }
+    return false;
 }
 
 bool FSnowfordRoutes::Sheltered(FVector Pos,FVector Threat) const
@@ -182,7 +198,16 @@ void FSnowfordRoutes::SurveyCover(FBox Region)
             // Exclude poles, foliage, handrails and waist-high benches.
             if(!Sheltered(P,P-Normal*6000.))continue;
             Occupied.Add(Key);
-            Cover.Add({P,Normal,Name});
+            auto& Slot=Cover.Add_GetRef({P,Normal,Name});
+            const auto Across=FVector(-Normal.Y,Normal.X,0.)*84.;
+            const FVector Beyond=P-Normal*184., Eye=Up(143.);
+            if(Sees(P+Eye,Beyond+Eye))
+            {
+                Slot.Kind=Sees(P+Up(211.),Beyond+Up(211.))?FCombatCover::EKind::Low:FCombatCover::EKind::Window;
+                Slot.Height=Sees(P+Up(122.),Beyond+Up(122.))?116.f:136.f;
+            }
+            else if(Sees(P+Eye+Across,Beyond+Eye+Across) || Sees(P+Eye-Across,Beyond+Eye-Across))
+                Slot.Kind=FCombatCover::EKind::Corner;
         }
     }
     // Thin trunks are easy to miss with a 30-degree survey fan. Probe radially
@@ -225,6 +250,7 @@ void FSnowfordRoutes::SurveyCover(FBox Region)
 
 void FSnowfordRoutes::Build(UWorld* Map)
 {
+    DriveEdges.Reset();
     World=Map;
     Geometry=FCollisionQueryParams(SCENE_QUERY_STAT(SnowfordStreet),true);
     const double Begin=FPlatformTime::Seconds();
@@ -352,7 +378,29 @@ int32 FSnowfordRoutes::Nearest(FVector P,bool CheckPath) const
 TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
     const TArray<FVector>& Friends,TOptional<FVector> Threat,int Lane,bool Cautious) const
 {
-    const int32 A=Nearest(Start), B=Nearest(Destination);
+    return TacticalPath(Start,Destination,Friends,Threat,Lane,Cautious,{});
+}
+
+TArray<FVector> FSnowfordRoutes::TacticalPath(FVector Start,FVector Destination,
+    const TArray<FVector>& Friends,TOptional<FVector> Threat,int Lane,bool Cautious,const FRouteRisk& Risk) const
+{
+    auto Fits=[&](FVector From,FVector To){return Risk.bVehicle?CanDrive(From,To):CanPass(From,To);};
+    auto Endpoint=[&](FVector Point)
+    {
+        if(!Risk.bVehicle)return Nearest(Point);
+        // A pedestrian node just beyond a narrow gap cannot anchor a vehicle route.
+        int Best=INDEX_NONE;
+        double Score=FMath::Square(1250.);
+        for(int I=0;I<Nodes.Num();++I)
+        {
+            const auto& N=Nodes[I];
+            const double D=FVector::DistSquared2D(Point,N.Foot);
+            if(D>=Score || N.Nearby.IsEmpty() || !CanDrive(Point,N.Foot))continue;
+            Best=I;Score=D;
+        }
+        return Best;
+    };
+    const int32 A=Endpoint(Start), B=Endpoint(Destination);
     if (A==INDEX_NONE || B==INDEX_NONE) return {};
     TArray<int32> Parent;
     TArray<float> Cost;
@@ -378,26 +426,35 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
         {
             if (Visited[J])continue;
             const auto& P=Nodes[J].Foot;
-            float Weight=1;
+            if(Risk.bVehicle)
+            {
+                const uint64 Key=(uint64(FMath::Min(I,J))<<32)|uint32(FMath::Max(I,J));
+                const bool* Cached=DriveEdges.Find(Key);
+                const bool Clear=Cached?*Cached:DriveEdges.Add(Key,CanDrive(Nodes[I].Foot,P));
+                if(!Clear)continue;
+            }
+            float Weight=1.f+Risk.Cost(Nodes[I].Foot,P)*(Cautious?1.6f:.75f);
             if (Threat.IsSet()&&!Guarded(J,Threat.GetValue())) Weight+=Cautious?.62f:.22f;
             if(!Exposed.IsEmpty())
             {
                 if(Exposed[J]<0)Exposed[J]=Sees(P+Up(132.),*Threat+Up(145.))?1:0;
                 if(Exposed[J])Weight+=FVector::DistSquared2D(P,*Threat)<FMath::Square(2300.)?8.f:1.1f;
             }
-            if (Nodes[J].bRoad) Weight+=Cautious?2.25f:1.1f;
+            if(Risk.bVehicle)
+            {
+                if(!Nodes[J].bRoad)Weight+=.65f;
+            }
+            else if(Nodes[J].bRoad)Weight+=Cautious?2.25f:1.1f;
             if (Lane==0 && P.Y>400.)Weight+=.46f;
             if (Lane==1 && P.Y<-325.)Weight+=.53f;
             if (Lane==1 && Hall(P)) Weight+=.78f;
-            // Prefer a parallel covered street when both endpoints are on
-            // the same side. Prevent a route to the green from repeatedly
-            // feeding the same bottleneck on the exposed county road.
-            if(Cautious && Threat.IsSet() && Start.Y*Destination.Y>0. &&
-               FMath::Abs(Start.Y)>800. && FMath::Abs(Destination.Y)>800. && FMath::Abs(P.Y)<720.)
-                Weight+=1.4f;
+            // Prefer local shelter on any pedestrian route. The shared
+            // controller checks continuous exposure before departure.
+            if(Cautious && !Risk.bVehicle && !Nodes[J].CoverMask)Weight+=.41f;
             for(const FVector& Friend : Friends)
                 if(FVector::DistSquared2D(P,Friend)<515.*515.)Weight+=Cautious?1.4f:.70f;
-            const float G=Cost[I]+FVector::Dist(Nodes[I].Foot,P)*Weight;
+            const float Crossing=!Risk.bVehicle && Risk.Map?Risk.Map->CrossingCost(*this,I,J):0.f;
+            const float G=Cost[I]+FVector::Dist(Nodes[I].Foot,P)*Weight+Crossing;
             if(G<Cost[J])
             {
                 Parent[J]=I;
@@ -410,14 +467,15 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
     TArray<FVector> Raw;
     for(int I=B;I>=0;I=Parent[I])Raw.Add(Nodes[I].Foot);
     Algo::Reverse(Raw);
-    if (CanPass(Nodes[B].Foot,Destination))Raw.Add(Destination);
+    if (Fits(Nodes[B].Foot,Destination))Raw.Add(Destination);
     TArray<FVector> Out;
     FVector Last=Start;
     for(int I=0;I<Raw.Num();)
     {
         int K=FMath::Min(I+(Cautious?2:4),Raw.Num()-1);
-        while(K>I && (FVector::DistSquared2D(Last,Raw[K])>1520.*1520. || !CanPass(Last,Raw[K])
-            || (Cautious && Road((Last+Raw[K])*.5))
+        while(K>I && (FVector::DistSquared2D(Last,Raw[K])>1520.*1520. || !Fits(Last,Raw[K])
+            || (!Risk.bVehicle && Risk.Map && CrossesRoad(Last,Raw[K],105.))
+            || (Cautious && ((!Risk.bVehicle && Road((Last+Raw[K])*.5)) || Risk.Cost(Last,Raw[K])>1.45f))
             || (!Exposed.IsEmpty() && FVector::DistSquared2D(Last,*Threat)<FMath::Square(7800.) &&
                  Sees((Last+Raw[K])*.5+Up(132.),*Threat+Up(145.)))))--K;
         if(FVector::DistSquared2D(Last,Raw[K])>3.*3.)
@@ -432,6 +490,7 @@ TArray<FVector> FSnowfordRoutes::Plan(FVector Start,FVector Destination,
 
 void FSnowfordRoutes::RestoreGeometry()
 {
+    DriveEdges.Reset();
     Nodes=InitialNodes;
     Cover=InitialCover;
     bHallDown=false;
@@ -439,6 +498,7 @@ void FSnowfordRoutes::RestoreGeometry()
 
 void FSnowfordRoutes::RefreshGeometry(const FCombatGeometryChange& Change)
 {
+    DriveEdges.Reset();
     const auto Dirty=Change.Bounds.ExpandBy(62.);
     if(!Dirty.IntersectXY(FBox(FVector(-17800,-8150,-1000),FVector(17800,8450,2000))))return;
     const double Start=FPlatformTime::Seconds();

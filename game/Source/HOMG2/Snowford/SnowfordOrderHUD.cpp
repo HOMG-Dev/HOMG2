@@ -50,15 +50,15 @@ void ASnowfordHUD::DrawRocketReach(ASnowfordController& PC,ACombatBattleSimulati
     };
     for(int32 Id:Input.Selected)
     {
-        if(!B.CanCommand(Id,Input.Team) || B.Units[Id].AvailableRockets()<=0)continue;
-        const auto& F=B.Units[Id];
+        if(!B.CanCommand(Id,Input.Team) || B.View().Units[Id].AvailableRockets()<=0)continue;
+        const auto& F=B.View().Units[Id];
         auto& Cache=RocketSectors.FindOrAdd(Id);
-        if(Cache.Rim.IsEmpty() || B.Time<Cache.Updated || B.Time-Cache.Updated>=.24f ||
+        if(Cache.Rim.IsEmpty() || B.View().Time<Cache.Updated || B.View().Time-Cache.Updated>=.24f ||
             FVector::DistSquared2D(Cache.Origin,F.Foot)>FMath::Square(65.))
         {
             B.SampleRocketReach(Id,Samples,Cache.Rim);
             Cache.Origin=F.Foot;
-            Cache.Updated=B.Time;
+            Cache.Updated=B.View().Time;
         }
         if(Cache.Rim.IsEmpty())continue;
         const bool Focus=!Input.Rocket.Valid() || Input.Rocket.Shooter==Id;
@@ -142,7 +142,7 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
     // two-line inventory otherwise obscures the wall/ground hint at low zoom.
     if(!Input.Selected.IsEmpty())
     {
-        const float Half=BarWidth(Input.Rockets(B.Units).Heavies>0)*.5f*S;
+        const float Half=BarWidth(Input.Rockets(B.View().Units).Heavies>0)*.5f*S;
         Reserved.Emplace(FVector2D(W*.5f-Half-3*S,H-98*S),FVector2D(W*.5f+Half+3*S,H-14*S));
     }
     if(Input.TargetingRocket())DrawRocketReach(PC,B,S);
@@ -168,7 +168,7 @@ void ASnowfordHUD::DrawOrderLines(ASnowfordController& PC,ACombatBattleSimulatio
     const bool Preview=Input.Preview.IsSet();
     struct FFootprint {FVector Center,Normal;};
     TArray<FFootprint,TInlineAllocator<FCombatRoster::SquadSize>> Targets;
-    for(const auto& F:B.Units)
+    for(const auto& F:B.View().Units)
     {
         const bool Boxed=PC.InSelectionBox(F.Id);
         const bool Selected=Input.Selected.Contains(F.Id);
@@ -281,7 +281,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     }
     if(Input.Selected.IsEmpty())return;
     using Ctrl=EDeploymentControl;
-    const auto Info=Input.Rockets(B.Units);
+    const auto Info=Input.Rockets(B.View().Units);
     const bool HasHeavy=Info.Heavies>0;
     const float Width=BarWidth(HasHeavy)*S;
     const float X=(W-Width)*.5f,Y=H-60*S;
@@ -330,7 +330,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     Button(Ctrl::ReleaseOrder,0,TEXT("自主"),FLinearColor::White);
     FString Tip;
     FLinearColor Tint=FLinearColor::White;
-    const auto* Last=B.Units.IsValidIndex(Info.LastShooter)?&B.Units[Info.LastShooter]:nullptr;
+    const auto* Last=B.View().Units.IsValidIndex(Info.LastShooter)?&B.View().Units[Info.LastShooter]:nullptr;
     if(Input.TargetingRocket())
     {
         const auto& Aim=Input.Rocket;
@@ -338,7 +338,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
         else if(Aim.Valid())
         {
             Tip=FString::Printf(TEXT("%02d 号  ·  %s %.0f 米    左键指定一发    右键取消"),
-                B.Units[Aim.Shooter].Number+1,Aim.WallNormal.IsZero()?TEXT("地面"):TEXT("墙面"),Aim.Distance*.01);
+                B.View().Units[Aim.Shooter].Number+1,Aim.WallNormal.IsZero()?TEXT("地面"):TEXT("墙面"),Aim.Distance*.01);
             Tint=Rocket;
         }
         else
@@ -360,7 +360,7 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
             }
         }
     }
-    else if(B.Time<Input.NoticeUntil)
+    else if(B.View().Time<Input.NoticeUntil)
     {
         Tip=Input.Notice;
         if(Input.bError)Tint=Fire;
@@ -374,24 +374,24 @@ void ASnowfordHUD::DrawOrderControls(ASnowfordController& PC,ACombatBattleSimula
     }
     else if(Info.Assigned!=INDEX_NONE)
     {
-        const auto& F=B.Units[Info.Assigned];
+        const auto& F=B.View().Units[Info.Assigned];
         const bool Preparing=F.Pending.Owner==F.Id && F.Pending.IsPlayerStrike();
         const TCHAR* Status=TEXT("等待安全时机");
         if(Preparing)Status=TEXT("瞄准中");
         else if(F.Strike.Lane==ERocketCheck::Friendly)Status=TEXT("等待友军离开");
         else if(F.Strike.Lane==ERocketCheck::Blocked)Status=TEXT("射线受阻");
         else if(F.Strike.Lane==ERocketCheck::TooClose || F.Strike.Lane==ERocketCheck::TooFar)Status=TEXT("当前距离不合适");
-        else if(B.Squads[F.Team].Helper==F.Id)Status=TEXT("优先救援");
+        else if(B.View().Squads[F.Squad].Helper==F.Id)Status=TEXT("优先救援");
         else if(F.bDressing)Status=TEXT("优先处理伤势");
         Tip=FString::Printf(TEXT("%02d 号  ·  %s     %s"),F.Number+1,F.Strike.OnWall()?TEXT("墙面打击"):TEXT("指定打击"),Status);
         Tint=Rocket;
     }
-    else if(B.Time-Info.LastWallLost<2.1f && (!Last || Last->Strike.LastLaunch<Info.LastWallLost))
+    else if(B.View().Time-Info.LastWallLost<2.1f && (!Last || Last->Strike.LastLaunch<Info.LastWallLost))
     {
         Tip=TEXT("目标墙面已损毁    打击已取消");
         Tint=Rocket;
     }
-    else if(Last && B.Time-Last->Strike.LastLaunch<2.1f)
+    else if(Last && B.View().Time-Last->Strike.LastLaunch<2.1f)
     {
         Tip=FString::Printf(TEXT("%02d 号  ·  已发射一枚    任务完成"),Last->Number+1);
         Tint=Rocket;

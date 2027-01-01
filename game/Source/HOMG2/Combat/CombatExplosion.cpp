@@ -2,7 +2,6 @@
 
 #include "Combat/CombatEffectsComponent.h"
 #include "Components/SceneComponent.h"
-#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 
 ACombatExplosion::ACombatExplosion()
@@ -40,12 +39,15 @@ void ACombatExplosion::StartPlayback(double InitialAge)
     StopExplosion();
     Blast.Origin=GetActorLocation();
     Blast.Normal=GetActorUpVector();
-    Blast.Kind=bLargeBlast?ECombatPayload::RPG:ECombatPayload::Frag;
+    bPuffs=ExplosionStyle==ECombatExplosionStyle::SmokePuffs;
+    const bool Screen=bPuffs || ExplosionStyle==ECombatExplosionStyle::SmokeScreen;
+    Blast.Kind=Screen?ECombatPayload::Smoke:(bLargeBlast?ECombatPayload::RPG:ECombatPayload::Frag);
     // The clock and the cosmetic random stream are independent. The first
     // take uses the authored seed so a new camera can reproduce it exactly.
     Blast.Born=127.f/120.f;
     const uint32 Variation=uint32(VariationSeed)+(bVaryPlayback?PlaybackNumber++:0u);
     Effects->SetBlastVariation(Variation);
+    Effects->SetExplosionStyle(ExplosionStyle);
     switch(Surface)
     {
         case ECombatExplosionSurface::Soil: Blast.Ground=EImpactGround::Soil; break;
@@ -53,17 +55,24 @@ void ACombatExplosion::StartPlayback(double InitialAge)
         case ECombatExplosionSurface::SolidSurface: Blast.Ground=EImpactGround::Dressing; break;
         default: Blast.Ground=EImpactGround::None; break;
     }
-    // This radius only controls the initial positions of cosmetic fragments.
-    Blast.CraterRadius=(bLargeBlast?169.8f:64.f)*(Blast.Ground==EImpactGround::Pavement?.89f:1.f);
+    PlaybackDuration=Screen?FCombatSmoke::Lifetime:Effects->BlastDuration(Blast);
+    if(PlaybackDuration<=0.f)return;
     BlastWind=Wind;
     Age=InitialAge;
     StartFrame=GFrameCounter;
-    Effects->SetGroundColour(GroundColour,GroundColourSpan);
-    Effects->SetBlastSmokeAppearance(SmokeWidthScale,SmokeRiseScale,SmokeDensityScale);
     if(bPlaySound)Effects->Report(Blast.Kind,Blast.Origin,true);
     bPlaying=true;
-    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born+float(Age),BlastWind);
+    DrawPlayback();
     SetActorTickEnabled(true);
+}
+
+void ACombatExplosion::DrawPlayback()
+{
+    const float Now=Blast.Born+float(Age);
+    if(Blast.Kind==ECombatPayload::Smoke)
+        Effects->UpdateScreen({Blast.Origin,Blast.Born},Now,BlastWind,bPuffs);
+    else
+        Effects->UpdateBlasts(MakeArrayView(&Blast,1),Now,BlastWind);
 }
 
 void ACombatExplosion::StopExplosion()
@@ -82,7 +91,7 @@ void ACombatExplosion::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     if(!bPlaying || StartFrame==GFrameCounter)return;
     Age+=DeltaSeconds;
-    const double Duration=Effects->BlastDuration(Blast);
+    const double Duration=PlaybackDuration;
     if(Age>=Duration)
     {
         if(!bLoopPlayback)
@@ -93,5 +102,5 @@ void ACombatExplosion::Tick(float DeltaSeconds)
         StartPlayback(FMath::Fmod(Age,Duration));
         return;
     }
-    Effects->UpdateBlasts(MakeArrayView(&Blast,1),Blast.Born+float(Age),BlastWind);
+    DrawPlayback();
 }

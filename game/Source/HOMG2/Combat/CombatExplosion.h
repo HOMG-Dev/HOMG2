@@ -2,12 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "Combat/CombatOrdnance.h"
+#include "Combat/CombatBlastSheet.h"
 #include "GameFramework/Actor.h"
 #include "TimerManager.h"
 #include "CombatExplosion.generated.h"
 
 class UCombatEffectsComponent;
-class UTexture2D;
 
 UENUM(BlueprintType)
 enum class ECombatExplosionSurface : uint8
@@ -64,6 +64,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
     bool bLargeBlast=true;
 
+    /** Optional cinematic variations. Standard uses the RPG or grenade pair. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
+    ECombatExplosionStyle ExplosionStyle=ECombatExplosionStyle::Standard;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
     ECombatExplosionSurface Surface=ECombatExplosionSurface::Soil;
 
@@ -71,32 +75,16 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion")
     FVector Wind=FVector(117.,-57.,0.);
 
-    /** Lateral expansion of the plume and ground dust. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.60", ClampMax="1.0"))
-    float SmokeWidthScale=1.f;
-
-    /** Vertical expansion of the updraft. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.55", ClampMax="1.0"))
-    float SmokeRiseScale=1.f;
-
-    /** Optical density of the central soot column. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Smoke", meta=(ClampMin="0.60", ClampMax="1.80"))
-    float SmokeDensityScale=1.f;
-
-    /** Optional colour atlas for soil dust. The square atlas is centred at the world origin. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Ground colour")
-    TObjectPtr<UTexture2D> GroundColour;
-
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Explosion|Ground colour", meta=(ClampMin="0", Units="cm"))
-    float GroundColourSpan=50000.f;
-
 private:
     void StartPlayback(double InitialAge);
+    void DrawPlayback();
 
     UPROPERTY(VisibleAnywhere, Category="Explosion")
     TObjectPtr<UCombatEffectsComponent> Effects;
 
     FCombatBlast Blast;
+    bool bPuffs=false;
+    float PlaybackDuration=0.f;
     FVector BlastWind=FVector::ZeroVector;
     FTimerHandle AutoPlayTimer;
     double Age=0.;

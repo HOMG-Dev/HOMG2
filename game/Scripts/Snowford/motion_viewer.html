@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雪渡镇 · 运镜检查台</title>
+<style>
+*{box-sizing:border-box}body{background:#0b141a;color:#ecf0ee;font:15px/1.6 "Microsoft YaHei",sans-serif;margin:auto;max-width:1260px;padding:20px 4% 48px}
+h1{font-size:23px;margin:0}header,.row{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap}
+small,p{color:#a7bac3}small{font-size:13px}header{margin-bottom:20px}
+main{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(240px,1fr);gap:20px}
+figure{margin:0;position:relative;background:black;aspect-ratio:16/9;align-self:start}
+img{display:block;width:100%;height:auto}#tag{position:absolute;top:10px;left:10px;background:#082234db;padding:2px 8px;color:#ffcc88}
+button,select{background:#20323d;color:#eef6fa;border:1px solid #3c5260;padding:7px 12px;border-radius:4px;cursor:pointer;font:inherit}
+button:hover,button.active,#play{color:#10202a;background:#98dfcf}#info{font-size:18px}#numbers{margin:12px 0}
+#numbers div{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid #253844}
+b,#time{font:16px/1.5 Consolas,monospace}#time{color:#a4ecdc;font-size:20px}
+canvas{display:block;width:100%;height:220px;cursor:crosshair;margin:12px 0 0;background:#111f28}
+input{width:100%;accent-color:#98dfcf;margin:4px 0 10px}#events{justify-content:flex-start;margin:8px 0}
+#events button{font-size:13px;padding:4px 9px}p{font-size:13px;margin:12px 0}
+@media(max-width:820px){main{grid-template-columns:1fr}#numbers{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;font-size:12px}b{font-size:13px}}
+</style>
+<header><h1>雪渡镇　/　运镜检查台</h1><select id="segment" aria-label="连续采样区间"></select><span id="time"></span></header>
+<main><figure><img id="frame" alt="雪渡镇连续实机画面"><span id="tag"></span></figure>
+<aside><div id="info"></div><div id="numbers"></div><small id="status"></small></aside></main>
+<canvas id="graph" aria-label="镜头速度、水平转速、画面光流和主体位移曲线"></canvas>
+<input type="range" min="0" id="seek" aria-label="逐帧定位">
+<div class="row"><div><button id="play">播放</button> <button id="back">上一帧</button> <button id="next">下一帧</button></div>
+<select id="rate" aria-label="播放速度"><option value=".25">0.25 ×</option><option value=".5">0.5 ×</option><option value="1" selected>1 ×</option></select>
+<small>空格播放 / 暂停　← → 逐帧　点击曲线定位</small></div>
+<p>区间内值得回看的时刻</p><div id="events" class="row"></div>
+<p>橙线是直切，曲线在切点断开。每段独立缩放，右侧标注量程。光流取通过往返校验的图像特征移动速度中位数，可能包含人物、烟尘和界面。主体位移按胸部投影估算，包含人物和相机共同运动。缺失值显示为「—」。</p>
+<p>影像按原始帧间隔循环播放。截图和录像编码耗时不计入战斗时间。诊断数字来自固定步长采样，不能反映实际游玩掉帧。单帧速度差按三维速度向量之差计算，转速差同时计入水平和俯仰。</p>
+<script>
+const [rows,frames]=/*DATA*/null;
+const el=id=>document.getElementById(id);
+const groups=[];
+rows.forEach((r,i)=>{if(r.gap)groups.push([i,i]); groups.at(-1)[1]=i});
+groups.forEach(([a,b],n)=>el('segment').add(new Option('片段 '+(n+1)+'　'+rows[a].t.toFixed(2)+' – '+rows[b].t.toFixed(2)+' 秒',n)));
+const phases={transition:'转场',hold:'留镜',blocked:'路径受阻',flight_sector:'沿线看向落区',flight_shoulder:'肩后观察弹道',rocket_follow:'跟随火箭',grenade_follow:'跟随手雷',projectile_handoff:'转向弹体',projectile_reframe:'弹体换位'};
+const shots=['全景','战术中景','交火特写','投掷物','救援','结局','越肩'];
+let a,b,i=0,playing=false,stamp=0,clock=0,request=0,plot,scales;
+const graph=el('graph'),ctx=graph.getContext('2d');
+const series=[['移速 m/s',r=>r.speed/100,'#92e2cc'],['水平 °/s',r=>r.yawvel,'#f1bf84'],['光流 宽/s',r=>r.flow,'#85bdff'],['主体 宽/s',r=>r.drift,'#ccacf6']];
+function drawBase(){
+ const width=graph.clientWidth,height=220,dpr=window.devicePixelRatio || 1;
+ graph.width=width*dpr;graph.height=height*dpr;ctx.scale(dpr,dpr);
+ const left=width<600?76:94,right=width-48;
+ plot=j=>left+(right-left)*(j-a)/Math.max(1,b-a);
+ ctx.font='12px Microsoft YaHei';ctx.lineWidth=1.3;
+ for(let j=a;j<=b;j++)if(rows[j].cut){ctx.fillStyle='#ff9f5080';ctx.fillRect(plot(j),0,1.5,height)}
+ series.forEach(([title,fn,color],n)=>{
+  const y=55*n,zero=y+(n===1?27:46);
+  const max=Math.max(.01,...rows.slice(a,b+1).map(r=>Math.abs(fn(r)||0)));
+  ctx.fillStyle=color;ctx.fillText(title,5,y+29);ctx.fillText(max.toFixed(max>10?1:2),right+5,y+29);
+  ctx.strokeStyle='#304450';ctx.beginPath();ctx.moveTo(left,zero);ctx.lineTo(right,zero);ctx.stroke();
+  ctx.strokeStyle=color;ctx.beginPath();let pen=false;
+  for(let j=a;j<=b;j++){
+   const v=fn(rows[j]);if(v===null||rows[j].cut){pen=false;continue}
+   const x=plot(j),vY=zero-v/max*(n===1?21:40);
+   if(pen)ctx.lineTo(x,vY);else ctx.moveTo(x,vY);pen=true
+  }
+  ctx.stroke();
+ });
+ scales=ctx.getImageData(0,0,graph.width,graph.height)
+}
+function show(j){
+ i=Math.min(b,Math.max(a,j));const r=rows[i];el('seek').value=i;
+ el('time').textContent=r.t.toFixed(3)+' s';
+ el('frame').src='data:image/jpeg;base64,'+frames[i];
+ el('tag').textContent=r.cut?'直切':r.gap?'片段起点':'';
+ el('tag').hidden=!(r.cut||r.gap);
+ const source=r.reason==='incoming_same_sector'?'第二次来袭':r.payload==='rpg'?'RPG':r.payload==='frag'?'手雷':shots[r.shot];
+ const phase=r.approach<0?'迎面跟拍':r.smoke_wait?'等待火箭穿出烟幕':r.fallen>=0?'关注 '+r.fallen+' 号倒地':r.brake?'障碍前制动':r.runner?'跟随跃进':r.release?'出手':r.stage===1?'准备与出手':r.stage===3?'爆炸与后果':r.reason==='treatment'?'治疗':(phases[r.phase]||r.phase);
+ el('info').textContent='#'+r.seq+'　'+source+' · '+phase;
+ el('numbers').innerHTML=[['相机移速',r.speed/100,'m/s'],['水平转速',r.yawvel,'°/s'],['俯仰转速',r.pitchvel,'°/s'],['速度差',r.change,'m/s'],['转速差',r.turn,'°/s'],['画面光流',r.flow,'宽/s'],['主体位移',r.drift,'宽/s'],['镜内动作速率',r.motion,'']].map(([k,v,u])=>'<div>'+k+'<b>'+(v===null?'—':v.toFixed(3)+' '+u)+'</b></div>').join('');
+ const names=[r.primary>=0?('主拍 '+r.primary):'',r.secondary>=0?((r.stage===3?'受击 ':r.shot===4?'伤员 ':'关联 ')+r.secondary):''].filter(Boolean).join('　');
+ const ord=r.stage===2?(r.ordvis?'弹体入画　':'弹体未入画　'):'';
+ el('status').textContent=(names?names+'　':'')+ord+'视场角 '+r.fov+'°　跟踪点 '+r.tracks+'　'+(r.comp?'构图有效':'构图丢失')+'　'+(i-a+1)+' / '+(b-a+1)+' 帧';
+ ctx.putImageData(scales,0,0);ctx.fillStyle='white';ctx.fillRect(plot(i),0,1.4,220)
+}
+function pause(){playing=false;cancelAnimationFrame(request);el('play').textContent='播放'}
+function move(j){pause();show(j)}
+function tick(now){
+ if(!playing)return;
+ clock+=(now-stamp)*Number(el('rate').value)/1000;stamp=now;
+ let j=i;
+ while(clock>=rows[j].dt){clock-=rows[j].dt;j=j===b?a:j+1}
+ if(j!==i)show(j);request=requestAnimationFrame(tick)
+}
+function toggle(){if(playing){pause();return}playing=true;el('play').textContent='暂停';clock=0;stamp=performance.now();request=requestAnimationFrame(tick)}
+function reset(){
+ [a,b]=groups[+el('segment').value];el('seek').max=b;el('seek').min=a;drawBase();move(a);
+ const jumps=[];
+ for(let j=a;j<=b;j++){
+  const r=rows[j];
+  if(r.cut)jumps.push([j,'直切']);
+  if(r.release)jumps.push([j,r.payload==='rpg'?'发射':'松手']);
+  if(j>a && r.stage===2 && (r.stage!==rows[j-1].stage||rows[j-1].seq!==r.seq))
+   jumps.push([j,r.reason==='incoming_same_sector'?'第二次来袭':'进入弹道镜头']);
+  if(j>a && r.reason==='treatment' && rows[j-1].seq!==r.seq)jumps.push([j,'治疗']);
+  if(r.reason==='rpg_second_shot'&&(j===a||rows[j-1].seq!==r.seq))jumps.push([j,'再次举筒']);
+  if(r.approach<0&&(j===a||!rows[j-1].approach))jumps.push([j,'迎面跟拍']);
+  if(r.smoke_wait&&(j===a||!rows[j-1].smoke_wait))jumps.push([j,'等待穿烟']);
+  if(r.fallen>=0&&(j===a||rows[j-1].fallen!==r.fallen))jumps.push([j,r.fallen+' 号倒地']);
+  if(r.runner&&(j===a||!rows[j-1].runner))jumps.push([j,'跟随跃进']);
+  if(r.brake&&(j===a||!rows[j-1].brake))jumps.push([j,'障碍前制动']);
+  if(r.reason==='exit_on_action' && r.cut)jumps.push([j,'出画切镜']);
+  if(r.sweep)jumps.push([j,'持续扫屏']);
+  if(r.spike)jumps.push([j,'转速突变']);
+  if(j>a && r.stage!==rows[j-1].stage && r.stage===3)jumps.push([j,'爆炸']);
+ }
+ for(const [key,name] of [['turn','转速变化最大'],['flow','光流最快'],['drift','主体移动最快'],['luma','画面变化最大']]){
+  let peak=null;
+  for(let j=a;j<=b;j++)if(rows[j][key]!==null && (peak===null||rows[j][key]>rows[peak][key]))peak=j;
+  if(peak!==null)jumps.push([peak,name])
+ }
+ el('events').replaceChildren();
+ for(const [j,label] of jumps.sort((x,y)=>x[0]-y[0])){
+  const button=document.createElement('button');button.textContent=rows[j].t.toFixed(2)+' '+label;
+  button.onclick=()=>move(j);el('events').append(button)
+ }
+}
+el('segment').onchange=reset;el('play').onclick=toggle;el('next').onclick=()=>move(i+1);el('back').onclick=()=>move(i-1);
+el('seek').oninput=e=>move(+e.target.value);
+graph.onclick=e=>move(a+Math.round((e.offsetX-plot(a))/Math.max(1,plot(b)-plot(a))*(b-a)));
+window.onresize=()=>{drawBase();show(i)};
+window.onkeydown=e=>{
+ if(e.target.tagName==='SELECT')return;
+ if(e.code==='Space'){e.preventDefault();toggle()}
+ if(e.code==='ArrowRight'||e.code==='ArrowLeft'){e.preventDefault();move(i+(e.code==='ArrowRight'?1:-1))}
+};
+function openTime(){
+ const t=Number(location.hash.slice(1));
+ const n=groups.findIndex(([first,last])=>t>=rows[first].t && t<=rows[last].t);
+ if(n>=0)el('segment').selectedIndex=n;
+ reset();
+ if(n>=0){
+  let j=a;
+  for(let k=a+1;k<=b;k++)if(Math.abs(rows[k].t-t)<Math.abs(rows[j].t-t))j=k;
+  move(j)
+ }
+}
+window.onhashchange=openTime;openTime();
+</script></html>

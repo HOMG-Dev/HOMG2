@@ -24,14 +24,5 @@ protected:
 private:
     TSharedPtr<FSnowfordLighting> RoomLighting;
     FSnowfordRoutes Routes;
-    UPROPERTY()
-    TObjectPtr<UCombatGroundData> GroundAtlas;
-    UPROPERTY()
-    TObjectPtr<UTexture2D> GroundColour;
-    UPROPERTY()
-    TObjectPtr<UCombatGroundData> FractureAtlas;
-    UPROPERTY()
-    TArray<TObjectPtr<UMaterialInterface>> Finishes;
-    UPROPERTY()
-    TArray<TObjectPtr<UStaticMesh>> StreetProps;
+
 };

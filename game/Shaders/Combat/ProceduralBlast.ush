@@ -1,6 +1,9 @@
-// M_ProceduralBlast. One pass through the combined density of all smoke
-// particles, thrown soil and lifted snow. All distances below are in metres.
-if(Face>0. || Fade<.0001)return 0.;
+// M_ProceduralBlast. One pass through advected smoke, thrown soil and
+// lifted snow. All distances below are in metres.
+#if !PIXELSHADER
+return 0.;
+#else
+if(Face>0. || Fade<.0001)discard;
 struct FDetail
 {
     float texel;
@@ -20,7 +23,7 @@ float entry=max(0.,max(near3.x,max(near3.y,near3.z)));
 float back=min(far3.x,min(far3.y,far3.z));
 float opaque=OpaqueZ*length(WPos-Eye)*.01/max(PixelZ,.001);
 float exitT=min(back,opaque);
-if(exitT<=entry)return 0.;
+if(exitT<=entry)discard;
 float3 uvScale=.5/Extent.xyz;
 float scale=max(.45,SizeFactor);
 float3 sun=normalize(Sun.xyz);
@@ -31,9 +34,18 @@ float3 ground=Texture2DSampleLevel(Terrain,TerrainSampler,GroundSample.xy,0).rgb
 float snow=GroundSample.z*smoothstep(.14,.55,ground.b);
 float3 dustTint=lerp(soil,float3(.72,.81,.94),snow*.74);
 float hotAge=Age/HotPhaseDurationScale;
-float form=smoothstep(.08,.46,Age);
-float roll=smoothstep(.28,1.36,Age);
-float3 drift=Drift.xyz*(.34*Age)+float3(0.,0.,1.25*(1.-exp(-1.36*Age))+.47*Age);
+float form=smoothstep(.13,.56,Age);
+float rise=1.47*(1.-exp(-2.47*max(Age-.245,0.)))+.21*Age;
+float spread=1.-exp(-2.08*Age);
+float weather=smoothstep(.52,2.28,Age);
+float turn=2.29*(1.-exp(-1.48*max(Age-.247,0.)))+.17*Age;
+float fray=smoothstep(1.22,3.13,Age);
+// Integral of the wind ramp in LiftedSoot. The wind approaches its
+// terminal speed smoothly, including at the two ends of the ramp.
+float ageRamp=saturate((Age-.76)/1.34);
+float travel=1.34*ageRamp*ageRamp*ageRamp*(1.-.5*ageRamp)+max(0.,Age-2.1);
+float loosen=smoothstep(.32,1.47,Age);
+float dissolve=smoothstep(1.57,3.74,Age);
 float3 rgb=0.;
 float trans=1.;
 // A stable phase at the impact, with short steps through the early soil jets.
@@ -41,7 +53,9 @@ float range=smoothstep(28.,127.,length(origin)/scale);
 // On crowded or distant shots the lower-resolution particle field
 // already filters high frequencies. Use longer steps through that field.
 float coarse=1.-smoothstep(40.,77.,2.*Extent.x/Cell);
-float stride=Cell*lerp(lerp(.57,.85,form)+coarse*(.26+.17*form),1.57,range);
+float stride=Cell*lerp(lerp(.49,.545,form)+coarse*(.28+.22*form),1.32,range);
+float breakup=1.-.96*dissolve*dissolve;
+float grazing=1.-saturate(-dot(dir,sun));
 // The airborne particles occupy only the middle of the cube. Clip against
 // their current world bounds, retaining the full receiver for the shadow.
 float3 pa=(ParticleMin.xyz+Source.xyz-origin)*inv;
@@ -50,68 +64,156 @@ float3 nearP=min(pa,pb),farP=max(pa,pb);
 float start=max(entry,max(nearP.x,max(nearP.y,nearP.z)));
 float stop=min(exitT,min(farP.x,min(farP.y,farP.z)));
 float focus=dot(Source.xyz-origin,dir);
+// Decorrelate neighbouring rays without animating the sampling pattern.
+float phase=frac(52.982*frac(dot(Parameters.SvPosition.xy,float2(.06711056,.00583715))))-.5;
+focus+=stride*phase*.38*form;
 float first=focus+floor((start-focus)/stride+.5)*stride;
-[loop] for(int i=0;i<244;i++)
+// Keep the original sample lattice. The search does no lighting work and
+// skips empty space on the way to the first occupied sample.
+int count=min(244,int(ceil((stop-first)/stride+.5)));
+int skip=stride<1.22*Cell?2:1;
+int startSample=0;
+[loop] while(startSample<count)
+{
+    float3 at=origin+dir*(first+stride*startSample);
+    float4 item=Gas.SampleLevel(GasSampler,at*uvScale+.5,0);
+    float amount=item.r+item.g+item.a;
+    if(amount>=.00024)break;
+    startSample+=amount==0.?skip:1;
+}
+[loop] for(int i=startSample;i<count;i++)
 {
     float t=first+i*stride;
-    if(t>=stop+stride*.5 || trans<.009)break;
+    if(trans<.016)break;
     float3 pos=origin+dir*t;
     float3 uv=pos*uvScale+.5;
     float4 raw=Gas.SampleLevel(GasSampler,uv,0);
-    if(raw.x+raw.y+raw.w<.00024)
+    // Only soot, mineral dust and ballistic grit contribute to opacity.
+    float occupied=raw.x+raw.y+raw.w;
+    [branch] if(occupied<.00024)
     {
-        if(raw.x+raw.y+raw.w==0. && stride<.83*Cell)++i;
+        if(occupied==0. && stride<1.22*Cell)++i;
         continue;
     }
     float3 p=pos-Source.xyz;
-    float4 light=FlowLight.SampleLevel(FlowLightSampler,uv,0);
-    float3 q=(p-drift-float3(light.xy,0.)*.49)/scale+seed;
     float height=p.z/scale;
-    float radial=length(p.xy)/scale;
-    float lift=smoothstep(.1,2.85,height);
-    q.z+=roll*(.31*sin(height*1.57-Age*2.9+Seed)+.41*radial*lift);
-    q.xy+=roll*.22*float2(sin(q.z*1.26+Age*1.67),cos(q.z*1.31+Age*1.46));
-    float4 broad=noise.Sample(Eddies,EddiesSampler,q*.94);
-    float3 r=float3(q.z,-q.x,q.y)*2.26+.24*broad.zxy+1.35;
+    // Keep the low powder near the ground. Above it, follow the
+    // transported material coordinates of the soot. Self-shadow ridges,
+    // erosion and sub-cell folds all move with this same piece of ash.
+    float layer=smoothstep(.4,6.3,height);
+    float3 q=p/scale;
+    q.xy-=Drift.xy*((.052+.344*layer)*Age+(.36*smoothstep(2.87,6.19,height)-.092)*travel)/scale;
+    float3 shift=float3(FlowLight.SampleLevel(FlowLightSampler,uv,0).xy,raw.z);
+    float heightMask=smoothstep(.06,1.02,height);
+    float3 rest=q-shift*(.68-.15*weather)*heightMask;
+    rest.xy/=1.+.14*spread;
+    rest.z=(rest.z-rise*(.18+.82*layer))/(1.+.086*spread);
+    rest.z+=travel*(.24-.38*layer);
+    // Secondary billows turn inside the larger deformation. Different
+    // layers of detail see different amounts of stretching.
+    float4 mixing=noise.Sample(Eddies,EddiesSampler,rest*.57+seed+float3(.18,-.20,-.57)*(turn+.39*travel));
+    float3 bend=mixing.xyz;
+    float3 ridge=float3(rest.xy/(.88+.058*max(height,0.)),rest.z*.72)+.077*turn*bend;
+    float4 shoulderNoise=noise.Sample(Eddies,EddiesSampler,ridge*1.82+seed);
+    q=rest+seed-.096*turn*bend.yzx;
+    float4 broad=noise.Sample(Eddies,EddiesSampler,q*1.14);
+    float3 r=float3(rest.z,-rest.x,rest.y)*3.24+.48*broad.zxy+seed+turn*float3(-1.01,.49,-.56);
     float4 fold=noise.Sample(Eddies,EddiesSampler,r);
     float4 fine=0.;
-    [branch] if(coarse<.99)fine=noise.Sample(Eddies,EddiesSampler,(q.yzx+.106*fold.xyz)*5.37);
-    float n=dot(float3(.50,.31,.19),float3(broad.w,fold.w,fine.w));
-    float3 warp=broad.xyz*.484+fold.xyz*.249+fine.xyz*.096;
-    float3 uv2=uv+uvScale*warp*scale*lerp(.07,1.,form);
+    [branch] if(coarse<.99)
+        fine=noise.Sample(Eddies,EddiesSampler,(rest.yzx+.074*fold.xyz+.15*shift.yzx-.068*bend)*6.41+seed);
+    float n=dot(float3(.55,.31,.14),float3(broad.w,fold.w,fine.w));
+    float3 warp=(.166+.068*loosen)*broad.xyz+.122*fold.xyz+.059*fine.xyz+.113*shoulderNoise.xyz;
+    float3 uv2=uv+uvScale*scale*warp*lerp(.06,1.,form);
     float4 state=Gas.SampleLevel(GasSampler,uv2,0);
-    float edge=smoothstep(.019,.32,raw.x+raw.y);
-    float erosion=clamp(.77+2.52*n+.42*fold.z+.34*fine.x,.025,2.69);
-    float soot=state.x*(.37+3.49*edge)*SootDensityScale*erosion;
-    float dust=state.y*clamp(1.42+n*2.46+.41*broad.z,.09,2.55);
-    float grit=state.w*lerp(7.8,1.49,form)*clamp(1.+n*(1.41+2.96*form)+.21*fine.y,.025,2.68);
+    float4 light=FlowLight.SampleLevel(FlowLightSampler,uv2,0);
+    float folds=.53*broad.w+.36*fold.w+.21*fine.w+.41*shoulderNoise.w;
+    float density=state.x*clamp(.94+(1.59+.63*loosen)*folds,.03,2.12);
+    // Large pockets of fresh air open between the heavy streaks.
+    // Vary dilution with the transported displacement so an exposed
+    // flank tears first while its denser neighbour can remain opaque.
+    float split=smoothstep(.68,2.16,Age)*smoothstep(.56,2.26,height);
+    float pocket=split*smoothstep(-.08,.68,mixing.w+.17*shift.x-.21*shift.z+.24*shoulderNoise.y);
+    density*=1.-.92*pocket;
+    float loss=(.076+.048*loosen+.102*dissolve)*saturate(.69-folds+.18*fold.x);
+    loss+=.084*loosen*(1.-smoothstep(.36,1.84,height))*weather;
+    loss+=.094*weather*saturate(.28-broad.w-.35*shoulderNoise.y);
+    // Let wind open gaps between folds before the body turns translucent.
+    loss+=.16*pocket+.093*fray*smoothstep(-.67,.67,bend.z+.32*shoulderNoise.x-.29*shift.z);
+    float smoke=max(0.,density-loss);
+    // Heavy dirt keeps a compact edge while it is rising. When the
+    // density falls, lose the hard edge before the last haze vanishes.
+    float ashEdge=smoothstep(.053,.15,smoke)*(1.-.74*dissolve)*(1.-.41*fray);
+    // The last wisps are optically thin where the wind opens a gap.
+    float soot=(smoke*4.16+10.31*ashEdge)*breakup*SootDensityScale;
+    soot*=1.-.65*fray*smoothstep(.11,.81,bend.y+.36*shift.z);
+    float powder=state.y*clamp(.65+3.05*n+.34*fold.z+.22*fine.w,.018,1.94);
+    float dust=(1.01*powder+4.56*smoothstep(.086,.48,powder))*(1.-.18*form);
+    // Cut the feathery halo around the ballistic fingers, without losing
+    // sub-cell tips. The same threshold softens when they start to break up.
+    float jet=smoothstep(.006,.18,state.w);
+    float grit=(state.w+jet*.21)*lerp(9.36,2.25,form)*clamp(1.+n*(1.04+2.29*form)+.18*fine.y,.025,2.68);
     float sigma=soot+dust+grit;
-    if(sigma<.002)continue;
+    [branch] if(sigma<.008)continue;
     float4 front=Gas.SampleLevel(GasSampler,uv2+toSun,0);
     float4 behind=Gas.SampleLevel(GasSampler,uv2-toSun,0);
     float4 weights=float4(1.,.58,0.,1.16);
-    float slope=dot(behind-front,weights)/max(.13,dot(behind+front,weights));
-    float sunBroad=noise.Sample(Eddies,EddiesSampler,.94*q+.23*sun).w;
+    float slope=dot(behind-front,weights)/max(.18,dot(behind+front,weights));
+    // Light is concentrated on the narrow shoulders of the throw.
+    // Broad self-occluded faces keep their colour and their silhouette.
+    float sunBroad=noise.Sample(Eddies,EddiesSampler,1.14*q+.24*sun).w;
     float sunFold=fold.w;
-    [branch] if(coarse<.99)sunFold=noise.Sample(Eddies,EddiesSampler,r+.25*float3(sun.z,-sun.x,sun.y)).w;
-    float relief=.77*(broad.w-sunBroad)+.41*(fold.w-sunFold)+.19*fine.w;
+    [branch] if(coarse<.99)
+        sunFold=noise.Sample(Eddies,EddiesSampler,r+.31*float3(sun.z,-sun.x,sun.y)).w;
+    float crestSun=noise.Sample(Eddies,EddiesSampler,ridge*1.82+seed+.22*sun).w;
+    float relief=.63*(broad.w-sunBroad)+.35*(fold.w-sunFold)+.11*fine.w+.54*(shoulderNoise.w-crestSun);
     float exposed=saturate(.09+.94*slope+.94*relief+.13*fold.z);
-    float direct=exp(-light.z*1.32);
-    float skylight=exp(-light.w*1.26);
+    float direct=exp(-light.z*1.15);
+    float skylight=exp(-light.w*1.11);
     float3 rim=float3(1.,.91,.81)*exposed*exposed*direct;
-    float3 carbon=float3(.012,.010,.009)+float3(.043,.046,.053)*skylight+rim*3.87;
-    float crest=saturate(.49*relief+.55*n+.25*fold.y+.28)*skylight;
-    carbon+=float3(.72,.73,.76)*crest*crest;
-    float3 mineral=dustTint*(.44+skylight*.88)+rim*1.67+float3(.18,.20,.22)*skylight;
+    float crest=saturate(.52+folds*.68+.36*relief);
+    // Estimate the optical thickness in front of the fold, then let
+    // sky fill penetrate farther than the directional light.
+    float nextFold=folds-relief;
+    float localDepth=max(0.,.8*state.x+.73*nextFold-.42*slope);
+    float key=exp(-1.24*light.z-3.1*localDepth);
+    float ambient=exp(-.91*light.w-1.25*localDepth);
+    float3 carbon=float3(.018,.012,.009)+float3(.074,.069,.068)*ambient;
+    carbon+=lerp(float3(.049,.036,.023),float3(.124,.139,.162),snow)*
+        saturate(.48-.41*slope+.35*relief)*exp(-.44*max(0.,height));
+    float litAsh=lerp(1.,.085+.915*smoothstep(.054,.27,smoke),weather);
+    litAsh*=1.-.65*loosen*(1.-smoothstep(.55,2.08,height));
+    litAsh*=1.-fray*(.91-.49*smoothstep(.065,.31,state.x));
+    float edge=saturate(.29+.69*slope+.88*relief+.13*fold.z);
+    float thin=exp(-1.33*state.x);
+    float sunlit=(.046+4.56*edge*edge*edge*edge*thin)*key*(.67+.33*grazing);
+    float skylit=.99*ambient*smoothstep(.11,.81,relief+.19*shoulderNoise.z);
+    carbon+=(float3(1.,.892,.763)*sunlit+float3(.83,.79,.76)*skylit)*litAsh;
+    carbon+=float3(.091,.089,.087)*weather*skylight*saturate(1.-1.6*state.x);
+    carbon*=.67+.46*crest+.17*fold.w+.18*fine.w;
+    float3 mineral=dustTint*(.37+skylight*.81)+rim*1.65+float3(.18,.20,.22)*skylight;
+    float outerDust=smoothstep(.73,3.15,length(p.xy)/scale);
+    float3 dirt=lerp(soil,dustTint,.26+.74*outerDust);
+    mineral=lerp(mineral,dirt*(.13+.36*skylight)*(.73+.47*crest)+rim*(1.26+2.32*outerDust),form*.96);
     float facing=saturate(.94*slope+.41*relief+.22*fine.w);
-    float3 clod=soil*(.075+.16*skylight)+rim*(.82+4.72*facing*facing);
+    float3 clod=soil*(.09+.126*skylight)+rim*(.94+5.71*facing*facing)*(.46+.54*grazing)*(1.-.35*form);
     float3 source=(carbon*soot+mineral*dust+clod*grit)/sigma;
-    if(Age<.63)
+    if(Age<.31)
     {
-        float heat=state.z*exp(-max(0.,hotAge-.067)*17.)*max(.05,.68+n*2.9);
-        float flame=smoothstep(.15,1.51,heat);
-        source+=lerp(float3(7.5,.436,.012),float3(92.,32.,3.7),flame)*flame*flame;
-        source+=float3(19.9,4.91,.54)*exp(-1.44*length(p)/scale-max(0.,hotAge-.04)*15.5)*(1.+n);
+        // Bright pockets travel with the ejecta. Leave gaps between fingers
+        // of burning material, and let the cooler rolls cut across them.
+        float heat=state.x*exp(-max(0.,hotAge-.067)*17.);
+        float reach=1.98*(1.-exp(-24.*Age));
+        float3 firePos=p/scale-float3(0.,0.,.36+3.7*Age);
+        float frontRadius=length(firePos*float3(1.,1.,.78)+broad.xyz*.44);
+        float fuel=smoothstep(-.22,.61,n+.28*fold.z+.14*fine.x+.17);
+        float edgeFire=smoothstep(-.32,.46,reach-frontRadius+.68*folds);
+        float flashHeat=1.-smoothstep(.044,.183,Age);
+        float flame=saturate((.21*heat+fuel*(.46+.84*edgeFire))*edgeFire*flashHeat);
+        source+=lerp(float3(7.7,2.4,.16),float3(76.,49.,13.),flame*flame)*flame*flame;
+        source+=float3(11.,5.38,.67)*exp(-1.62*length(p)/scale-max(0.,hotAge-.031)*24.)*(1.+n);
+        float cinders=smoothstep(.086,.145,Age)*(1.-smoothstep(.145,.25,Age));
+        source+=float3(1.27,.64,.14)*cinders*edgeFire*fuel*fuel*exp(-.38*abs(height-1.5));
     }
     float coverage=saturate((stop-t)/stride+.5)*saturate((t-start)/stride+.5);
     float w=1.-exp(-stride*sigma*coverage);
@@ -125,23 +227,29 @@ if(opaque<back && trans>.004)
     float3 edge=min(uv,1.-uv);
     trans*=1.-.64*(1.-exp(-shadow*.85))*smoothstep(.0,.088,min(edge.x,min(edge.y,edge.z)));
 }
-// Original hot pocket, with a short fade into the exposed incandescent core.
-if(Age<.25)
+// The direct flash is brief. Its light persists on the expanding dust
+// behind the ballistic tips, revealing dark blades before the glow dies.
+if(Age<.372)
 {
-    float3 toHot=Source.xyz+float3(0.,0.,.58*scale)-origin;
+    float launch=1.-exp(-17.5*Age);
+    float3 toHot=Source.xyz+float3(0.,0.,(.38+.62*launch)*scale)-origin;
     float centreT=dot(toHot,dir);
-    float3 closest=toHot-dir*clamp(centreT,entry,exitT);
-    float d2=dot(closest,closest)/(scale*scale);
+    float3 closest=(toHot-dir*clamp(centreT,entry,exitT))/scale;
     float visible=saturate((exitT-centreT+1.75*scale)/(1.5*scale));
-    float peak=1.-smoothstep(.026,.101,Age);
-    float3 impulseSeed=seed+closest/scale*float3(.95,.95,1.32);
-    float irregular=noise.Sample(Eddies,EddiesSampler,impulseSeed).w;
-    float energy=peak*peak*visible*(510.*exp(-d2*.84)+14.*exp(-d2*.32))*
-                 clamp(.89+.41*irregular,.56,1.29);
-    rgb+=energy*float3(1.,.9,.72);
-    float flash=1.-smoothstep(.06,.25,Age);
-    float sparks=1.-smoothstep(.06,.171,Age);
-    rgb+=visible*(float3(51.,29.,8.)*sparks*sparks*exp(-d2*5.1)+float3(2.11,.64,.16)*flash*flash*exp(-d2*.29));
-    trans*=exp(-energy*.17);
+    float3 impulseSeed=seed+closest*float3(.89,.89,1.12);
+    float4 scatter=noise.Sample(Eddies,EddiesSampler,impulseSeed);
+    float3 q=closest+launch*(.19*scatter.xyz);
+    float d2=dot(q,q);
+    float peak=1.-smoothstep(.098,.237,Age);
+    float bloom=(1.-smoothstep(.138,.362,Age))*launch;
+    float width=1.25-.833*launch;
+    float core=peak*peak*(368.*exp(-d2*width)+7.6*exp(-d2*.37));
+    float spread=clamp(.94+.36*scatter.w,.46,1.38);
+    float afterglow=bloom*bloom*(7.46*exp(-d2*.27)+.69*exp(-d2*.144));
+    rgb+=visible*spread*(float3(1.,.855,.665)*core+float3(1.,.705,.438)*afterglow);
+    trans*=exp(-visible*(core*.16+afterglow*.37));
 }
+// Responsive AA must not mark the empty part of the bounding cube.
+clip((1.-trans)*Fade-.0005);
 return float4(rgb/max(1.-trans,.00001),saturate(1.-trans)*Fade);
+#endif

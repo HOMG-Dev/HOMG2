@@ -73,6 +73,10 @@
 				"Editor"
 			],
 			"Optional": true
+		},
+		{
+			"Name": "UnrealAgentLink",
+			"Enabled": true
 		}
 	]
 }

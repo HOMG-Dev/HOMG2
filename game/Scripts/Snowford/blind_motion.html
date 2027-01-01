@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雪渡镇 · 同局盲看</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1080px;padding:26px 4% 42px;background:#0b141a;color:#edf2f2;font:16px/1.65 "Microsoft YaHei",sans-serif}
+h1{font-size:23px;margin:0}p,small{color:#aec3cb}p{font-size:14px;margin:10px 0 16px}
+.row,nav{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+nav{justify-content:flex-start;margin-bottom:15px}
+button{font:inherit;cursor:pointer;border:1px solid #3e5461;border-radius:4px;padding:5px 14px;background:#172935;color:#e1edf1}
+button:hover,button[aria-pressed=true],#play{background:#98dfcf;color:#0b242c}
+#screen{position:relative;overflow:hidden;background:#000;cursor:pointer;width:100%}
+video{width:200%;position:absolute;bottom:0;left:0;display:block;pointer-events:none}
+input{width:100%;accent-color:#98dfcf;margin:9px 0 15px}#time{font:16px Consolas,monospace;color:#9de5d2}
+#answer{color:#f2ce97;font-size:15px}#chapters{margin:22px 0 0}#chapters button{font-size:14px}
+footer{border-top:1px solid #30424b;padding-top:14px;margin-top:19px;color:#b3c6cd;font-size:14px}
+</style>
+<header class="row"><h1>雪渡镇　/　同局盲看</h1><span id="time"></span></header>
+<p>同一场战斗，机位顺序随机。先看完一段，再从头看另一版。切换 A / B 时保持同一帧和播放状态。</p>
+<nav>
+<button id="a">镜头 A</button><button id="b">镜头 B</button>
+<button id="reveal">揭晓版本</button><span id="answer" aria-live="polite"></span>
+</nav>
+<div id="screen"><video id="video" muted playsinline preload="auto" disablepictureinpicture></video></div>
+<input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="播放位置">
+<div class="row"><div><button id="play">播放</button> <button id="repeat">重放本段</button></div>
+<small>空格播放或暂停　A / B 切换　← → 逐帧</small></div>
+<nav id="chapters" aria-label="战斗时间段"></nav>
+<footer>切换片段时省略了未录制的时间。两版共用一条无声录像，片上标记只叫 A 和 B。刷新页面会重新随机排列。<br>留意视线在哪一刻被打断，接下来危险来自哪里，谁的行动受到了影响。</footer>
+<script>
+const [file,width,height,fps,segments]=/*DATA*/null;
+const el=id=>document.getElementById(id),v=el('video');
+const flip=Number(Math.random()<.5);
+let segment=0;
+function select(side){
+ v.style.left=side===flip?'0':'-100%';
+ el('a').setAttribute('aria-pressed',side===0);
+ el('b').setAttribute('aria-pressed',side===1);
+}
+function refresh(){
+ let i=0;
+ segments.forEach(([start],j)=>{if(start<=v.currentTime+.0001)i=j});
+ segment=i;
+ const [start,at]=segments[i];
+ el('time').textContent='战斗 '+(at+v.currentTime-start).toFixed(2)+' s';
+ el('seek').value=v.currentTime;
+ [...el('chapters').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+}
+function toggle(){if(v.paused)v.play();else v.pause()}
+function jump(t){v.currentTime=t;refresh();v.play()}
+segments.forEach(([start,at,end])=>{
+ const b=document.createElement('button');
+ b.textContent=+at.toFixed(2)+' – '+ +end.toFixed(2)+' 秒';
+ b.onclick=()=>jump(start);el('chapters').append(b)
+});
+el('screen').style.aspectRatio=width+' / '+height;
+el('screen').style.maxWidth='min(100%, '+(66*width/height)+'vh)';
+el('screen').style.margin='auto';
+el('a').onclick=()=>select(0);el('b').onclick=()=>select(1);
+el('reveal').onclick=()=>{el('answer').textContent=flip?'A 为新版，B 为快照':'A 为快照，B 为新版'};
+el('seek').oninput=e=>{v.currentTime=+e.target.value;refresh()};
+el('play').onclick=el('screen').onclick=toggle;el('repeat').onclick=()=>jump(segments[segment][0]);
+v.onplay=()=>el('play').textContent='暂停';v.onpause=()=>el('play').textContent='播放';
+v.ontimeupdate=refresh;v.onloadedmetadata=()=>{el('seek').max=v.duration;refresh()};
+v.onerror=()=>el('answer').textContent='请把对照 MP4 和本页保存在同一文件夹中。';
+window.onkeydown=e=>{
+ if(e.altKey||e.ctrlKey||e.metaKey)return;
+ if(e.code==='KeyA'||e.code==='KeyB')select(e.code==='KeyA'?0:1);
+ if(e.code==='Space'){e.preventDefault();toggle()}
+ if(e.code==='ArrowLeft'||e.code==='ArrowRight'){
+  e.preventDefault();v.pause();
+  v.currentTime=Math.max(0,(Math.floor(v.currentTime*fps+.0001)+(e.code==='ArrowLeft'?-1:1))/fps);
+  refresh();
+ }
+};
+select(0);refresh();v.src=file;
+</script>
+</html>

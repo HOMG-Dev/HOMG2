@@ -49,7 +49,7 @@ public:
             if(StrikeFrame==0)IFileManager::Get().MakeDirectory(*Dir,true);
             FScreenshotRequest::RequestScreenshot(Dir/FString::Printf(TEXT("Strike_%05d.png"),StrikeFrame++),false,false);
         }
-        if(Next>B->Time)return false;
+        if(Next>B->View().Time)return false;
         using Control=EDeploymentControl;
         const auto& State=PC->OrderState();
         const auto& G=Client->GetGameViewportWidget()->GetCachedGeometry();
@@ -115,7 +115,7 @@ public:
         };
         const auto Every=[&](ECombatOrder Type)
         {
-            for(const auto& F:B->Units)
+            for(const auto& F:B->EditForTest().Units)
                 if(F.Order.Kind!=(F.Team?ECombatOrder::Auto:Type))return false;
             return true;
         };
@@ -136,7 +136,7 @@ public:
             Click(At(Control::Soldier,9));
             Test.TestTrue(TEXT("Enemy is not selectable"),State.Selected.IsEmpty());
             FBox2D Bounds(ForceInit);
-            for(const auto& F:B->Units)if(!F.Team)Bounds+=Project(F.Foot);
+            for(const auto& F:B->EditForTest().Units)if(!F.Team)Bounds+=Project(F.Foot);
             Corner=Bounds.Max+FVector2D(19,20);
             Pointer(Bounds.Min-FVector2D(21,28),EKeys::LeftMouseButton,IE_Pressed);
             Pointer(Corner,EKeys::LeftMouseButton,IE_Axis);
@@ -156,10 +156,10 @@ public:
             const FVector2D Point=Project(FVector(-3240,0,16));
             Click(Point,true);
             Test.TestTrue(TEXT("Right click move"),Every(ECombatOrder::Move));
-            Anchor=B->Units[0].Order.Anchor;
+            Anchor=B->EditForTest().Units[0].Order.Anchor;
             Test.TestTrue(TEXT("Ground point"),FVector::Dist2D(Anchor,FVector(-3240,0,16))<105.);
             for(int32 I=0;I<FCombatRoster::SquadSize;++I)for(int32 J=0;J<I;++J)
-                Test.TestTrue(TEXT("Distinct positions"),FVector::Dist2D(B->Units[FCombatRoster::SoldierId(0,I)].Order.Slot,B->Units[FCombatRoster::SoldierId(0,J)].Order.Slot)>330.);
+                Test.TestTrue(TEXT("Distinct positions"),FVector::Dist2D(B->EditForTest().Units[FCombatRoster::SoldierId(0,I)].Order.Slot,B->EditForTest().Units[FCombatRoster::SoldierId(0,J)].Order.Slot)>330.);
             Next=1.9f;
             break;
         }
@@ -168,11 +168,11 @@ public:
             Shot(TEXT("Move"));
             Test.TestTrue(TEXT("Orders remain active during first contact"),Every(ECombatOrder::Move));
             Test.TestTrue(TEXT("Squad responds to move or danger"),
-                B->Units.ContainsByPredicate([](const auto& F)
+                B->EditForTest().Units.ContainsByPredicate([](const auto& F)
                 {
                     return !F.Team && (F.Travel>80. || F.Pressure.bLocalDanger || F.Position.Valid());
                 }));
-            Next=B->Time+.3f;
+            Next=B->View().Time+.3f;
             break;
         case 6:
         {
@@ -180,46 +180,46 @@ public:
             Pointer(Pixel,EKeys::RightMouseButton,IE_Pressed);
             Key(EKeys::MouseX,IE_Axis,20);
             Pointer(Pixel,EKeys::RightMouseButton,IE_Released);
-            Test.TestTrue(TEXT("Camera rotation preserves order"),B->Units[0].Order.Anchor==Anchor);
+            Test.TestTrue(TEXT("Camera rotation preserves order"),B->EditForTest().Units[0].Order.Anchor==Anchor);
             Click(At(Control::Objective,1),true);
             Test.TestTrue(TEXT("Right clicking the square orders seven distinct attack positions"),
-                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,B->Zones[1].Center)<5.);
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->EditForTest().Units[0].Order.Anchor,B->View().Zones[1].Center)<5.);
             Click(At(Control::Objective,0),true);
             Test.TestTrue(TEXT("Attack the building from its marker"),
-                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,B->Zones[0].Center)<5.);
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->EditForTest().Units[0].Order.Anchor,B->View().Zones[0].Center)<5.);
             Click(At(Control::AttackOrder));
             Test.TestTrue(TEXT("Attack tool armed"),State.Tool==Control::AttackOrder);
             Click(Pixel);
-            Test.TestTrue(TEXT("Attack an area"),Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,FVector(3500,0,16))<110.);
-            Next=B->Time+.32f;
+            Test.TestTrue(TEXT("Attack an area"),Every(ECombatOrder::Attack) && FVector::Dist2D(B->EditForTest().Units[0].Order.Anchor,FVector(3500,0,16))<110.);
+            Next=B->View().Time+.32f;
             break;
         }
         case 7:
-            CheckMarker(B->Units[0].Order.Anchor);
+            CheckMarker(B->EditForTest().Units[0].Order.Anchor);
             Shot(TEXT("AttackArea"));
-            Next=B->Time+.22f;
+            Next=B->View().Time+.22f;
             break;
         case 8:
-            Anchor=B->Units[10].Foot;
+            Anchor=B->EditForTest().Units[10].Foot;
             Click(At(Control::Soldier,10),true);
             Test.TestTrue(TEXT("Clicking a red label orders an area attack at the clicked location"),
-                Every(ECombatOrder::Attack) && FVector::Dist2D(B->Units[0].Order.Anchor,Anchor)<2.);
-            Anchor=B->Units[0].Order.Anchor;
-            Next=B->Time+.35f;
+                Every(ECombatOrder::Attack) && FVector::Dist2D(B->EditForTest().Units[0].Order.Anchor,Anchor)<2.);
+            Anchor=B->EditForTest().Units[0].Order.Anchor;
+            Next=B->View().Time+.35f;
             break;
         case 9:
-            CheckMarker(B->Units[0].Order.Anchor);
-            Test.TestTrue(TEXT("The attack marker stays on the ground"),B->Units[0].Order.Anchor==Anchor);
+            CheckMarker(B->EditForTest().Units[0].Order.Anchor);
+            Test.TestTrue(TEXT("The attack marker stays on the ground"),B->EditForTest().Units[0].Order.Anchor==Anchor);
             Shot(TEXT("Attack"));
-            Next=B->Time+.26f;
+            Next=B->View().Time+.26f;
             break;
         case 10:
         {
-            const auto Old=B->Units[0].Order;
+            const auto Old=B->EditForTest().Units[0].Order;
             Test.TestTrue(TEXT("Out of bounds order rejected"),
                 B->IssueOrder(0,State.Selected,ECombatOrder::Move,FVector(48811.,0,0))!=ECombatPlacement::Clear &&
-                B->Units[0].Order.Anchor==Old.Anchor && B->Units[0].Order.Slot==Old.Slot);
-            Test.TestTrue(TEXT("Area survives subsequent decisions"),Every(ECombatOrder::Attack) && B->Units[0].Order.Anchor==Anchor);
+                B->EditForTest().Units[0].Order.Anchor==Old.Anchor && B->EditForTest().Units[0].Order.Slot==Old.Slot);
+            Test.TestTrue(TEXT("Area survives subsequent decisions"),Every(ECombatOrder::Attack) && B->EditForTest().Units[0].Order.Anchor==Anchor);
             Click(At(Control::ReleaseOrder));
             Test.TestTrue(TEXT("AI control restored"),Every(ECombatOrder::Auto));
             Click(At(Control::MoveOrder));
@@ -227,6 +227,14 @@ public:
             Test.TestTrue(TEXT("Cancel placement"),!State.Targeting() && Every(ECombatOrder::Auto));
             Click(At(Control::Soldier,1));
             Test.TestTrue(TEXT("Switch to one member"),State.Selected==TArray<int32>{1});
+            Key(EKeys::LeftControl,IE_Pressed);
+            Click(At(Control::Soldier,1));
+            Key(EKeys::LeftControl,IE_Released,0);
+            TArray<int32> Peers;
+            for(const auto& F:B->View().Units)
+                if(F.Squad==B->View().Units[1].Squad && B->CanCommand(F.Id,0))Peers.Add(F.Id);
+            Test.TestTrue(TEXT("Ctrl selects active squad members, including non-contiguous IDs"),State.Selected==Peers);
+            Click(At(Control::Soldier,1));
             Key(EKeys::LeftShift,IE_Pressed);
             break;
         }
@@ -240,7 +248,7 @@ public:
             Key(EKeys::LeftShift,IE_Released,0);
             Click(At(Control::MoveOrder));
             Pointer(Project(FVector(-4210,0,16)),EKeys::LeftMouseButton,IE_Axis);
-            Next=B->Time+.15f;
+            Next=B->View().Time+.15f;
             break;
         }
         case 12:
@@ -251,10 +259,10 @@ public:
             const auto Expected=State.Preview;
             Click(Project(FVector(-4210,0,16)));
             Test.TestTrue(TEXT("Preview and issued order agree"),Expected.IsSet() &&
-                B->Units[1].Order.Anchor.Equals(*Expected,.1));
-            Test.TestTrue(TEXT("Button + ground issues single move"),B->Units[1].Order.Kind==ECombatOrder::Move && !B->Units[0].Order.Active());
+                B->EditForTest().Units[1].Order.Anchor.Equals(*Expected,.1));
+            Test.TestTrue(TEXT("Button + ground issues single move"),B->EditForTest().Units[1].Order.Kind==ECombatOrder::Move && !B->EditForTest().Units[0].Order.Active());
             Click(FVector2D(Size.X*.7,Size.Y*.78));
-            Test.TestTrue(TEXT("Deselect hides lines but preserves order"),State.Selected.IsEmpty() && B->Units[1].Order.Active());
+            Test.TestTrue(TEXT("Deselect hides lines but preserves order"),State.Selected.IsEmpty() && B->EditForTest().Units[1].Order.Active());
             break;
         }
         case 13:
@@ -281,11 +289,14 @@ public:
             Test.TestTrue(TEXT("No manual fire during deployment"),
                 !B->IssueRocketStrike(0,{3},FVector(3400.,0.,16.)).Valid());
             if(!B->IsDeploying())return true;
-            Test.TestTrue(TEXT("Clear street for rocket targeting"),
-                B->PlaceSoldier(3,FVector(-5600.,0.,16.),true)==ECombatPlacement::Clear);
+            Test.TestTrue(TEXT("Clear off-road firing position for rocket targeting"),
+                B->PlaceSoldier(3,FVector(-5600.,530.,0.),true)==ECombatPlacement::Clear);
+            // UI frame time must not choose the dispersion of the regression
+            // round. Replay the late click observed at simulation tick 29.
+            if(!RecordStrike)B->SetActorTickEnabled(false);
             Click(At(Control::Start));
             // Leave time for testing cancel and selection changes before release.
-            B->Units[3].NextThrow=30.f;
+            B->EditForTest().Units[3].NextThrow=30.f;
             break;
         }
         case 16:
@@ -299,9 +310,9 @@ public:
             Test.TestTrue(TEXT("Heavy has an RPG action"),Button.X>0);
             Click(Button);
             Test.TestTrue(TEXT("RPG button enters targeting"),State.TargetingRocket());
-            Click(Project(B->Units[3].Foot+FVector(600.,0.,0.)));
+            Click(Project(B->EditForTest().Units[3].Foot+FVector(600.,0.,0.)));
             Test.TestTrue(TEXT("Too close stays in targeting and spends nothing"),
-                State.TargetingRocket() && State.Rocket.Check==ERocketCheck::TooClose && !B->Units[3].Strike.Active());
+                State.TargetingRocket() && State.Rocket.Check==ERocketCheck::TooClose && !B->EditForTest().Units[3].Strike.Active());
             Click(Size*.5,true);
             Test.TestTrue(TEXT("Right click cancels designation without a move"),!State.Targeting() && Every(ECombatOrder::Auto));
             Click(Button);
@@ -312,66 +323,74 @@ public:
         case 18:
         {
             Test.AddInfo(FString::Printf(TEXT("Rocket preview check=%d %.1fm at %.2fs"),
-                int32(State.Rocket.Check),State.Rocket.Distance*.01,B->Time));
+                int32(State.Rocket.Check),State.Rocket.Distance*.01,B->View().Time));
             Test.TestTrue(TEXT("Target and projected shooter available before spending"),
                 State.Preview.IsSet() && State.Rocket.Shooter==3 && State.Rocket.Valid() &&
-                FVector::Dist2D(*State.Preview,FVector(3400.,0.,16.))<110. && B->Units[3].Kit.Rounds==8);
+                FVector::Dist2D(*State.Preview,FVector(3400.,0.,16.))<110. && B->EditForTest().Units[3].Kit.Rounds==8);
             Anchor=State.Preview.Get(FVector::ZeroVector);
             CheckMarker(State.Preview);
             Shot(TEXT("RocketReach"));
-            if(RecordStrike)Next=B->Time+.57f;
+            if(RecordStrike)Next=B->View().Time+.57f;
             break;
         }
         case 19:
+            if(!RecordStrike)for(int I=0;I<5;++I)B->StepSimulation();
             Click(Corner);
             Test.TestTrue(TEXT("Confirm stores the preview, leaves AI in control and closes the tool"),
-                !State.Targeting() && B->Units[3].Strike.Target==Anchor && Every(ECombatOrder::Auto));
-            Next=B->Time+.18f;
+                !State.Targeting() && B->EditForTest().Units[3].Strike.Target==Anchor && Every(ECombatOrder::Auto));
+            if(RecordStrike)Next=B->View().Time+.18f;
+            else for(int I=0;I<22;++I)B->StepSimulation();
             break;
         case 20:
             CheckMarker(Anchor);
             Test.TestTrue(TEXT("Pending task provides an explicit cancel action"),At(Control::CancelRocket).X>0);
             Click(At(Control::CancelRocket));
-            Test.TestTrue(TEXT("Cancel button clears only the pending rocket"),!B->Units[3].Strike.Active() && B->Units[3].Kit.Rounds==8);
+            Test.TestTrue(TEXT("Cancel button clears only the pending rocket"),!B->EditForTest().Units[3].Strike.Active() && B->EditForTest().Units[3].Kit.Rounds==8);
             break;
         case 21:
+            if(!RecordStrike)
+            {
+                for(int I=0;I<2;++I)B->StepSimulation();
+                Test.TestEqual(TEXT("Ground designation is independent of render speed"),B->View().SimFrame,29);
+            }
             Click(At(Control::RocketOrder));
             Click(Corner);
+            B->SetActorTickEnabled(true);
             Click(At(Control::Soldier,1));
             Test.TestTrue(TEXT("Selection changes do not cancel a confirmed task"),
-                State.Selected==TArray<int32>{1} && B->Units[3].Strike.Active());
+                State.Selected==TArray<int32>{1} && B->EditForTest().Units[3].Strike.Active());
             break;
         case 22:
             CheckMarker({});
             Test.TestTrue(TEXT("No rocket control for ordinary infantry"),
                 At(Control::RocketOrder).X<0 && At(Control::CancelRocket).X<0);
             Click(At(Control::Soldier,3));
-            Next=B->Time+.15f;
+            Next=B->View().Time+.15f;
             break;
         case 23:
             CheckMarker(Anchor);
             Shot(TEXT("RocketQueued"));
-            Next=B->Time+.1f;
+            Next=B->View().Time+.1f;
             break;
         case 24:
             // Let the actual combat simulation pick the first safe moment.
-            B->Units[3].NextThrow=0.f;
+            B->EditForTest().Units[3].NextThrow=0.f;
             break;
         case 25:
         {
-            const auto& Gunner=B->Units[3];
-            if(Gunner.Strike.Active() && B->Time<24.f && !B->bFinished)return false;
+            const auto& Gunner=B->EditForTest().Units[3];
+            if(Gunner.Strike.Active() && B->View().Time<24.f && !B->View().bFinished)return false;
             Test.AddInfo(FString::Printf(TEXT("Live strike: %s at %.2fs, last release %.2f, stock %d"),
-                Gunner.Label(),B->Time,Gunner.Strike.LastLaunch,Gunner.Kit.Rounds));
+                Gunner.Label(),B->View().Time,Gunner.Strike.LastLaunch,Gunner.Kit.Rounds));
             Test.TestTrue(TEXT("Gunner released one player rocket through the live character socket"),
                 Gunner.Strike.LastLaunch>0.f && Gunner.Kit.Rounds==7 && !Gunner.Strike.Active());
             Shot(TEXT("RocketLaunch"));
-            Next=B->Time+.65f;
+            Next=B->View().Time+.65f;
             break;
         }
         case 26:
             Shot(TEXT("RocketDone"));
-            Next=B->Time+(RecordStrike?1.25f:.12f);
+            Next=B->View().Time+(RecordStrike?1.25f:.12f);
             break;
         case 27:
             Key(EKeys::BackSpace,IE_Pressed);
@@ -383,7 +402,7 @@ public:
         case 29:
         {
             Test.TestTrue(TEXT("Redeploy clears the strike and replenishes the launcher"),
-                !B->Units[3].Strike.Active() && B->Units[3].Strike.LastLaunch<0 && B->Units[3].Kit.Rounds==8);
+                !B->EditForTest().Units[3].Strike.Active() && B->EditForTest().Units[3].Strike.LastLaunch<0 && B->EditForTest().Units[3].Kit.Rounds==8);
             B->RestoreDeployment();
             CheckMarker({});
             Test.TestTrue(TEXT("Round reset clears orders and gestures"),
@@ -394,15 +413,15 @@ public:
             if(!B->IsDeploying())return true;
             for(int32 Id=0;Id<3;++Id)
                 Test.TestTrue(TEXT("Move fixture deployment"),
-                    B->PlaceSoldier(Id,FVector(-5600.,(Id-1)*245.,16.),true)==ECombatPlacement::Clear);
+                    B->PlaceSoldier(Id,FVector(-5600.-Id*570.,530.,0.),true)==ECombatPlacement::Clear);
             B->StartEncounter();
-            for(auto& F:B->Units)
+            for(auto& F:B->EditForTest().Units)
             {
                 if(!F.Team)continue;
                 F.Health=0;
                 F.bDead=true;
             }
-            auto& Observer=B->Units[7];
+            auto& Observer=B->EditForTest().Units[7];
             Observer.Health=100;
             Observer.bDead=false;
             Observer.Foot=Observer.PreviousFoot=FVector(-296,-1800,41.);
@@ -410,19 +429,31 @@ public:
             Observer.StopUntil=200.f;
             Test.TestTrue(TEXT("Three-member order accepted"),
                 B->IssueOrder(0,{0,1,2},ECombatOrder::Move,FVector(-3800,0,16))==ECombatPlacement::Clear);
-            B->bFastForward=true;
-            for(int32 Tick=0;Tick<13*B->ClockHz;++Tick)B->StepSimulation();
+            B->SetFastForward(true);
+            for(int32 Id=0;Id<3;++Id)
+                Test.TestFalse(TEXT("Road order allocates an off-road slot"),B->SpectatorRoutes()->Road(B->View().Units[Id].Order.Slot));
+            for(int32 Tick=0;Tick<80*B->ClockHz;++Tick)
+            {
+                B->StepSimulation();
+                bool Arrived=true;
+                for(int Id:{0,1,2})
+                {
+                    const auto& Mover=B->View().Units[Id];
+                    Arrived&=Mover.Order.bArrived && Mover.AtCover() && !Mover.Moving();
+                }
+                if(Arrived)break;
+            }
             int32 AtPositions=0;
             for(int32 Id=0;Id<3;++Id)
             {
-                const auto& Unit=B->Units[Id];
+                const auto& Unit=B->EditForTest().Units[Id];
                 Test.AddInfo(FString::Printf(TEXT("Move %d: %.2fm from slot at %.1fs, travelled %.1fm, %s, active=%d"),
-                    Id,FVector::Dist2D(Unit.Foot,Unit.Order.Slot)*.01,B->Time,Unit.Travel*.01,Unit.Label(),Unit.Active()));
-                if(Unit.Active() && Unit.Order.bArrived && Unit.Order.Kind==ECombatOrder::Move &&
+                    Id,FVector::Dist2D(Unit.Foot,Unit.Order.Slot)*.01,B->View().Time,Unit.Travel*.01,Unit.Label(),Unit.Active()));
+                if(Unit.Active() && Unit.AtCover() && !Unit.Moving() && Unit.Order.bArrived && Unit.Order.Kind==ECombatOrder::Move &&
                     FVector::Dist2D(Unit.Foot,Unit.Order.Slot)<720.)++AtPositions;
             }
             Test.TestEqual(TEXT("Three soldiers reach their slots and guard the area"),AtPositions,3);
-            for(auto& Enemy:B->Units)
+            for(auto& Enemy:B->EditForTest().Units)
             {
                 if(Enemy.Team!=1)continue;
                 Enemy.Health=100;
@@ -430,17 +461,17 @@ public:
                 Enemy.StopUntil=0;
                 Enemy.Action=ECombatAction::Look;
             }
-            const auto Result=B->IssueOrder(0,{0,1,2},ECombatOrder::Attack,B->Zones[1].Center);
+            const auto Result=B->IssueOrder(0,{0,1,2},ECombatOrder::Attack,B->View().Zones[1].Center);
             Test.AddInfo(FString::Printf(TEXT("Monument attack order result=%d"),int32(Result)));
             Test.TestTrue(TEXT("Ground attack accepted after arrival"),Result==ECombatPlacement::Clear);
-            const float OrderStart=B->Time;
+            const float OrderStart=B->View().Time;
             for(int32 Tick=0;Tick<18*B->ClockHz;++Tick)B->StepSimulation();
             int32 Fighting=0;
             for(int32 Id=0;Id<3;++Id)
             {
-                const auto& Unit=B->Units[Id];
+                const auto& Unit=B->EditForTest().Units[Id];
                 Test.AddInfo(FString::Printf(TEXT("Attack %d: %.2fm remaining, %.2fs action=%s shots=%d order=%d target=%d active=%d"),
-                    Id,FVector::Dist2D(Unit.Foot,B->Zones[1].Center)*.01,B->Time-OrderStart,
+                    Id,FVector::Dist2D(Unit.Foot,B->View().Zones[1].Center)*.01,B->View().Time-OrderStart,
                     Unit.Label(),Unit.Shots,int32(Unit.Order.Kind),Unit.Target,Unit.Active()));
                 if(Unit.Active() && Unit.LastHelped<OrderStart)
                 {
@@ -451,11 +482,11 @@ public:
                 else Test.TestFalse(TEXT("Down casualty releases attack order"),Unit.Order.Active());
             }
             Test.TestTrue(TEXT("Attack group attacks, uses cover or advances"),Fighting>=2);
-            for(auto& Enemy:B->Units)if(Enemy.Team){Enemy.Health=0;Enemy.bDead=true;}
+            for(auto& Enemy:B->EditForTest().Units)if(Enemy.Team){Enemy.Health=0;Enemy.bDead=true;}
             B->StepSimulation();
-            Test.TestTrue(TEXT("Finish releases the order and rejects additional input"),B->bFinished &&
+            Test.TestTrue(TEXT("Finish releases the order and rejects additional input"),B->View().bFinished &&
                 Every(ECombatOrder::Auto) && B->IssueOrder(0,{0},ECombatOrder::Move,FVector::ZeroVector)!=ECombatPlacement::Clear);
-            B->bFastForward=false;
+            B->SetFastForward(false);
             Key(EKeys::BackSpace,IE_Pressed);
             Next=0;
             break;
@@ -502,10 +533,10 @@ public:
             Anchor=State.Preview.Get(FVector::ZeroVector);
             Test.AddInfo(FString::Printf(TEXT("Wall preview check=%d at %s normal %s gunner %s pixel %s"),
                 int32(State.Rocket.Check),*Anchor.ToString(),*State.Rocket.WallNormal.ToString(),
-                *B->Units[3].Foot.ToString(),*Corner.ToString()));
+                *B->EditForTest().Units[3].Foot.ToString(),*Corner.ToString()));
             Test.TestTrue(TEXT("Preview selects the visible second storey, without ground snapping"),
                 State.TargetingRocket() && State.Rocket.Valid() && State.Rocket.WallNormal.Y>.95 &&
-                Anchor.Equals(FVector(-648.,-1111.,545.),25.) && B->Units[3].Kit.Rounds==8);
+                Anchor.Equals(FVector(-648.,-1111.,545.),25.) && B->EditForTest().Units[3].Kit.Rounds==8);
             CheckMarker(State.Preview,State.Rocket.WallNormal);
             Shot(TEXT("WallReach"));
             ViewReady=W->GetTimeSeconds()+.14f;
@@ -516,29 +547,34 @@ public:
             Click(Corner);
             ViewReady=W->GetTimeSeconds()+(RecordWall?.48f:.15f);
             Test.TestTrue(TEXT("Click freezes the upper-storey wall point and leaves ordinary orders alone"),
-                !State.Targeting() && B->Units[3].Strike.OnWall() &&
-                B->Units[3].Strike.Target->Equals(Anchor,.1) && Every(ECombatOrder::Auto));
+                !State.Targeting() && B->EditForTest().Units[3].Strike.OnWall() &&
+                B->EditForTest().Units[3].Strike.Target->Equals(Anchor,.1) && Every(ECombatOrder::Auto));
             break;
         case 37:
             if(W->GetTimeSeconds()<ViewReady)return false;
-            CheckMarker(Anchor,B->Units[3].Strike.WallNormal);
+            CheckMarker(Anchor,B->EditForTest().Units[3].Strike.WallNormal);
             Shot(TEXT("WallQueued"));
             B->SetActorTickEnabled(true);
             break;
         case 38:
         {
-            const auto& Gunner=B->Units[3];
-            if(Gunner.Strike.Active() && B->Time<16.f && !B->bFinished)return false;
+            const auto& Gunner=B->EditForTest().Units[3];
+            // The gunner starts in an open square. Allow time to reach a
+            // real firing post, with the original upper-wall order intact.
+            if(Gunner.Strike.Active() && B->View().Time<42.f && !B->View().bFinished)return false;
+            Test.AddInfo(FString::Printf(TEXT("Launch check slot=%d pos=%s lane=%d covered=%d ready=%d action=%s"),
+                Gunner.Position.Slot,*Gunner.Foot.ToString(),int(Gunner.Strike.Lane),
+                Gunner.Position.Protects(*B->SpectatorRoutes(),Gunner.Foot,Anchor),Gunner.Position.bReady,Gunner.Label()));
             Test.TestTrue(TEXT("Single wall designation releases one rocket"),
                 Gunner.Strike.LastLaunch>0.f && Gunner.Kit.Rounds==7 && !Gunner.Strike.Active());
-            Next=B->Time+.36f;
+            Next=B->View().Time+.36f;
             break;
         }
         case 39:
         {
             CheckMarker({});
-            const auto* Impact=B->Blasts.FindByPredicate([&](const auto& Blast)
-                {return Blast.Kind==ECombatPayload::RPG && Blast.Born>=B->Units[3].Strike.LastLaunch;});
+            const auto* Impact=B->View().Blasts.FindByPredicate([&](const auto& Blast)
+                {return Blast.Kind==ECombatPayload::RPG && Blast.Born>=B->EditForTest().Units[3].Strike.LastLaunch;});
             if(Impact)Test.AddInfo(FString::Printf(TEXT("Wall impact %s normal %s"),*Impact->Origin.ToString(),*Impact->Normal.ToString()));
             // A sphere can clip a window reveal. Its normal is then oblique,
             // even though the contact is on the selected facade and floor.
@@ -547,7 +583,7 @@ public:
                 FMath::Abs(Impact->Origin.Z-Anchor.Z)<70.);
             Shot(TEXT("WallImpact"));
             if(!RecordWall)return true;
-            Next=B->Time+1.85f;
+            Next=B->View().Time+1.85f;
             break;
         }
         case 40:

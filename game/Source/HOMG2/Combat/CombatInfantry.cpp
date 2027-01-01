@@ -312,6 +312,14 @@ FVector ACombatInfantry::Muzzle() const
     return Gun->GetSocketLocation(TEXT("Muzzle"));
 }
 
+bool ACombatInfantry::VisibleWeapon(ECombatAction Action) const
+{
+    if(bRagdoll || IsHidden())return false;
+    if(Action==ECombatAction::Launch)return Launcher->IsVisible() && LoadedRocket->IsVisible();
+    if(Action==ECombatAction::ThrowFrag)return HandItem->IsVisible();
+    return bHeavyWeapon?LMG->IsVisible():Gun->IsVisible();
+}
+
 FVector ACombatInfantry::ReleasePoint(ECombatPayload Kind) const
 {
     return Kind==ECombatPayload::RPG ? LoadedRocket->GetComponentLocation()
@@ -333,18 +341,21 @@ void ACombatInfantry::Discharge(FVector End,int32 Variant,int32 BurstLength)
     Flash->SetIntensity(bHeavyWeapon?13500.f:9300.f);
     LightTime=.039f;
     bNewFlash=true;
-    // Each finite sound contains one transient per round, exactly 3600 samples
-    // apart. One audio voice per shooter avoids per-buffer timing jitter.
+    // The original recordings contain 3 to 5 rifle or 6 to 9 LMG shots at
+    // 75 ms intervals. For other timings start just before the last transient
+    // of a short recording and trigger it from each actual discharge.
     if (BurstLength==0 || !GetWorld()->GetFirstPlayerController())return;
     const auto& Samples=bHeavyWeapon?SupportReports:Reports;
-    const int32 Index=bHeavyWeapon?BurstLength-6:(BurstLength-3)*3+Variant;
+    const bool Single=BurstLength==1;
+    const int32 Index=Single?(bHeavyWeapon?0:Variant):bHeavyWeapon?BurstLength-6:(BurstLength-3)*3+Variant;
+    const float StartTime=Single?(bHeavyWeapon?5.f:2.f)*.075f-.005f:0.f;
     if(!Samples.IsValidIndex(Index) || !Samples[Index])return;
     FVector Eye; FRotator View;
     GetWorld()->GetFirstPlayerController()->GetPlayerViewPoint(Eye,View);
     const float Metres=FVector::Dist(Eye,Start)*.01;
     const float Volume=bHeavyWeapon?.50f:.54f;
     ReportVoice=UGameplayStatics::SpawnSoundAtLocation(this,Samples[Index],Start,FRotator::ZeroRotator,
-        Volume,1.f,0.f,RifleSpatial);
+        Volume,1.f,StartTime,RifleSpatial);
     static const bool Trace=FParse::Param(FCommandLine::Get(),TEXT("CombatAudio"));
     if(Trace)UE_LOG(LogTemp,Display,TEXT("RifleAudio %s %.3f %.1f oneshot=%d playing=%d"),
         *Samples[Index]->GetName(),Volume,Metres,Samples[Index]->IsOneShot(),ReportVoice.IsValid());
@@ -423,6 +434,16 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
                 Left.X,Left.Y,Left.Z-Root.Z,Right.X,Right.Y,Right.Z-Root.Z,Facing,P.Dressing,
                 Gripped,GauzeRoll->IsVisible(),Dressing->IsVisible(),FMath::PointDistToSegment(Roll,Elbow,Wrist),
                 FVector::Dist(Hand,Wrist),Dressing->GetRelativeScale3D().X);
+            if(P.Lift>.01f)
+            {
+                const auto Local=[this](FVector World){return GetActorTransform().InverseTransformPosition(World);};
+                const FVector Head=Local(Body->GetSocketLocation(TEXT("head")));
+                const FVector Tip=Local(Muzzle());
+                const FVector Grip=Local(Hand);
+                const FVector Palm=Local(Wrist);
+                UE_LOG(LogCombat,Display,TEXT("hand_pose %.3f %d lift=%.2f side=%.0f head=%.1f,%.1f,%.1f muzzle=%.1f,%.1f,%.1f grip=%.1f,%.1f,%.1f palm=%.1f,%.1f,%.1f"),
+                    T-Dt,F.Id,P.Lift,P.Side,Head.X,Head.Y,Head.Z,Tip.X,Tip.Y,Tip.Z,Grip.X,Grip.Y,Grip.Z,Palm.X,Palm.Y,Palm.Z);
+            }
         }
     }
 #endif
@@ -485,11 +506,7 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     }
     if (!Treating && (T-F.LastHelped>.85f || !Fallen.IsEmpty()))
     {
-        FVector Want=Delta.SizeSquared2D()>.01?Delta:F.Move;
-        if (!F.Moving() || F.Exposing() || Helping || F.Action==ECombatAction::Retract || F.Action==ECombatAction::Retreat)
-            Want=F.AimPoint-F.Foot;
-        if(Want.SizeSquared2D()>.01)
-            Facing=FMath::FixedTurn(Facing,float(Want.Rotation().Yaw),Dt*525.f);
+        Facing=F.Body.PreviousYaw+FMath::FindDeltaAngleDegrees(F.Body.PreviousYaw,F.Body.Yaw)*MotionAlpha;
         SetActorRotation(FRotator(0,Facing,0));
     }
     auto* Instance=Cast<UCombatRifleAnimation>(Body->GetAnimInstance());
@@ -511,6 +528,33 @@ void ACombatInfantry::Present(const FCombatFighter& F,float T,float Dt,float Mot
     Frame.Idle=Clips[RifleIdle];
     Frame.IdleTime=Cycle(T+.17f*F.Id,Frame.Idle);
     Frame.Crouch=F.Crouch;
+    Frame.Prone=F.Body.Prone;
+    Frame.Fold=F.Body.Fold;
+    Frame.Lean=F.Body.Lean;
+    Frame.Brace=F.Body.Brace;
+    Frame.Flinch=F.Body.Flinch;
+    Frame.Lift=F.Body.Lift;
+    if(F.Body.HandOnly())
+    {
+        Frame.Side=F.Body.LeanSide;
+        // Copy the attachment on the game thread. The animation worker
+        // can then solve both grips from the current sampled right wrist.
+        Frame.RifleInHand=Body->GetSocketTransform(TEXT("HandGrip_R"),RTS_Component)
+            .GetRelativeTransform(Body->GetSocketTransform(TEXT("hand_r"),RTS_Component));
+    }
+    Frame.Crawl=FMath::FInterpConstantTo(Frame.Crawl,F.Action==ECombatAction::Crawl && F.Moving()?1.f:0.f,Dt,5.f);
+    Frame.CrawlCycle=F.Body.CrawlCycle;
+    if(F.Action==ECombatAction::Crawl && F.Moving())
+    {
+        // Local Y is the barrel axis. The head and gun can stay on a threat
+        // while the body pulls sideways or slides back behind protection.
+        const auto Direction=Body->GetComponentTransform().InverseTransformVectorNoScale(F.Move).GetSafeNormal2D();
+        Frame.CrawlDirection=Frame.Crawl<.18f?Direction:FMath::VInterpTo(Frame.CrawlDirection,Direction,Dt,12.f);
+    }
+    Frame.Slope=F.Body.Slope;
+    Frame.Roll=F.Body.Roll;
+    Frame.Pitch=FMath::FInterpTo(Frame.Pitch,F.Exposing()?FMath::Clamp(float((F.AimPoint+FVector(0,0,124)-F.Muzzle()).Rotation().Pitch),-18.f,18.f):0.f,Dt,12.f);
+    Frame.bDiving=F.Action==ECombatAction::Dive;
     Frame.Dressing=Progress;
     if(Gait==INDEX_NONE)InitialPhase=FMath::Frac(F.Id*.381966f);
     UpdateStride(Frame,Delta,Dt);

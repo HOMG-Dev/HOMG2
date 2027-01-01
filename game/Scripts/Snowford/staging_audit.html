@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雪渡镇 · 逐镜工作台</title>
+<style>
+:root { color-scheme:dark; font:15px/1.55 "Microsoft YaHei",sans-serif; color:#e5edf2; background:#101519 }
+body { max-width:1430px; margin:0 auto; padding:18px 3vw }
+header,nav { display:flex; align-items:center; gap:.8em; flex-wrap:wrap }
+header { justify-content:space-between; margin-bottom:12px }
+h1 { font-size:21px; letter-spacing:.1em; margin:0 }
+h2 { font-size:15px; margin:0 0 .5em; color:#fabd74 }
+p { margin:.45em 0 }
+main { display:grid; grid-template-columns: minmax(0,2.35fr) minmax(305px,1fr); gap:16px }
+section { min-width:0 }
+aside { padding:16px; background:#1a2127; border-top:2px solid #688894; overflow-wrap:anywhere }
+aside div { padding-bottom:12px; margin-bottom:12px; border-bottom:1px solid #35454e }
+button,select { font:inherit; border:1px solid #45545b; background:#202a30; color:inherit; padding:.23em .72em; cursor:pointer }
+button:hover { background:#40505a }
+output,small { color:#a7bcc9 }
+strong { color:#76dbdb }
+nav { margin:10px 0 }
+#film { position:relative; display:grid; place-items:center; aspect-ratio:16/9; background:#06080a }
+img { width:100%; height:100%; object-fit:contain; position:absolute }
+input { width:100%; accent-color:#f7c478; margin:7px 0 }
+canvas { display:block; width:100%; height:150px; cursor:crosshair; background:#171e22 }
+#takes { max-height:230px; overflow:auto; display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr)); gap:.3em }
+#takes button { font-size:13px; text-align:left }
+#takes button.on { border-color:#f4bc73; color:#f4bc73 }
+#takes button.recovery::after { content:" 恢复"; color:#ee897e }
+#changes button,#routes button,#alerts button { margin:.2em; font-size:13px }
+#routes,#alerts { max-height:135px; overflow:auto }
+#changes .miss { color:#fc9989 }
+#detail { white-space:pre-line }
+@media(max-width:850px) {main{display:block} aside{margin-top:16px} }
+</style>
+<header><h1>雪渡镇 / 逐镜工作台</h1><output id="title"></output></header>
+<main>
+<section>
+<div id="film"><span id="empty">该帧没有实拍图，只显示读数</span><img id="picture" alt="实拍画面" hidden></div>
+<input type="range" id="seek" min="0" step="1" value="0" aria-label="实拍时间轴">
+<nav>
+<button id="back">上一镜</button><button id="play">播放</button><button id="next">下一镜</button>
+<select id="rate" aria-label="速度"><option value=".25">¼ 速</option><option value=".5">半速</option><option value="1" selected>原速</option></select>
+<output id="stamp"></output>
+</nav>
+<canvas id="plot" width="1500" height="275" aria-label="本镜的机身与视线曲线，单击跳转"></canvas>
+<p><strong>机身 m/s</strong>　<span style="color:#f4bc73">视线 °/s</span>　<span style="color:#e58079">红带为失构</span>　<small>本镜独立纵轴，点曲线逐帧定位</small></p>
+<div id="takes"></div>
+</section>
+<aside>
+<h2>这一拍</h2><div id="detail"></div>
+<h2>镜内显露与穿越</h2><div id="routes"></div>
+<h2>同次决策的其他选择</h2><div id="alternatives"></div>
+<h2>确认倒地 / 实际读到</h2><div id="changes"></div>
+<h2>审片提示</h2><div id="alerts"></div>
+<small>← → 逐帧，空格播放。画面按引擎帧号配对，缺图不借用邻帧。读数不是观众偏好或理解分。实拍文件需保留在原位置。</small>
+</aside>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+"use strict";
+const element = id => document.getElementById(id);
+const {summary,frames,beats}=JSON.parse(element("data").textContent);
+const terms={
+    none:"暂留现场",orient:"两翼与通路",approach:"接近",divide:"分流",counterflow:"相向运动",replace:"同地换人",
+    exchange:"交火两端",pause:"火力间隙",pressure:"多向承压",exposure:"掩护失效",risk:"落区风险",rescue:"接应拖救",
+    consequence:"真实后果",last:"最后一人",advance:"转移与接应",incoming:"来火与移动",continuity:"延续动作",
+    stay:"稳看动作",open:"展开关系",pass:"接力",watch:"目送",compare:"同地对照",answer:"交代后果",
+    hold:"原位",move:"镜内移动",cut:"直切",still:"守住参照",follow:"伴行",pan:"定点摇摄",slide:"横移显露",
+    arc:"短弧分层",height:"斜升展开",passage:"净空穿越",edge:"擦过前景",press:"靠近",release:"脱离与目送",
+    disabled:"禁用",rest:"原位观察",finish:"战斗结束",rifle:"步枪",frag:"破片雷",rpg:"火箭弹",duel:"交火",wound:"受击",down:"倒地",
+    world_anchor:"守住地标",landed:"落稳",committed:"按计划运动",settle_end:"原曲线收尾",stopped:"主体已停",
+    path_risk:"路径风险制动",blocked:"阻挡急停",handoff_lost:"接手者离开",guard_path:"逐段保护",
+    long_rest:"长时间等待",lost_action:"失去动作参照",missed_reveal:"未读清两端",rapid_recast:"短时换人",
+    low_texture:"低反差画面",interrupted_path:"运动中断",sweep:"前景扫过",spike:"画速峰值",cut_offset:"切点偏差",
+    near_runner:"人物经过机位附近",arrival:"先见一人再入画",separated:"原有两人分层",together:"两端同时可读",unread:"待复看",
+    unsubstantiated_result:"结果缺少连续画面证据",missing_result_figures:"缺少人物可辨读数",wait_dust:"等烟尘露出后果"
+};
+const label=key=>terms[key]||key;
+const person=id=>String(id)==="-1"?"—":"ID "+id;
+const sections = new Map();
+const buttons = new Map();
+const curve = element("plot");
+const brush = curve.getContext("2d");
+const seek = element("seek");
+let current=0, playing=false, base=0, origin=0, displayed=null, pending=0;
+element("title").textContent=summary.name+"　"+summary.takes+" 镜　"+summary.passed+" 次交接　"+summary.recovery+" 次安全恢复";
+seek.max=frames.length-1;
+frames.forEach((frame,index)=>{
+    if(!sections.has(frame[1])) sections.set(frame[1],[index,index]);
+    sections.get(frame[1])[1]=index;
+});
+function jump(index) {
+    stop();
+    show(Math.max(0,Math.min(frames.length-1,index)));
+}
+function addButton(parent,caption,index) {
+    const button=document.createElement("button");
+    button.textContent=caption;
+    button.onclick=()=>jump(index);
+    element(parent).append(button);
+    return button;
+}
+for(const shot of summary.shots) {
+    const button=addButton("takes","#"+shot.seq+" "+shot.start.toFixed(1)+"s · "+shot.card,sections.get(shot.seq)[0]);
+    if(shot.recovery) button.classList.add("recovery");
+    buttons.set(shot.seq,button);
+}
+for(const item of summary.results) {
+    const start=frames.findIndex(frame=>frame[0]>=item.t-1.25);
+    const button=addButton("changes",item.t.toFixed(2)+"s  "+label(item.payload)+"  "+item.fallen.join(",")+" / "+(item.seen.join(",")||"—"),start);
+    if(item.missed.length) button.classList.add("miss");
+    for(const read of item.reads||[]) {
+        const index=read.first===null?start:frames.findIndex(frame=>frame[0]>=read.first-.55);
+        const description=read.first===null?"未满 0.40 秒":read.first.toFixed(2)+"s 达标";
+        addButton("changes",person(read.unit)+" · "+description+" · 最长 "+read.longest.toFixed(2)+" s",index);
+    }
+}
+for(const item of summary.pending) {
+    const start=frames.findIndex(frame=>frame[0]>=item.t-1.25);
+    addButton("changes",item.t.toFixed(2)+"s  "+item.fallen.join(",")+" · 待结算",start);
+}
+for(const route of summary.stage_routes) {
+    if(!route.planned && !route.depth && !["passage","height","edge"].includes(route.form)) continue;
+    const at=route.frame;
+    const outcome=route.depth?" · 长焦 "+route.field.toFixed(1)+"° · 原两端连续 "+route.pair_longest.toFixed(2)+"s":route.planned?" · "+label(route.presentation):"";
+    addButton("routes","#"+route.seq+" "+label(route.form)+" "+route.t.toFixed(1)+"s"+outcome,at);
+}
+if(!element("routes").childElementCount) element("routes").textContent="无专项镜头";
+if(!element("changes").childElementCount) element("changes").textContent="没有已结算的倒地记录";
+function drawCurve(begin,end) {
+    const width=curve.width,height=curve.height;
+    const offset=index=>(index-begin)/Math.max(1,end-begin)*width;
+    brush.clearRect(0,0,width,height);
+    brush.fillStyle="#673a38";
+    for(let index=begin;index<=end;index++) if(frames[index][6]>0) brush.fillRect(offset(index),0,width/(end-begin+1)+1,height);
+    for(const [channel,colour] of [[4,"#76dbdb"],[5,"#f4bc73"]]) {
+        let peak=.01;
+        for(let index=begin;index<=end;index++) peak=Math.max(peak,frames[index][channel]);
+        brush.beginPath();
+        for(let index=begin;index<=end;index++) {
+            const level=height-8-(height-45)*Math.max(0,frames[index][channel])/peak;
+            brush.lineTo(offset(index),level);
+        }
+        brush.strokeStyle=colour;
+        brush.lineWidth=3;
+        brush.stroke();
+    }
+    brush.fillStyle="#e6f2fa";
+    brush.fillRect(offset(current),0,2,height);
+    brush.font="23px monospace";
+    brush.fillText("+"+(frames[current][24]-frames[begin][24]).toFixed(2)+"s",14,26);
+    brush.fillText((frames[end][24]-frames[begin][24]).toFixed(2)+"s",width-145,26);
+}
+function show(index) {
+    current=index;
+    seek.value=index;
+    const [time,seq,id,event,speed,turn,lost,reason,from,to,passed,body,gaze,url,load,overlap,via,source,target,
+           lightFrom,lightTo,plumes,figures,inWake,playback,engineFrame]=frames[index];
+    const beat=beats[id];
+    const picture=element("picture");
+    element("empty").hidden=!!url;
+    picture.hidden=!url;
+    if(url) picture.src=url;
+    const metric=value=>value<0?"—":value.toFixed(2);
+    element("stamp").textContent="战斗 "+time.toFixed(3)+" s　回放 "+playback.toFixed(3)+" s　#"+seq+"　"+metric(speed)+" m/s　"+metric(turn)+" °/s";
+    if(seq!==displayed) {
+        if(displayed!==null) buttons.get(displayed).classList.remove("on");
+        buttons.get(seq).classList.add("on");
+        displayed=seq;
+    }
+    drawCurve(...sections.get(seq));
+    const text=[label(event)+" · "+label(reason)+"　失构 "+lost.toFixed(2)+" s　帧 "+engineFrame];
+    if(beat) {
+        text.push("拍 "+id+" · L"+beat.level+" · "+label(beat.kind)+" / "+label(beat.order),
+                  label(beat.choice)+" · "+label(beat.form)+"　"+person(beat.first)+" → "+person(beat.second),
+                  "起端 "+from+"　接端 "+to,
+                  "机身 "+Math.round(body*100)+"%　视线 "+Math.round(gaze*100)+"%　"+(passed==="1"?"已交接":"未交接"),
+                  "持续 "+source.toFixed(2)+" / "+target.toFixed(2)+" 秒 · 同框 "+overlap.toFixed(2)+" 秒",
+                  "负担 "+load.toFixed(2)+(via?" · 经地标交接":"")+(beat.echo==="1"?" · 回访":""),
+                  "证据 "+beat.proof,
+                  "守住 "+beat.still+" / 调度 "+beat.merit);
+        if(beat.reveal==="1") text.push("预计显露 +"+beat.reveal_at+" s"+(beat.natural==="1"?" · 现场变化":""));
+        if(beat.depth==="1") text.push("长焦纵深 · 视场 "+beat.field+"°");
+        if(plumes) text.push("爆尘 "+plumes+" 团 · 估算透射 "+metric(lightFrom)+" / "+metric(lightTo));
+        if(inWake) text.push("机位在火箭尾迹内 · 不累计人物与受击证据");
+        if(figures?.length) text.push("本帧可辨轮廓（非受击判定） "+figures.join(" / "));
+    }
+    element("detail").textContent=text.join("\n");
+    const other=element("alternatives");
+    other.replaceChildren();
+    for(const plan of beat?.alternatives||[]) {
+        const line=document.createElement("p");
+        line.textContent=[label(plan.event),person(plan.primary)+" → "+person(plan.secondary),label(plan.choice),
+                          plan.score,plan.reject==="none"?"通过未选":label(plan.reject)].join(" · ");
+        other.append(line);
+    }
+    if(!other.childElementCount) other.textContent="此拍没有其他记录";
+    const items=[...summary.failures,...summary.warnings].filter(item=>Number(item.seq??item.sequence)===seq);
+    element("alerts").replaceChildren();
+    for(const item of items) {
+        const time=Number(item.t??frames[sections.get(seq)[0]][0]);
+        addButton("alerts",time.toFixed(2)+"s "+label(item.kind),frames.findIndex(frame=>frame[0]>=time));
+    }
+    if(!items.length) element("alerts").textContent="本镜未触发告警";
+}
+function stop() {
+    cancelAnimationFrame(pending);
+    playing=false;
+    element("play").textContent="播放";
+}
+function step(now) {
+    if(!playing) return;
+    const nextTime=origin+(now-base)*Number(element("rate").value)/1000;
+    let index=current;
+    while(index+1<frames.length && frames[index+1][24]<=nextTime) index++;
+    if(index!==current) show(index);
+    if(current===frames.length-1) stop();
+    else pending=requestAnimationFrame(step);
+}
+element("play").onclick=()=>{
+    if(playing) return stop();
+    if(current===frames.length-1) show(0);
+    playing=true;
+    element("play").textContent="暂停";
+    base=performance.now();
+    origin=frames[current][24];
+    pending=requestAnimationFrame(step);
+};
+element("rate").onchange=()=>{base=performance.now();origin=frames[current][24]};
+element("picture").onerror=()=>{element("picture").hidden=true;element("empty").hidden=false};
+element("back").onclick=()=>jump(sections.get(frames[Math.max(0,sections.get(frames[current][1])[0]-1)][1])[0]);
+element("next").onclick=()=>{
+    const next=sections.get(frames[current][1])[1]+1;
+    if(next<frames.length) jump(next);
+};
+seek.oninput=()=>jump(Number(seek.value));
+curve.onclick=event=>{
+    const [begin,end]=sections.get(frames[current][1]);
+    jump(Math.round(begin+(end-begin)*event.offsetX/curve.clientWidth));
+};
+document.addEventListener("keydown",event=>{
+    if(["ArrowRight","ArrowLeft"," "].includes(event.key)) event.preventDefault();
+    if(event.key==="ArrowRight") jump(current+1);
+    if(event.key==="ArrowLeft") jump(current-1);
+    if(event.key===" ") element("play").click();
+});
+const offset=Number(globalThis.location?.hash?.match(/^#t=([\d.]+)$/)?.[1]);
+const start=Number.isFinite(offset)?frames.findIndex(frame=>frame[0]>=offset):frames.findIndex(frame=>frame[13]);
+show(Math.max(0,start));
+</script>
+</html>

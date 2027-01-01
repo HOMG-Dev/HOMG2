@@ -1,0 +1,20 @@
+// The 4x4 atlas stores soft, torn and residual masks in RGB.
+#if !PIXELSHADER
+return 0.;
+#else
+float key=floor(CellId+.5);
+float layer=floor(key/16.);
+float tile=key-layer*16.;
+float2 atlas=(float2(fmod(tile,4.),floor(tile/4.))+clamp(UV,.005,.995))*.25;
+float3 mask=PuffAtlas.Sample(PuffAtlasSampler,atlas).rgb;
+float density=layer>3.5?mask.b:layer==1.?mask.r:mask.g;
+float alpha=density*Coverage*clamp(Tone,.4,1.)*smoothstep(0.,layer==3.?30.:60.,OpaqueZ-PixelZ);
+clip(alpha-.001);
+float3 tint=layer==6.?float3(.4,.375,.35):
+            layer==0.?float3(.324,.289,.236):
+            layer==1.?float3(.236,.210,.172):
+            layer==2.?float3(.340,.303,.248):
+            layer==3.?float3(.390,.348,.284):float3(.166,.148,.121);
+float3 rgb=pow(tint,1.85)*lerp(.84,1.15,Tone)+float3(1.,.46,.11)*Glow;
+return float4(rgb,alpha);
+#endif

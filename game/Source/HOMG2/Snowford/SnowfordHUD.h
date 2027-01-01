@@ -32,4 +32,5 @@ private:
     void DrawRocketReach(class ASnowfordController& PC,class ACombatBattleSimulation& Battle,float Scale);
     void DrawOrderLines(class ASnowfordController& PC,class ACombatBattleSimulation& Battle,TArray<FBox2D>& Reserved);
     void DrawOrderControls(class ASnowfordController& PC,class ACombatBattleSimulation& Battle);
+    void DrawLocator(const ASnowfordController& PC,const ACombatBattleSimulation& Battle,TArray<FBox2D>& Reserved);
 };

@@ -30,7 +30,11 @@ public class HOMG2 : ModuleRules
 
 		if (Target.bBuildEditor)
 		{
-			PrivateDependencyModuleNames.Add("UnrealEd"); // Editor-only PIE tests and opt-in captures
+			PrivateDependencyModuleNames.AddRange(new string[] {
+				"UnrealEd",
+				"MovieSceneCapture",
+				"ImageWriteQueue"
+			}); // Editor-only PIE tests and opt-in captures
 		}
 
 		PublicIncludePaths.AddRange(new string[] {

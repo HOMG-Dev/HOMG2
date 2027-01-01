@@ -34,6 +34,7 @@ public:
     void StopReport();
     FVector Muzzle() const;
     FVector ReleasePoint(ECombatPayload Kind) const;
+    bool VisibleWeapon(ECombatAction Action) const;
     void ConfigureReports(const TArray<USoundBase*>& InReports);
     void Present(const FCombatFighter& Unit,float Time,float Delta,float MotionAlpha);
     bool IsRagdoll() const { return bRagdoll; }

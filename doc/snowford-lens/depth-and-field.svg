@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1216" height="608" viewBox="0 0 1216 608" role="img" aria-labelledby="title desc">
+  <title id="title">保持近兵大小不变，改变机位与水平视场</title>
+  <desc id="desc">两名身高一米七的抽象站姿标尺，前后深度差一百五十二点九米。保持前者占画高三成。水平视场六十八度时远者高约十个原始像素；后退并收窄到二十四度时，约二十九个像素。标尺按比例绘制，辅助圆圈不代表人物面积。</desc>
+  <defs>
+    <g id="person">
+      <path fill="currentColor" d="M-7 0h14l3 8-3 10H-7l-3-10zM-9 20H9l8 3 3 35-6 2-4-26-1 25 5 41H6L0 67l-6 33h-8l5-41-1-25-4 26-6-2 3-35z"/>
+    </g>
+    <g id="field">
+      <rect width="540" height="303.75" fill="#cadde5"/>
+      <path d="M0 88l61-24 70 25 65-16 46 13 67-14 69 23 59-24 103 22v40H0z" fill="#9bb2bd"/>
+      <path d="M0 130h540v174H0z" fill="#e9eff0"/>
+      <path d="M0 130h540" stroke="#6a838c" stroke-width="1"/>
+      <path d="M270 130L0 271v32.75h540V271Z" fill="#b1c3cc"/>
+      <path d="M270 130L17 304m253-174 253 174" fill="none" stroke="#d5e3e5" stroke-width="2"/>
+      <path d="M126 207h106l25 3H116z" fill="#8199a8"/>
+      <use xlink:href="#person" color="#165c86" transform="translate(178.875 116.607) scale(.91125)"/>
+      <path d="M137 116.6h11m-6 0v91.1m-5 0h11" stroke="#143b50" stroke-width="1.7" fill="none"/>
+      <text x="129" y="169" font-size="18" text-anchor="end" fill="#143b50">216 px</text>
+    </g>
+  </defs>
+  <rect width="1216" height="608" rx="14" fill="#10202c"/>
+  <g font-family="Microsoft YaHei, PingFang SC, sans-serif" fill="#e8f2f4">
+    <text x="40" y="53" font-size="29" font-weight="bold">人物一样大，身后的战场却不同</text>
+    <text x="1176" y="51" font-size="19" text-anchor="end" fill="#b1c9d1">针孔投影示意　/　按 1280 × 720 视口标注</text>
+    <g transform="translate(40 77)">
+      <text y="24" font-size="22" fill="#88ddcd">近机位　7.47 m　 /　水平视场 68°</text>
+      <g transform="translate(0 48)">
+        <use xlink:href="#field"/>
+        <use xlink:href="#person" color="#a33024" transform="translate(304.94 129.38) scale(.04243)"/>
+        <path d="M317 119l39-40h55" fill="none" stroke="#933727" stroke-width="1.5"/>
+        <circle cx="304.94" cy="131.5" r="16" fill="none" stroke="#a34434" stroke-width="1.5"/>
+        <text x="356" y="69" fill="#702d20" font-size="22" font-weight="bold">约 10 px</text>
+      </g>
+      <text y="392" font-size="21">近处有临场感，远处更像一个方向。</text>
+    </g>
+    <g transform="translate(636 77)">
+      <text y="24" font-size="22" fill="#f2c38c">退后重构图　23.70 m　 /　水平视场 24°</text>
+      <g transform="translate(0 48)">
+        <use xlink:href="#field"/>
+        <use xlink:href="#person" color="#a33024" transform="translate(370.7 128.20) scale(.12226)"/>
+        <path d="M383 122l33-43h62" fill="none" stroke="#933727" stroke-width="1.5"/>
+        <circle cx="370.7" cy="134.3" r="17" fill="none" stroke="#a34434" stroke-width="1.5"/>
+        <text x="415" y="69" fill="#702d20" font-size="22" font-weight="bold">约 29 px</text>
+      </g>
+      <text y="392" font-size="21">远处更好找，代价是需要有退机位的空间。</text>
+    </g>
+    <path d="M40 497H1176" stroke="#425974"/>
+    <g fill="#bed0d9" font-size="19">
+      <text x="40" y="538">近、远标尺都高 1.70 m，沿视轴相隔 152.9 m。近者都占画高 30%，圈只标位置，不放大人物。</text>
+      <text x="40" y="575">这是两个备选机位，不是让镜头在战斗中边退边变焦。只改变视场而不移动相机，不会改变近远大小比。</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1216" height="928" viewBox="0 0 1216 928" role="img" aria-labelledby="title desc">
+  <title id="title">雪渡镇：三种不靠频繁切镜的信息交接</title>
+  <desc id="desc">每行是同一机位的起、中、落三幅示意图。第一行向右短移使远处的红兵从柱后显露。第二行跟住近处蓝兵后停车，让第二个蓝兵占据中心。第三行从墙后抬升，使过街路线和对方同时出现。</desc>
+  <defs>
+    <clipPath id="frame"><rect width="360" height="202.5"/></clipPath>
+    <g id="pine">
+      <path d="M-2 0h4v-36h-4z" fill="#526877"/>
+      <path d="M0-89l-16 38h6l-12 23h8L-26-6h52L14-28h8L10-51h6z" fill="#4f6872"/>
+      <path d="M0-89l-16 38 17-9 15 9zM-10-49l-12 21 22-10 22 10-12-21-11 3zM-14-25L-26-6l25-11 27 11-12-19-15 5z" fill="#e2edef"/>
+    </g>
+    <g id="house">
+      <path d="M0 0v-57h86V0z" fill="#79909a"/>
+      <path d="M86-57l17-16v63L86 0z" fill="#486475"/>
+      <path d="M-4-58l12-21h91l-11 21z" fill="#f3f6f4"/>
+      <path d="M18-73v-11h6v11M-3-58h90v4H-3z" fill="#384e5b"/>
+      <path d="M9-42h14v24H9zm26 0h14v24H35zm26 0h14v24H61z" fill="#364c59" stroke="#e9f0eb" stroke-width="2"/>
+    </g>
+    <g id="road">
+      <rect x="-90" width="540" height="205" fill="#e4eff0"/>
+      <path fill="#b5ccd6" d="M-90 0h540v78H-90z"/>
+      <path fill="#90abb8" d="M-90 34L25 5l56 27 45-14 45 15 47-20 43 19 44-21 109 26v50H-90z"/>
+      <path fill="#cfdde4" d="M102 30l24-12 23 9-22-3zM186 27l32-14 19 9-16-2zM260 32l45-21 36 13-34-5z"/>
+      <path fill="#a5b9c4" d="M170 70h23l98 134H47zM-90 95h540v13H-90z"/>
+      <path stroke="#d5e0e3" stroke-width="3" d="M176 74L91 204m96-130 69 130"/>
+      <path fill="#edf3f1" d="M139 112h11l-5 7h-12zm18 0h11l-2 7h-12zm18 0h11l1 7h-12zm18 0h11l4 7h-12zm18 0h11l6 7h-12z"/>
+      <use xlink:href="#house" transform="translate(85 76) scale(.63)"/>
+      <use xlink:href="#house" transform="translate(275 76) scale(-.64 .64)"/>
+      <use xlink:href="#pine" transform="translate(154 82) scale(.55)"/>
+      <use xlink:href="#pine" transform="translate(206 83) scale(.63)"/>
+      <use xlink:href="#house" transform="translate(-20 110) scale(1.22)"/>
+      <use xlink:href="#house" transform="translate(383 104) scale(-1.15 1.15)"/>
+      <use xlink:href="#pine" transform="translate(110 104) scale(1.3)"/>
+      <use xlink:href="#pine" transform="translate(288 106) scale(1.4)"/>
+      <path d="M130 89V22m-10 9h22m-3 0q-39 4-105-40m96 39q12 9 27 22v28" fill="none" stroke="#3e5866" stroke-width="2"/>
+    </g>
+    <g id="soldier">
+      <path fill="#7896a6" d="M-15 0l18-5 39 1-20 5z"/>
+      <path d="M-7-52l-4 26-6 24h9l9-23 5-20 10 20-2 23h9l2-28L9-54z" fill="#243e51"/>
+      <path d="M-6-50l1 24-7 18m17-37 14 17-2 21" fill="none" stroke="currentColor" stroke-width="7"/>
+      <path d="M-13-85l17-4 10 11-3 31-22 4-4-28z" fill="currentColor" stroke="#253e4c" stroke-width="2"/>
+      <path d="M-14-83l-8 2v24l10 2 4-26" fill="#2b4450"/>
+      <path d="M2-84l-4-12 4-8 13 6-1 12z" fill="#21384a"/>
+      <path d="M-5-93q1-17 16-12l8 10z" fill="currentColor"/>
+      <path d="M0-80l9 15 18-12" stroke="#193347" stroke-width="9" fill="none"/>
+      <path d="M-1-81L9-67l15-10" stroke="currentColor" stroke-width="6" fill="none"/>
+      <path d="M4-85l30 1v5H4zm19-4h9v4h-9zm-6 8 4 10h4l-3-10zM33-83h21v2H33z" fill="#102435"/>
+    </g>
+    <g id="wall">
+      <path d="M0 0h180v140H0z" fill="#506879"/>
+      <path d="M0 20h180M0 40h180M0 60h180M0 80h180M0 100h180M40 0v20m65 0V0M15 20v20m60 0V20m60 0v20M40 40v20m65 0V40M15 60v20m60 0V60m60 0v20" fill="none" stroke="#3c5262" stroke-width="1.5"/>
+      <path d="M-2-5h184v6H-2z" fill="#f4f8f6"/>
+    </g>
+    <g id="post">
+      <path d="M0 0h48v205H0z" fill="#364e60"/>
+      <path d="M40 0h8v205h-8z" fill="#63818e"/>
+      <path d="M0 51h48v5H0zM0 60h48v5H0z" fill="#193348"/>
+    </g>
+    <g id="threat" color="#c74b31">
+      <use xlink:href="#soldier" transform="translate(274 103) scale(-.4 .4)"/>
+      <use xlink:href="#wall" transform="translate(281 86) scale(.46 .19)"/>
+    </g>
+  </defs>
+  <rect width="1216" height="928" rx="14" fill="#10202c"/>
+  <g font-family="Microsoft YaHei, PingFang SC, sans-serif" fill="#eaf3f4">
+    <text x="40" y="49" font-size="29" font-weight="bold">雪渡镇　同一镜头里的三拍</text>
+    <text x="1176" y="48" text-anchor="end" font-size="20" fill="#b2cbd6">概念分镜　/　每行从左向右读</text>
+    <g font-size="20">
+      <text x="40" y="93" fill="#f2c38c">A　先看准备探身的蓝兵</text>
+      <text x="428" y="93">机位右移，近柱向左滑</text>
+      <text x="816" y="93">红兵显露，停下来读两端</text>
+      <text x="40" y="367" fill="#f2c38c">B　和近处的人同速</text>
+      <text x="428" y="367">摄影机先减速，人继续向右</text>
+      <text x="816" y="367">让第二个人接走视线</text>
+      <text x="40" y="641" fill="#f2c38c">C　从墙边的人开始</text>
+      <text x="428" y="641">升过墙沿，同时往下看</text>
+      <text x="816" y="641">路口与两端同框，停止上升</text>
+    </g>
+    <text x="40" y="903" font-size="19" fill="#a8c3cf">三种不同的停机理由：看见对手，交给同伴，看懂战线。人物动作由战斗产生，摄影机不指挥演员。</text>
+  </g>
+  <g color="#146eaa">
+    <g transform="translate(40 111)" clip-path="url(#frame)">
+      <use xlink:href="#road"/><use xlink:href="#threat"/>
+      <use xlink:href="#wall" transform="translate(-24 126) scale(.89 .68)"/>
+      <use xlink:href="#soldier" transform="translate(116 187) scale(1 .76)"/>
+      <use xlink:href="#post" x="235"/>
+    </g>
+    <g transform="translate(428 111)" clip-path="url(#frame)">
+      <use xlink:href="#road" x="-6"/><use xlink:href="#threat" x="-6"/>
+      <use xlink:href="#wall" transform="translate(-45 126) scale(.89 .68)"/>
+      <use xlink:href="#soldier" transform="translate(91 187) scale(1 1.1)"/>
+      <use xlink:href="#post" x="197"/>
+    </g>
+    <g transform="translate(816 111)" clip-path="url(#frame)">
+      <use xlink:href="#road" x="-10"/><use xlink:href="#threat" x="-10"/>
+      <use xlink:href="#wall" transform="translate(-56 126) scale(.89 .68)"/>
+      <use xlink:href="#soldier" transform="translate(79 187) scale(1 1.1)"/>
+      <use xlink:href="#post" x="169"/>
+    </g>
+    <g transform="translate(40 385)" clip-path="url(#frame)">
+      <use xlink:href="#road" x="45"/>
+      <use xlink:href="#wall" transform="translate(-26 87) scale(.61 .27)"/>
+      <use xlink:href="#wall" transform="translate(-12 125) scale(.89 .5)"/>
+      <use xlink:href="#soldier" transform="translate(145 185) scale(1.08)"/>
+    </g>
+    <g transform="translate(428 385)" clip-path="url(#frame)">
+      <use xlink:href="#road"/>
+      <use xlink:href="#soldier" transform="translate(69 125) scale(.53)"/>
+      <use xlink:href="#wall" transform="translate(-61 87) scale(.61 .27)"/>
+      <use xlink:href="#wall" transform="translate(-102 125) scale(.89 .5)"/>
+      <use xlink:href="#wall" transform="translate(320 131) scale(.8 .55)"/>
+      <use xlink:href="#soldier" transform="translate(178 185) scale(1.08)"/>
+    </g>
+    <g transform="translate(816 385)" clip-path="url(#frame)">
+      <use xlink:href="#road"/>
+      <use xlink:href="#soldier" transform="translate(184 125) scale(.53)"/>
+      <use xlink:href="#wall" transform="translate(-61 87) scale(.61 .27)"/>
+      <use xlink:href="#wall" transform="translate(-102 125) scale(.89 .5)"/>
+      <use xlink:href="#soldier" transform="translate(305 185) scale(1 .74)"/>
+      <use xlink:href="#wall" transform="translate(320 131) scale(.8 .55)"/>
+    </g>
+    <g transform="translate(40 659)" clip-path="url(#frame)">
+      <use xlink:href="#road"/>
+      <use xlink:href="#wall" transform="translate(-41 105) scale(.68 .36)"/>
+      <use xlink:href="#soldier" transform="translate(102 155) scale(.55 .42)"/>
+      <use xlink:href="#wall" transform="translate(145 49) scale(1.4 1.2)"/>
+    </g>
+    <g transform="translate(428 659)" clip-path="url(#frame)">
+      <use xlink:href="#road" y="-10"/>
+      <use xlink:href="#threat" transform="translate(12 -5) scale(.9)"/>
+      <use xlink:href="#wall" transform="translate(-41 119) scale(.68 .36)"/>
+      <use xlink:href="#soldier" transform="translate(102 169) scale(.55)"/>
+      <use xlink:href="#soldier" transform="translate(171 122) scale(.42)"/>
+      <use xlink:href="#wall" transform="translate(145 108) scale(1.4 .9)"/>
+    </g>
+    <g transform="translate(816 659)" clip-path="url(#frame)">
+      <use xlink:href="#road" transform="translate(0 -42) scale(1 1.25)"/>
+      <use xlink:href="#threat" transform="translate(12 -17) scale(.9)"/>
+      <use xlink:href="#wall" transform="translate(-41 130) scale(.68 .36)"/>
+      <use xlink:href="#soldier" transform="translate(102 180) scale(.55)"/>
+      <use xlink:href="#soldier" transform="translate(202 124) scale(.42)"/>
+      <use xlink:href="#wall" transform="translate(145 148) scale(1.4 .75)"/>
+    </g>
+  </g>
+</svg>

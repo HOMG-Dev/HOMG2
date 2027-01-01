@@ -9,8 +9,9 @@
 | 任务 | 从这里开始 |
 | --- | --- |
 | 默认关卡与启动 | [DefaultEngine.ini](game/Config/DefaultEngine.ini) 的 `EditorStartupMap` 和 `GameDefaultMap`。雪渡关卡覆盖全局菜单模式，实际入口为 [SnowfordMode.cpp](game/Source/HOMG2/Snowford/SnowfordMode.cpp)。打包地图清单在 [DefaultGame.ini](game/Config/DefaultGame.ini) |
+| 单兵决策、感知、多班协同、车辆与姿态 | [AI 说明](doc/TacticalAI.md) 及 [AI](game/Source/HOMG2/AI/) 目录。普通枪弹与压制见 [CombatFire.cpp](game/Source/HOMG2/Combat/CombatFire.cpp) |
 | 兵种、状态、指挥、战斗时钟 | [Combat](game/Source/HOMG2/Combat/) 中的 `CombatTypes.h`、`CombatOrdnance.h`、`CombatBattle.cpp`。共用规则留在这里 |
-| 寻路、掩体、救援、运动与角色 | `CombatMovement.cpp`、`CombatSearch.cpp`、`CombatRescue.cpp`、`CombatInfantry.cpp`、`CombatRifleAnimation.cpp`。地图查询接口在 `CombatRouteProvider.h` |
+| 寻路、掩体、救援、运动与角色 | `CombatMovement.cpp`、[小队任务](game/Source/HOMG2/AI/SquadCommand.cpp)、`CombatRescue.cpp`、`CombatInfantry.cpp`、`CombatRifleAnimation.cpp`。地图查询接口在 `CombatRouteProvider.h` |
 | 战前拖放、框选、目标圈、行动栏、观察相机 | [Snowford](game/Source/HOMG2/Snowford/) 中的 `SnowfordDeployment*`、`SnowfordOrders*`、`SnowfordOrderHUD.cpp`、`SnowfordHUD.cpp`、`SnowfordCamera.h`。规则端查 `CombatDeployment.cpp`、`CombatOrders.cpp`、`CombatRocketOrders.cpp` |
 | 场景摆放、碰撞、道路与建筑 | `SnowfordBattle.cpp` 和 `SnowfordRoutes.cpp`。关卡及资产在 [Content/Maps/Snowford](game/Content/Maps/Snowford/)，地图制作入口在 [Scripts/Snowford](game/Scripts/Snowford/) 与 [SnowfordEditor](game/Source/SnowfordEditor/) |
 | 弹体、爆炸、声音与破坏 | `CombatOrdnance.cpp`、`CombatProjectile.cpp`、`CombatEffectsComponent.cpp`、`CombatAcoustics.cpp`、`CombatGround.cpp`、`CombatDestruction.cpp` 及同目录的 `.inl`。体积烟查 [HOMG2Volumes](game/Source/HOMG2Volumes/) 和 [ImpactGas.usf](game/Shaders/Combat/ImpactGas.usf) |

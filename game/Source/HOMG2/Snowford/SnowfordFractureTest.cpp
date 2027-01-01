@@ -44,15 +44,15 @@ bool ACombatBattleSimulation::RunFractureTest()
         if(!Pass){++Failures;UE_LOG(LogCombat,Error,TEXT("fracture_test failed %s"),Label);}
     };
     auto& Map=RoutesRef();
-    bFastForward=true;
+    State.bFastForward=true;
     const int Nodes=Map.Nodes.Num(),Slots=Map.Cover.Num();
     auto Impact=[&](FVector P,EP Payload)
     {
-        Time+=2.6f;
+        State.Time+=2.6f;
         FCombatThrow Throw;
         Throw.Position=P;Throw.Owner=0;Throw.Kind=Payload;Throw.ImpactNormal=FVector(0,1,0);
         Detonate(Throw);
-        Destruction->Animate(Time+3.f);
+        Destruction->Animate(State.Time+3.f);
     };
     FVector A,B,Hit;
     const bool WoodFound=FindWood(GetWorld(),Map,A,B,Hit);
@@ -120,10 +120,10 @@ bool ACombatBattleSimulation::RunFractureTest()
         const FVector P=TreeHit.ImpactPoint;
         Impact(P,EP::Frag);
         Verify(!Map.Sees(A,B),TEXT("grenade leaves trunk standing"));
-        Units[0].Position.Slot=Tree;Units[0].Position.Hide=C.Foot;Units[0].bSheltered=true;
+        State.Units[0].Position.Slot=Tree;State.Units[0].Position.Hide=C.Foot;State.Units[0].bSheltered=true;
         Impact(P,EP::RPG);
         Verify(Map.Sees(A,B),TEXT("felled tree releases standing line of fire"));
-        Verify(!Units[0].Position.Valid() && !Units[0].bSheltered,TEXT("release lost cover reservation"));
+        Verify(!State.Units[0].Position.Valid() && !State.Units[0].bSheltered,TEXT("release lost cover reservation"));
         ResetEncounter();Verify(!Map.Sees(A,B),TEXT("restored trunk"));
     }
     const FVector Front=Facade(Bays[0]),Delta(0,76,0);
@@ -131,7 +131,7 @@ bool ACombatBattleSimulation::RunFractureTest()
     Verify(!Map.Sees(Front+Delta,Front-Delta,&Intact),TEXT("intact hall blocks fire"));
     const auto FrontCheck=[&]()
     {
-        return CheckRocketLane(Units[3],Intact.ImpactPoint,Intact.ImpactNormal);
+        return CheckRocketLane(State.Units[3],Intact.ImpactPoint,Intact.ImpactNormal);
     };
     Verify(Intact.GetComponent() && Intact.GetComponent()->ComponentHasTag(UCombatDestructionComponent::WallTag()) &&
         FrontCheck()!=ERocketCheck::WallGone,TEXT("the hall facade is a designatable wall"));
@@ -154,18 +154,18 @@ bool ACombatBattleSimulation::RunFractureTest()
     Verify(!Map.Sees(Facade(Bays[1])+Delta,Facade(Bays[1])-Delta),TEXT("adjacent bay still solid"));
     const FVector Centre=Map.ObjectiveCenter(0);
     Verify(Map.IsIndoor(Centre),TEXT("one breach does not collapse hall"));
-    Units[0].Foot=Units[0].PreviousFoot=Centre;
-    Units[1].Foot=Units[1].PreviousFoot=Centre+FVector(450,0,0);
-    Units[1].Health=0;Units[1].bDead=false;
+    State.Units[0].Foot=State.Units[0].PreviousFoot=Centre;
+    State.Units[1].Foot=State.Units[1].PreviousFoot=Centre+FVector(450,0,0);
+    State.Units[1].Health=0;State.Units[1].bDead=false;
     for(int I=1;I<UE_ARRAY_COUNT(Bays) && Map.IsIndoor(Centre);++I)
         for(int J=0;J<3 && Map.IsIndoor(Centre);++J)Impact(Facade(Bays[I]),EP::RPG);
     Verify(!Map.IsIndoor(Centre),TEXT("support loss opens hall"));
-    Verify(Units[0].Health==100 && !Units[1].bDead && Units[1].Health==0,TEXT("collapse preserves active and wounded"));
+    Verify(State.Units[0].Health==100 && !State.Units[1].bDead && State.Units[1].Health==0,TEXT("collapse preserves active and wounded"));
     Verify(Map.Sees(Centre+FVector(0,0,115),Centre+FVector(0,0,1500)),TEXT("upper floors and roof gone"));
     const FVector Exit=Map.Ground(FVector(300,-970,0));
-    Verify(Map.CanPass(Units[0].Foot,Exit),TEXT("clear central escape"));
-    Verify(Map.CanPass(Units[1].Foot,Map.Ground(FVector(750,-970,0))),TEXT("casualty escape"));
-    Verify(!Map.Plan(Units[0].Foot,Exit,{},TOptional<FVector>(),0,false).IsEmpty(),TEXT("escape available to planner"));
+    Verify(Map.CanPass(State.Units[0].Foot,Exit),TEXT("clear central escape"));
+    Verify(Map.CanPass(State.Units[1].Foot,Map.Ground(FVector(750,-970,0))),TEXT("casualty escape"));
+    Verify(!Map.Plan(State.Units[0].Foot,Exit,{},TOptional<FVector>(),0,false).IsEmpty(),TEXT("escape available to planner"));
     const int Rubble=Map.Cover.IndexOfByPredicate([&](const auto& C)
         {return C.Surface==TEXT("Rubble") && Map.Sheltered(C.Foot,C.Foot-C.Normal*6000.);});
     Verify(Rubble>=0,TEXT("usable rubble shelter"));
@@ -203,30 +203,30 @@ void ACombatBattleSimulation::FracturePreview()
     {
         // Identical camera and wall, three independent impacts. This
         // inspection option removes only the cloud after each flash.
-        if(SimFrame>=240 && (SimFrame-240)%360==0 && SimFrame<=960)
+        if(State.SimFrame>=240 && (State.SimFrame-240)%360==0 && State.SimFrame<=960)
             Hit(FractureScene==4?Facade(Bays[0]):FVector(-5710.,1334.,157.),EP::RPG);
-        if(SimFrame>=302 && (SimFrame-302)%360==0 &&
-            FParse::Param(FCommandLine::Get(),TEXT("FractureReveal")))Blasts.Reset();
+        if(State.SimFrame>=302 && (State.SimFrame-302)%360==0 &&
+            FParse::Param(FCommandLine::Get(),TEXT("FractureReveal")))State.Blasts.Reset();
         return;
     }
     if(FractureScene==1)
     {
         const FVector Centre=RoutesRef().ObjectiveCenter(0);
-        if(SimFrame==1)Units[0].Foot=Units[0].PreviousFoot=Centre;
-        if(SimFrame>=240 && (SimFrame-240)%144==0 && RoutesRef().IsIndoor(Centre))
+        if(State.SimFrame==1)State.Units[0].Foot=State.Units[0].PreviousFoot=Centre;
+        if(State.SimFrame>=240 && (State.SimFrame-240)%144==0 && RoutesRef().IsIndoor(Centre))
         {
-            const int I=(SimFrame-240)/(144*3);
+            const int I=(State.SimFrame-240)/(144*3);
             if(I<UE_ARRAY_COUNT(Bays))Hit(Facade(Bays[I]),EP::RPG);
         }
-        auto& F=Units[0];
-        if(!RoutesRef().IsIndoor(Centre) && F.Foot.Y< -860. && SimFrame%4==0)
+        auto& F=State.Units[0];
+        if(!RoutesRef().IsIndoor(Centre) && F.Foot.Y< -860. && State.SimFrame%4==0)
         {
             if(!F.HasRoute())AssignPath(F,FVector(300,-806,0),false);
             F.PreviousFoot=F.Foot;SetAction(F,ECombatAction::Move);
             Walk(F,1.f/30.f);
         }
     }
-    else if(SimFrame==240)
+    else if(State.SimFrame==240)
     {
         if(FractureScene==2)
         {

@@ -1,0 +1,231 @@
+// M_ScreenSheet. Tactical smoke only. Distances are metres relative to the canister.
+// Draw only the exit face of the proxy, including when the eye is inside it.
+#if !PIXELSHADER
+return 0.;
+#else
+if(Face>0. || Strength<.0001)discard;
+struct FBlastNoise
+{
+    float4 At(Texture3D field,SamplerState smp,float3 p)
+    {
+        return field.SampleLevel(smp,(.5+95.*frac(p*.125))/96.,0.);
+    }
+};
+FBlastNoise noise;
+bool puffs=ScreenMode>1.5;
+float3 eye=(Eye-Center)*.01-Source.xyz;
+float3 ray=normalize(WPos-Eye);
+float opaque=OpaqueZ*length(WPos-Eye)*.01/max(PixelZ,.001);
+float3 receiver=eye+opaque*ray;
+float3 sun=normalize(Sun.xyz);
+float3 seed=frac(Seed*float3(.711,.431,.629))*8.;
+float scale=max(.1,SizeFactor);
+float progress=FramePos/max(Layout.z,1.);
+float3 focus=float3(0.,0.,.285*scale);
+
+// Project onto a camera-facing plane in the current view. Use the contact
+// point as pivot, so orbiting does not slide the base across the ground.
+float3 right=ResolvedView.ViewRight;
+float3 up=ResolvedView.ViewUp;
+float3 forward=normalize(cross(right,up));
+float plane=dot(focus-eye,forward)/max(dot(forward,ray),.001);
+float3 at=eye+ray*plane-focus;
+float pitch=saturate(-forward.z);
+float2 pivot=PivotUV.xy;
+float flip=frac(Seed*1.357)<.5?-1.:1.;
+float2 extent=Span*float2(PivotUV.z,lerp(.78,1.13,pitch));
+float2 local=float2(dot(right,at)*flip,-dot(up,at))/extent;
+float2 uv=local+pivot;
+float2 footprint=max(abs(ddx(uv)),abs(ddy(uv)));
+float pixel=max(footprint.x,footprint.y);
+float gridX=Layout.x;
+float2 cellSize=rcp(Layout.xy);
+float f0=min(Layout.z,floor(FramePos));
+float f1=min(Layout.z,f0+1.);
+float mixT=FramePos-f0;
+float2 tile0=float2(fmod(f0,gridX),floor(f0/gridX));
+float2 tile1=float2(fmod(f1,gridX),floor(f1/gridX));
+float sheetDepth=plane;
+float4 plate=0.;
+float3 lightDir=float3(dot(right,sun)*flip,dot(up,sun),-dot(forward,sun));
+float strength=Strength;
+float3 sheetLit=0.;
+float sheetAlpha=0.;
+if(!puffs && plane>0. && all(uv>0.) && all(uv<1.))
+{
+    // Forward velocity belongs to frame k, backward velocity to k+1. Blend
+    // coverage and premultiplied colour at the SAME two advected positions.
+    uint w,h;
+    ColorAtlas.GetDimensions(w,h);
+    float2 cellPixels=float2(w,h)*cellSize;
+    float lod=clamp(log2(max(.001,max(footprint.x*cellPixels.x,footprint.y*cellPixels.y))),0.,3.3);
+    float2 padding=(1.65+exp2(lod))/cellPixels;
+    float2 base=clamp(uv,padding,1.-padding);
+    float2 m0=MotionAtlas.SampleLevel(MotionAtlasSampler,(tile0+base)*cellSize,0.).rg;
+    float2 m1=MotionAtlas.SampleLevel(MotionAtlasSampler,(tile1+base)*cellSize,0.).ba;
+    float2 d0=clamp((m0*2.-1.)*MotionDepth.x*mixT,-.042,.042);
+    float2 d1=clamp((m1*2.-1.)*MotionDepth.x*(1.-mixT),-.042,.042);
+    float2 a=(tile0+clamp(uv-d0,padding,1.-padding))*cellSize;
+    float2 b=(tile1+clamp(uv-d1,padding,1.-padding))*cellSize;
+    plate=lerp(ColorAtlas.SampleLevel(ColorAtlasSampler,a,lod),
+               ColorAtlas.SampleLevel(ColorAtlasSampler,b,lod),mixT);
+    float4 field=lerp(LightAtlas.SampleLevel(LightAtlasSampler,a,max(0.,lod-1.)),
+                      LightAtlas.SampleLevel(LightAtlasSampler,b,max(0.,lod-1.)),mixT);
+    // The supplied colour was premultiplied in display space. Undo it before
+    // linearising. Treat white screen data as cold, even when B is saturated.
+    float3 straight=saturate(plate.rgb/max(plate.a,.018));
+    float3 baseColor=pow(straight,2.2);
+    float2 n=field.rg*2.-1.;
+    float3 N=float3(n,sqrt(saturate(1.-dot(n,n))));
+    float exposure=saturate(.49+.55*dot(N,lightDir));
+    float3 roll=seed+float3(uv*float2(19.,16.),Age*.47);
+    float4 detail=noise.At(Eddies,EddiesSampler,roll);
+    float ripple=noise.At(Eddies,EddiesSampler,roll*2.72+.18*detail.xyz).w;
+    float textureWeight=1.-smoothstep(.002,.016,pixel);
+    float grain=(detail.w+.48*ripple)*textureWeight;
+    float3 cloud=baseColor*float3(1.13,1.11,1.12)*(.48+1.57*exposure)+float3(.046,.059,.081);
+    sheetLit=cloud*max(.64,1.+.15*grain);
+    float2 rim=min(uv,1.-uv);
+    float border=smoothstep(.002,.092,min(rim.x,rim.y));
+    float breakup=smoothstep(.35,.96,progress);
+    float opacity=pow(saturate(plate.a),.61);
+    opacity*=smoothstep(.001,.019,plate.a)*saturate(1.+grain*(.12+.33*breakup));
+    opacity*=border*strength;
+    // A positive depth brings the nearest rolls towards the camera. Soft
+    // intersection is measured along the actual ray, even near screen edges.
+    // The source camera looks along -Z. Negative source depths bring the
+    // front of the smoke towards us in Unreal's positive ray distance.
+    float relief=-lerp(MotionDepth.y,MotionDepth.z,field.a)*Span;
+    float thickness=scale*.92;
+    float bias=clamp(relief,-.09*scale,.27*scale);
+    sheetDepth=plane-bias-thickness*(.26+.64*plate.a);
+    float depthFade=smoothstep(-.11*scale,max(.12,.43*thickness),opaque-sheetDepth);
+    float nearFade=smoothstep(.09,.72,plane/scale);
+    sheetAlpha=saturate(opacity)*depthFade*nearFade;
+}
+
+// A wind-driven 3D layer fills the base and separates from the rising take.
+// Intersect the ray with its ellipsoid before sampling any turbulence.
+float3 center=float3(0.,0.,.185*scale);
+float3 box=scale*float3(1.09,1.09,.59);
+float3 o=(eye-center)/box;
+float3 d=ray/box;
+float b0=dot(o,d);
+float aa=dot(d,d);
+float delta=b0*b0-aa*(dot(o,o)-1.);
+float3 rgb=0.;
+float trans=1.;
+bool inserted=false;
+if(delta>0. && !puffs)
+{
+    float root=sqrt(delta);
+    float start=max(0.,(-b0-root)/aa);
+    float stop=min(opaque,(-b0+root)/aa);
+    float scatterT=strength;
+    if(stop>start && scatterT>.001)
+    {
+        int steps=lerp(18.,8.,smoothstep(25.,100.,length(eye)/scale));
+        float stride=(stop-start)/steps;
+        float3 velocity=float3(Drift.xy*.16,.38);
+        float3 shift=seed-velocity*Age;
+        [loop] for(int i=0;i<steps;++i)
+        {
+            float t=start+(i+.5)*stride;
+            if(t>sheetDepth && !inserted)
+            {
+                rgb+=trans*sheetAlpha*sheetLit;
+                trans*=1.-sheetAlpha;
+                inserted=true;
+            }
+            if(trans<.013)break;
+            float3 p=o+d*t;
+            float3 q=p*(3.2)+shift;
+            float4 swirl=noise.At(Eddies,EddiesSampler,q);
+            float4 folds=noise.At(Eddies,EddiesSampler,2.17*q+.44*swirl.xyz+.255*Age);
+            float lumps=swirl.w+.63*folds.w;
+            float3 lobe=p+.165*swirl.xyz;
+            float r=length(lobe);
+            float mask=smoothstep(.0,.20,1.-length(p));
+            float density=smoothstep(.0,.35,.82-r+.36*lumps)*mask*2.42;
+            float weight=1.-exp(-density*stride*scatterT/scale);
+            float lit=saturate(.43+.46*dot(lobe,sun)+.31*lumps);
+            float3 white=lerp(float3(.21,.24,.30),float3(1.63,1.61,1.59),lit);
+            float3 tint=white;
+            rgb+=trans*weight*tint;
+            trans*=1.-weight;
+        }
+    }
+}
+if(puffs && delta>0.)
+{
+    // 44 camera-independent smoke particles. Integrate their optical
+    // thickness along the visible chord so intersections stay soft. Common
+    // albedo allows a single weighted light estimate without a sorting pass.
+    float sum=0.;
+    float lighting=0.;
+    float3 viewOrigin=(eye-center)/scale;
+    float3 wind=float3(Drift.xy*.047,.081);
+    [loop] for(int j=0;j<44;++j)
+    {
+        float3 hash=frac((j+seed)*float3(.7548777,.5698403,.4384412));
+        float angle=6.283185*hash.x+.21*sin(Age*.72+hash.y*4.);
+        float life=frac(Age*(.106+.048*hash.x)+hash.z);
+        float2 radial=float2(cos(angle),sin(angle));
+        float3 particle=float3(radial*sqrt(hash.y)*(.46+.24*life),-.18+.14*hash.x+.38*life);
+        particle+=wind*(life-.18);
+        float radius=(.24+.19*hash.z)*(.86+.60*life);
+        float3 toP=particle-viewOrigin;
+        float along=dot(toP,ray);
+        float3 q=(ray*along-toP)/radius;
+        float h2=1.-dot(q,q);
+        if(h2<=0. || along-radius>opaque/scale || along+radius<0.)continue;
+        float depth=sqrt(h2)*radius;
+        float visible=saturate((min(along+depth,opaque/scale)-max(along-depth,0.))/(2.*depth+.001));
+        float4 n=noise.At(Eddies,EddiesSampler,hash*6.+q*1.41-float3(.21,-.27,1.1)*life);
+        float r=length(q+.17*n.xyz);
+        float alpha=smoothstep(0.,.13,life)*(1.-smoothstep(.51,1.,life));
+        float optical=smoothstep(.0,.54,.94-r+.21*n.w)*alpha*visible*smoothstep(.0,.19,h2);
+        float light=saturate(.56+.37*dot(q,sun)+.38*particle.z+.34*n.w);
+        lighting+=light*optical;
+        sum+=optical;
+    }
+    float3 tint=lerp(float3(.32,.37,.44),float3(1.51,1.52,1.54),lighting/max(.001,sum));
+    trans=exp(-sum*strength*1.04);
+    rgb=tint*(1.-trans);
+}
+if(!inserted)
+{
+    rgb+=trans*sheetAlpha*sheetLit;
+    trans*=1.-sheetAlpha;
+}
+
+// Project onto the actual receiver in the light's basis. View rotation
+// never rotates the shadow. Keep the short contact term beneath the vent.
+if(abs(receiver.z)<scale*.82)
+{
+    float2 xy=(receiver.xy-center.xy)/box.xy+sun.xy*.28;
+    float contact=exp(-2.55*dot(xy,xy))*(.53*strength);
+    float shade=0.;
+    if(!puffs)
+    {
+        float2 downSun=-sun.xy/max(.001,length(sun.xy));
+        float2 ground=(receiver.xy-focus.xy)/Span;
+        float2 projected=float2(dot(ground,downSun),dot(ground,float2(-downSun.y,downSun.x))*flip);
+        projected.x*=lerp(.93,1.46,smoothstep(.25,.82,sun.z));
+        float2 guv=(projected+float2(.55,.76))/1.52;
+        float2 edge=min(guv,1.-guv);
+        float feather=smoothstep(.014,.119,min(edge.x,edge.y));
+        if(feather>0.)
+        {
+            float2 g0=GroundAtlas.SampleLevel(GroundAtlasSampler,(tile0+guv)*cellSize,0.).rg;
+            float2 g1=GroundAtlas.SampleLevel(GroundAtlasSampler,(tile1+guv)*cellSize,0.).rg;
+            float2 g=lerp(g0,g1,mixT);
+            shade=saturate(g.x*.56+g.y*.26)*feather*(strength);
+        }
+    }
+    trans*=lerp((1.-contact)*(1.-shade),1.,smoothstep(.12,.82,abs(receiver.z)/scale));
+}
+float alpha=saturate(1.-trans);
+clip(alpha-.00065);
+return float4(rgb/max(alpha,.00001),alpha);
+#endif

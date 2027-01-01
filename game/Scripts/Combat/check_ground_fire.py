@@ -122,7 +122,7 @@ def summary(games):
                       in_flight_at_end=sum('in_flight_at_end' in s for s in shots),
                       enemy_damage_events=sum(s.get('hits',0) for s in shots))
         if errors:
-            for radius in (10,20,50):
+            for radius in (5,10,20,25,50):
                 count = sum(e <= radius for e in errors)
                 metric[f'within_{radius}m'] = count
                 metric[f'within_{radius}m_pct'] = round(100*count/len(errors),2)
@@ -145,7 +145,7 @@ if __name__ == '__main__':
     ap.add_argument('--out', type=Path)
     ap.add_argument('--expected', type=int, help='Require this many distinct completed rounds')
     ap.add_argument('--accuracy-tolerance', type=float, metavar='PP',
-                    help='For large batches, check 50%% within 20 m and 90%% within 50 m to this many percentage points.')
+                    help='For large batches, check 50%% within 10 m and 90%% within 25 m to this many percentage points.')
     a = ap.parse_args()
     files = [path for prefix in a.prefix for path in sorted(prefix.parent.glob(prefix.name+'_*.log'))]
     games = analyze(files, a.strict)
@@ -158,7 +158,7 @@ if __name__ == '__main__':
         all_shots = stats['rpg']['all']
         total = all_shots['impacts_measured']
         assert total > 0 and a.accuracy_tolerance >= 0
-        for radius, target in ((20, 50.), (50, 90.)):
+        for radius, target in ((10, 50.), (25, 90.)):
             measured = 100 * all_shots[f'within_{radius}m'] / total
             assert abs(measured-target) <= a.accuracy_tolerance, (radius, measured, target, a.accuracy_tolerance)
     if a.out:

@@ -1,0 +1,225 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" role="img" aria-labelledby="title description" width="1216" height="894" viewBox="0 0 1216 894">
+  <title id="title">同一条街，四种取景</title>
+  <desc id="description">两个蓝兵与一个红兵在同一条街的位置不变。四个机位分别强调前景的受困、即将穿越的风险、交火双方的对峙与路口尺度。概念投影，不是实机照片。</desc>
+  <defs>
+    <clipPath id="frame"><rect width="556" height="312.75"/></clipPath>
+    <g id="tree"><path d="M-3 0H3V-56H-3Z" fill="#435663"/><path d="M0-110L-16-73H-10L-24-49H-16L-30-19H30L16-49H24L10-73H16Z" fill="#415e69"/><path d="M0-110L-16-73L4-81L16-73ZM-7-70L-24-49L-1-56L24-49L9-68ZM-14-42L-30-19L-5-27L30-19L15-42Z" fill="#e1edef"/></g>
+    <g id="house"><path d="M-89 0H93V-89H-89Z" fill="currentColor"/><path d="M-89-89L-50-140L92-89Z" fill="#536976"/><path d="M-99-86L-52-145H52L103-86H79L47-122H-49L-79-86Z" fill="#edf3f1"/><path d="M-55-137L-94-91H94L51-137Z" fill="#e3eeef"/><path d="M-68-114V-151H-54V-127" fill="#536578"/><path d="M-89-89H93V-81H-89" fill="#3c5664"/><path d="M-74-62H-50V-25H-74ZM-35-62H-11V-25H-35ZM40-62H64V-25H40Z" fill="#344c5e" stroke="#e6edef" stroke-width="4"/><path d="M-74-49H-50M-35-49H-11M40-49H64" stroke="#c8dce2" stroke-width="3"/><path d="M3 0V-63H26V0" fill="#405565"/></g>
+    <g id="soldier"><path d="M-9-67L-15-39L-23-6L-14-4L1-31L9-61M7-64L26-34L24-4L32-4L38-35L15-70" stroke="#172c3c" stroke-width="5" fill="currentColor"/><path d="M-27-6H-10V0H-27ZM22-6H40V0H22Z" fill="#172c3c"/><path d="M-12-114L-30-111L-32-82L-14-79" fill="#28424d"/><path d="M-16-67L-18-108L-4-120L17-119L25-72Z" fill="currentColor" stroke="#132b39" stroke-width="4"/><path d="M-2-119V-132H17V-116L9-112Z" fill="#233a4b"/><path d="M-7-126V-136L-1-144H12L21-135L23-128Z" fill="currentColor" stroke="#172c3c" stroke-width="3"/><path d="M-4-137L2-143H12" fill="none" stroke="#c3d9dc" stroke-width="2.5"/><path d="M2-113H58L61-107H35L37-94H31L27-107H2ZM26-120H42V-116H26Z" fill="#132836"/><path d="M55-111H81V-109H55" fill="#142731"/><path d="M-5-109L12-87L37-107" fill="none" stroke="#162d3d" stroke-width="15" stroke-linejoin="round"/><path d="M-5-109L12-87L33-105" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/></g>
+    <g id="runner"><path d="M0-65L-18-33L-48-13M1-60L31-36L49-4" stroke="#152f3e" stroke-width="15" stroke-linejoin="round" fill="none"/><path d="M1-65L-19-33L-48-13M1-60L31-36L49-4" stroke="#246195" stroke-width="9" fill="none"/><path d="M-22-71L-30-112H-13L-8-72" fill="#364b56"/><path d="M-12-61L-13-111L13-125L28-120L17-74Z" fill="#176896" stroke="#172c3c" stroke-width="4"/><path d="M12-123V-137H32V-116" fill="#1f3444"/><path d="M8-129L10-142L20-149H30L39-134Z" fill="#226493" stroke="#142d3e" stroke-width="3"/><path d="M-3-107L20-84L49-94" stroke="#16384c" stroke-width="11" fill="none"/><path d="M19-101L78-88" stroke="#172c3c" stroke-width="6"/></g>
+  </defs>
+  <rect width="1216" height="894" rx="14" fill="#10212d"/>
+  <g font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <text x="37" y="44" fill="#ecf4f3" font-size="30" text-anchor="start" font-weight="700">同一条街，四种观看位置</text>
+    <text x="1179" y="42" fill="#ffbf7c" font-size="18" text-anchor="end" font-weight="400">概念取景　 /　 人物位置保持不变</text>
+    <g transform="translate(37 69)" clip-path="url(#frame)">
+      <rect width="556" height="313" fill="#c1d9e3"/><path d="M0 130L44 70L118 103L203 34L255 81L403 26L535 90L556 60V313H0Z" fill="#96b0be"/>
+      <rect x="0" y="115.9" width="556" height="212.1" fill="#dfe9eb"/>
+      <path d="M7848.09 2131.69L175.25 126.15L123.17 126.48L-2308.17 2131.69Z" fill="#99aeb8"/>
+      <path d="M-5498.25 391L896.87 149.84L744.54 143.05L-1724.4 206.73Z" fill="#a4b7bf"/>
+      <path d="M-2026.81 2131.69L123.21 127.83L122.35 127.83L-2170.92 2131.69Z" fill="#baccd1"/>
+      <path d="M-681.8 2131.69L131.19 127.77L130.34 127.78L-825.91 2131.69Z" fill="#baccd1"/>
+      <path d="M1225.93 2131.69L142.38 127.69L141.54 127.7L1081.82 2131.69Z" fill="#baccd1"/>
+      <path d="M4478.68 2131.69L161.12 127.56L160.3 127.56L4334.57 2131.69Z" fill="#baccd1"/>
+      <path d="M6372.68 2131.69L171.84 127.48L171.03 127.49L6228.58 2131.69Z" fill="#baccd1"/>
+      <path d="M7745.15 2131.69L179.52 127.42L178.72 127.43L7601.04 2131.69Z" fill="#baccd1"/>
+      <path d="M56.19 194.01L84.16 192.75L90.69 183.06L66.39 184.02Z" fill="#eff2ee"/>
+      <path d="M110.2 191.58L136.47 190.41L136.41 181.26L113.41 182.17Z" fill="#eff2ee"/>
+      <path d="M160.96 189.31L185.68 188.2L179.75 179.56L157.93 180.42Z" fill="#eff2ee"/>
+      <path d="M208.75 187.16L232.06 186.12L220.88 177.94L200.17 178.75Z" fill="#eff2ee"/>
+      <path d="M253.83 185.14L275.85 184.15L259.97 176.4L240.28 177.18Z" fill="#eff2ee"/>
+      <path d="M296.42 183.23L317.25 182.29L297.17 174.94L278.42 175.67Z" fill="#eff2ee"/>
+      <path d="M336.73 181.42L356.46 180.54L332.61 173.54L314.74 174.24Z" fill="#eff2ee"/>
+      <path d="M101.12 183.24L131.47 182.04L167.54 177.71L151.22 178.12Z" fill="#748e9c"/>
+      <path d="M232.57 151.01L247.29 150.68L262.75 149.44L254.27 149.56Z" fill="#748e9c"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(308.64 131.72) scale(0.94 0.94)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(352.48 132.53) scale(0.68 0.68)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(283.22 132.63) scale(0.89 0.89)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(213.07 132.74) scale(0.69 0.69)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(254.71 133.65) scale(0.83 0.83)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(180.06 133.77) scale(1.06 1.06)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(104.38 133.9) scale(0.85 0.85)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(142.74 134.94) scale(1.01 1.01)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(61.81 135.08) scale(0.78 0.78)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(-20.32 135.22) scale(1.03 1.03)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(13.24 136.43) scale(1.22 1.22)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(301.77 136.58) scale(0.55 0.55)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(-75.1 136.59) scale(0.97 0.97)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(271.3 138.43) scale(0.76 0.76)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(-2.24 141.5) scale(0.68 0.68)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(48.44 141.72) scale(0.87 0.87)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(356.11 142.35) scale(0.7 0.7)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(314.41 145.61) scale(1 1)"/>
+      <path d="M250.27 151.69L325.4 149.95L325.62 125.51L250.13 126Z" fill="#78929b"/><path d="M250.14 127.76L325.6 127.18L325.62 125.51L250.13 126Z" fill="#627b86"/><path d="M250.13 126L325.62 125.51L325.63 124.28L250.13 124.71Z" fill="#edf5f4"/><path d="M250.13 124.71L325.63 124.28L323.73 124.2L248.93 124.62Z" fill="#dae6ea"/><path d="M250.24 145.85L325.45 144.39L325.45 144.19L250.24 145.64Z" fill="#627b86"/><path d="M250.21 139.79L325.5 138.62L325.5 138.42L250.2 139.58Z" fill="#627b86"/><path d="M250.17 133.71L325.55 132.84L325.55 132.64L250.17 133.5Z" fill="#627b86"/>
+      <use xlink:href="#soldier" color="#c94124" opacity="1" transform="translate(238.85 150.87) scale(-0.26 0.26)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(-66.71 151.42) scale(0.95 0.95)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(14.89 151.61) scale(1.21 1.21)"/>
+      <use xlink:href="#house" color="#678979" opacity="1" transform="translate(606.34 172.43) scale(1.52 1.52)"/>
+      <use xlink:href="#runner" color="#1c689e" opacity="1" transform="translate(114.13 182.73) scale(0.49 0.49)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(579.26 189.72) scale(2.55 2.55)"/>
+      <path d="M-90.23 197.32L91.88 189.47L89.85 131.94L-94.7 133.67Z" fill="#7a939e"/><path d="M-94.42 137.7L89.98 135.57L89.85 131.94L-94.7 133.67Z" fill="#5b717f"/><path d="M-94.7 133.67L89.85 131.94L89.75 129.27L-94.91 130.72Z" fill="#edf5f4"/><path d="M-94.91 130.72L89.75 129.27L90.75 128.98L-89.43 130.37Z" fill="#dae6ea"/><path d="M-91.16 184.14L91.46 177.54L91.45 177.11L-91.19 183.66Z" fill="#5b717f"/><path d="M-92.12 170.41L91.02 165.12L91.01 164.69L-92.16 169.93Z" fill="#5b717f"/><path d="M-93.09 156.6L90.58 152.65L90.57 152.22L-93.13 156.12Z" fill="#5b717f"/><path d="M-94.07 142.73L90.14 140.12L90.12 139.68L-94.1 142.25Z" fill="#5b717f"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(-293.8 242.64) scale(4.51 4.51)"/>
+      <path d="M-914.53 572.28L359.85 357.79L362.28 207.06L-983 292.53Z" fill="#566c77"/><path d="M-977.42 315.3L362.09 219.03L362.28 207.06L-983 292.53Z" fill="#364f5e"/><path d="M-983 292.53L362.28 207.06L362.42 198.24L-987.11 275.7Z" fill="#edf5f4"/><path d="M-987.11 275.7L362.42 198.24L346.9 192.6L-846.77 255.73Z" fill="#dae6ea"/><path d="M-949.64 428.8L361.11 279.48L361.14 278.08L-950.28 426.2Z" fill="#364f5e"/><path d="M-968.31 352.51L361.77 238.71L361.79 237.28L-968.97 349.83Z" fill="#364f5e"/>
+      <use xlink:href="#soldier" color="#176c9c" opacity="1" transform="translate(201.4 472.73) scale(2.69 2.69)"/>
+      <path d="M2.55 1003.36L89.51 960.35L-30.19 -1887.53L-187.43 -2059.93Z" fill="#2a4252"/><path d="M89.51 960.35L119.48 902.23L29.67 -1671.52L-30.19 -1887.53Z" fill="#466170"/>
+    </g>
+    <text x="37" y="409" fill="#edf3f3" font-size="18" text-anchor="start" font-weight="600">被困　/　人和墙占住前景，威胁暂时看不见</text>
+    <text x="37" y="435" fill="#a5bec8" font-size="16" text-anchor="start" font-weight="400">机位高 1.53 m　 ·　 水平视场 62°　 ·　 俯角 5°</text>
+    <g transform="translate(623 69)" clip-path="url(#frame)">
+      <rect width="556" height="313" fill="#c1d9e3"/><path d="M0 130L44 70L118 103L203 34L255 81L403 26L535 90L556 60V313H0Z" fill="#96b0be"/>
+      <rect x="0" y="89.18" width="556" height="238.82" fill="#dfe9eb"/>
+      <path d="M7957.75 2836.6L324.67 105.87L251.96 105.87L-4006.49 2836.6Z" fill="#99aeb8"/>
+      <path d="M-2866.48 261.82L3534.24 261.82L2020.04 181.54L-1404.25 181.54Z" fill="#a4b7bf"/>
+      <path d="M-3675.05 2836.6L250.63 108.2L249.45 108.2L-3844.81 2836.6Z" fill="#baccd1"/>
+      <path d="M-2090.6 2836.6L261.6 108.2L260.42 108.2L-2260.36 2836.6Z" fill="#baccd1"/>
+      <path d="M156.74 2836.6L277.16 108.2L275.98 108.2L-13.02 2836.6Z" fill="#baccd1"/>
+      <path d="M3988.53 2836.6L303.69 108.2L302.52 108.2L3818.77 2836.6Z" fill="#baccd1"/>
+      <path d="M6219.7 2836.6L319.14 108.2L317.96 108.2L6049.94 2836.6Z" fill="#baccd1"/>
+      <path d="M7836.49 2836.6L330.33 108.2L329.16 108.2L7666.73 2836.6Z" fill="#baccd1"/>
+      <path d="M-66.12 335.91L7.93 335.91L72.81 276.64L16.55 276.64Z" fill="#eff2ee"/>
+      <path d="M79.08 335.91L153.13 335.91L183.13 276.64L126.87 276.64Z" fill="#eff2ee"/>
+      <path d="M224.28 335.91L298.33 335.91L293.44 276.64L237.18 276.64Z" fill="#eff2ee"/>
+      <path d="M369.47 335.91L443.52 335.91L403.76 276.64L347.5 276.64Z" fill="#eff2ee"/>
+      <path d="M514.67 335.91L588.72 335.91L514.08 276.64L457.81 276.64Z" fill="#eff2ee"/>
+      <path d="M95.05 279.91L169.13 279.91L265.67 263.75L225.94 262.65Z" fill="#748e9c"/>
+      <path d="M419.25 164.9L448.66 164.9L479.15 162.21L461.89 162.02Z" fill="#748e9c"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(54.34 118.99) scale(1.44 1.44)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(217.48 118.99) scale(1.27 1.27)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(380.62 118.99) scale(1.11 1.11)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(543.76 118.99) scale(1.61 1.61)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(-12.82 120.36) scale(1.33 1.33)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(157.82 120.36) scale(1.16 1.16)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(328.46 120.36) scale(1.68 1.68)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(499.1 120.36) scale(1.51 1.51)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(-86.45 121.86) scale(1.22 1.22)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(92.41 121.86) scale(1.77 1.77)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(271.27 121.86) scale(1.58 1.58)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(450.13 121.86) scale(1.4 1.4)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(628.98 121.86) scale(1.22 1.22)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(538.71 129.82) scale(0.98 0.98)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(60.22 131.23) scale(1.01 1.01)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(126.52 133.18) scale(1.35 1.35)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(483.85 133.18) scale(1.35 1.35)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(664.52 147.05) scale(1.4 1.4)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(-52.78 149.94) scale(1.47 1.47)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(54.51 154.1) scale(2.01 2.01)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(581.72 154.1) scale(2.01 2.01)"/>
+      <use xlink:href="#soldier" color="#c94124" opacity="1" transform="translate(431.73 164.9) scale(-0.51 0.51)"/>
+      <path d="M455.6 168.18L617.39 168.18L620.26 116.99L457.1 116.99Z" fill="#78929b"/><path d="M457 120.51L620.06 120.51L620.26 116.99L457.1 116.99Z" fill="#627b86"/><path d="M457.1 116.99L620.26 116.99L620.4 114.41L457.17 114.41Z" fill="#edf5f4"/><path d="M457.17 114.41L620.4 114.41L614.99 114.01L454.34 114.01Z" fill="#dae6ea"/><path d="M455.94 156.58L618.04 156.58L618.07 156.16L455.95 156.16Z" fill="#627b86"/><path d="M456.29 144.51L618.72 144.51L618.74 144.09L456.31 144.09Z" fill="#627b86"/><path d="M456.65 132.39L619.39 132.39L619.42 131.97L456.66 131.97Z" fill="#627b86"/>
+      <use xlink:href="#runner" color="#1c689e" opacity="1" transform="translate(126.47 279.91) scale(1.26 1.26)"/>
+      <path d="M-381.17 315.47L44.96 315.47L38.71 156.55L-398.86 156.55Z" fill="#7a939e"/><path d="M-397.72 166.73L39.11 166.73L38.71 156.55L-398.86 156.55Z" fill="#5b717f"/><path d="M-398.86 156.55L38.71 156.55L38.41 149.06L-399.69 149.06Z" fill="#edf5f4"/><path d="M-399.69 149.06L38.41 149.06L49.13 146.38L-369.36 146.38Z" fill="#dae6ea"/><path d="M-384.8 282.92L43.68 282.92L43.63 281.74L-384.93 281.74Z" fill="#5b717f"/><path d="M-388.59 248.82L42.34 248.82L42.29 247.63L-388.72 247.63Z" fill="#5b717f"/><path d="M-392.43 214.33L40.98 214.33L40.93 213.13L-392.56 213.13Z" fill="#5b717f"/><path d="M-396.31 179.44L39.61 179.44L39.56 178.23L-396.45 178.23Z" fill="#5b717f"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(-1779.77 686.92) scale(23.98 23.98)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(3074.46 686.92) scale(23.98 23.98)"/>
+    </g>
+    <text x="623" y="409" fill="#edf3f3" font-size="18" text-anchor="start" font-weight="600">悬念　/　跑动者和他将进入的火线</text>
+    <text x="623" y="435" fill="#a5bec8" font-size="16" text-anchor="start" font-weight="400">机位高 1.69 m　 ·　 水平视场 47°　 ·　 俯角 6°</text>
+    <g transform="translate(37 458)" clip-path="url(#frame)">
+      <rect width="556" height="313" fill="#c1d9e3"/><path d="M0 130L44 70L118 103L203 34L255 81L403 26L535 90L556 60V313H0Z" fill="#96b0be"/>
+      <rect x="0" y="95.38" width="556" height="232.62" fill="#dfe9eb"/>
+      <path d="M-1725.26 8577.69L514.21 129.66L408.49 129.07L-28380.67 8577.69Z" fill="#99aeb8"/>
+      <path d="M-802.17 181.3L2074.54 232.31L1759.62 204.51L-619.51 169.46Z" fill="#a4b7bf"/>
+      <path d="M-2143.22 887.78L-2123.03 892.34L400.13 132.47L398.51 132.46Z" fill="#baccd1"/>
+      <path d="M-1945.36 932.51L-1922.82 937.61L415.3 132.56L413.67 132.55Z" fill="#baccd1"/>
+      <path d="M-1623.07 1005.37L-1596.43 1011.4L436.94 132.69L435.3 132.68Z" fill="#baccd1"/>
+      <path d="M-921.64 1163.95L-884.87 1172.27L474.2 132.92L472.54 132.91Z" fill="#baccd1"/>
+      <path d="M-387.89 1284.63L-342.3 1294.93L496.11 133.06L494.44 133.05Z" fill="#baccd1"/>
+      <path d="M80.94 1390.62L135.06 1402.86L512.08 133.16L510.4 133.15Z" fill="#baccd1"/>
+      <path d="M159.05 206.14L181.71 206.57L198.79 201.01L177.2 200.62Z" fill="#eff2ee"/>
+      <path d="M203.65 206.99L226.66 207.43L241.6 201.78L219.69 201.38Z" fill="#eff2ee"/>
+      <path d="M248.94 207.85L272.3 208.3L285.04 202.57L262.81 202.16Z" fill="#eff2ee"/>
+      <path d="M294.93 208.73L318.67 209.18L329.13 203.36L306.56 202.95Z" fill="#eff2ee"/>
+      <path d="M341.65 209.62L365.76 210.08L373.88 204.17L350.97 203.76Z" fill="#eff2ee"/>
+      <path d="M389.11 210.52L413.61 210.99L419.3 204.99L396.05 204.57Z" fill="#eff2ee"/>
+      <path d="M437.33 211.44L462.22 211.92L465.41 205.82L441.81 205.4Z" fill="#eff2ee"/>
+      <path d="M96.32 256.14L138.57 257.32L203.29 254.22L179.19 253.2Z" fill="#748e9c"/>
+      <path d="M207.45 201.56L235.83 202.08L277.51 200.72L261.18 200.28Z" fill="#748e9c"/>
+      <path d="M445.49 178.51L468.58 178.82L498.95 177.99L485.39 177.71Z" fill="#748e9c"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(150.4 143.83) scale(1.62 1.62)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(79.5 144.62) scale(1.46 1.46)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(335.94 145.38) scale(1.48 1.48)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(6.24 145.43) scale(1.29 1.29)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(265.85 146.22) scale(1.31 1.31)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(533.74 147.03) scale(1.34 1.34)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(193.36 147.09) scale(1.93 1.93)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(464.74 147.93) scale(1.96 1.96)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(745.06 148.79) scale(2 2)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(393.29 148.86) scale(1.79 1.79)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(677.47 149.76) scale(1.82 1.82)"/>
+      <use xlink:href="#tree" color="#637889" opacity="0.75" transform="translate(607.39 150.75) scale(1.64 1.64)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(164.15 155.04) scale(1 1)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(228.48 157.23) scale(1.32 1.32)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(672.69 159.04) scale(1.07 1.07)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(595.18 161.09) scale(1.4 1.4)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(82.37 166.37) scale(1.19 1.19)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(169.23 169.66) scale(1.58 1.58)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(718.93 172.47) scale(1.29 1.29)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(610.72 175.3) scale(1.7 1.7)"/>
+      <use xlink:href="#soldier" color="#c94124" opacity="1" transform="translate(455.26 178.64) scale(-0.4 0.4)"/>
+      <path d="M467.28 180.25L594.15 182.01L594.68 142.38L467.59 141.43Z" fill="#78929b"/><path d="M467.57 144.08L594.64 145.09L594.68 142.38L467.59 141.43Z" fill="#627b86"/><path d="M467.59 141.43L594.68 142.38L594.71 140.4L467.61 139.48Z" fill="#edf5f4"/><path d="M467.61 139.48L594.71 140.4L594.25 140.11L467.96 139.2Z" fill="#dae6ea"/><path d="M467.35 171.4L594.27 172.98L594.28 172.66L467.35 171.09Z" fill="#627b86"/><path d="M467.42 162.23L594.4 163.62L594.4 163.3L467.43 161.91Z" fill="#627b86"/><path d="M467.5 153.05L594.52 154.25L594.53 153.93L467.5 152.73Z" fill="#627b86"/>
+      <use xlink:href="#runner" color="#1c689e" opacity="1" transform="translate(219.46 201.78) scale(0.49 0.49)"/>
+      <path d="M53.96 202.43L191.61 205.01L191.41 150.32L53.45 149.02Z" fill="#7a939e"/><path d="M53.48 152.37L191.42 153.75L191.41 150.32L53.45 149.02Z" fill="#5b717f"/><path d="M53.45 149.02L191.41 150.32L191.4 147.81L53.43 146.57Z" fill="#edf5f4"/><path d="M53.43 146.57L191.4 147.81L194.1 147.38L57.15 146.16Z" fill="#dae6ea"/><path d="M53.85 191.28L191.57 193.59L191.57 193.18L53.85 190.88Z" fill="#5b717f"/><path d="M53.74 179.71L191.53 181.75L191.53 181.34L53.74 179.31Z" fill="#5b717f"/><path d="M53.63 168.14L191.48 169.9L191.48 169.49L53.63 167.74Z" fill="#5b717f"/><path d="M53.52 156.56L191.44 158.04L191.44 157.63L53.52 156.16Z" fill="#5b717f"/>
+      <use xlink:href="#house" color="#678979" opacity="1" transform="translate(-165.86 206.35) scale(1.86 1.86)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(-44.91 214.59) scale(2.55 2.55)"/>
+      <use xlink:href="#house" color="#678979" opacity="1" transform="translate(844.59 221.98) scale(2.13 2.13)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(670.34 229.8) scale(2.87 2.87)"/>
+      <path d="M-88.95 245.18L196.62 252.88L196.41 189.47L-89.89 184.86Z" fill="#566c77"/><path d="M-89.82 189.54L196.42 194.39L196.41 189.47L-89.89 184.86Z" fill="#364f5e"/><path d="M-89.89 184.86L196.41 189.47L196.39 185.87L-89.94 181.43Z" fill="#edf5f4"/><path d="M-89.94 181.43L196.39 185.87L200.19 184.81L-83.16 180.48Z" fill="#dae6ea"/><path d="M-89.2 229.6L196.57 236.5L196.57 235.91L-89.2 229.04Z" fill="#364f5e"/><path d="M-89.45 213.44L196.51 219.52L196.51 218.93L-89.45 212.88Z" fill="#364f5e"/><path d="M-89.7 197.26L196.45 202.51L196.45 201.92L-89.71 196.7Z" fill="#364f5e"/>
+      <use xlink:href="#soldier" color="#176c9c" opacity="1" transform="translate(114.17 256.64) scale(0.77 0.77)"/>
+      <path d="M55.07 265.95L64.45 266.23L62.04 -1.82L52.55 -1.66Z" fill="#2a4252"/><path d="M64.45 266.23L69.13 265.84L66.77 -1.59L62.04 -1.82Z" fill="#466170"/>
+      <path d="M178.16 269.63L187.95 269.92L186.91 -3.94L177 -3.77Z" fill="#2a4252"/><path d="M187.95 269.92L192.44 269.51L191.45 -3.71L186.91 -3.94Z" fill="#466170"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(-315.44 271.34) scale(3.77 3.77)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(933.51 285.68) scale(3.21 3.21)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(754.39 306.64) scale(4.54 4.54)"/>
+    </g>
+    <text x="37" y="798" fill="#edf3f3" font-size="18" text-anchor="start" font-weight="600">博弈　/　拉开两端，等一方先动</text>
+    <text x="37" y="824" fill="#a5bec8" font-size="16" text-anchor="start" font-weight="400">机位高 2.40 m　 ·　 水平视场 26°　 ·　 俯角 2.9°</text>
+    <g transform="translate(623 458)" clip-path="url(#frame)">
+      <rect width="556" height="313" fill="#c1d9e3"/><path d="M0 130L44 70L118 103L203 34L255 81L403 26L535 90L556 60V313H0Z" fill="#96b0be"/>
+      <rect x="0" y="-136.56" width="556" height="464.56" fill="#dfe9eb"/>
+      <path d="M383.08 1200.05L430.13 -58.74L371.24 -60.38L-651.31 1200.05Z" fill="#99aeb8"/>
+      <path d="M-310.56 60.64L1468.39 230.89L1222.44 143.61L-204.04 32.39Z" fill="#a4b7bf"/>
+      <path d="M-622.66 1200.05L366.59 -52.42L365.69 -52.45L-637.33 1200.05Z" fill="#baccd1"/>
+      <path d="M-485.67 1200.05L375.03 -52.16L374.12 -52.19L-500.35 1200.05Z" fill="#baccd1"/>
+      <path d="M-291.37 1200.05L387.1 -51.79L386.18 -51.82L-306.05 1200.05Z" fill="#baccd1"/>
+      <path d="M39.91 1200.05L407.92 -51.15L406.99 -51.18L25.24 1200.05Z" fill="#baccd1"/>
+      <path d="M232.81 1200.05L420.19 -50.78L419.25 -50.81L218.14 1200.05Z" fill="#baccd1"/>
+      <path d="M372.6 1200.05L429.15 -50.5L428.2 -50.53L357.92 1200.05Z" fill="#baccd1"/>
+      <path d="M222.39 132.82L235.75 134.21L246.64 119.26L233.96 118.02Z" fill="#eff2ee"/>
+      <path d="M248.71 135.55L262.34 136.97L271.85 121.72L258.93 120.46Z" fill="#eff2ee"/>
+      <path d="M275.57 138.34L289.48 139.79L297.56 124.23L284.39 122.95Z" fill="#eff2ee"/>
+      <path d="M302.98 141.19L317.19 142.67L323.77 126.79L310.34 125.48Z" fill="#eff2ee"/>
+      <path d="M330.97 144.1L345.47 145.6L350.5 129.41L336.8 128.07Z" fill="#eff2ee"/>
+      <path d="M359.56 147.07L374.37 148.61L377.77 132.07L363.79 130.71Z" fill="#eff2ee"/>
+      <path d="M388.75 150.1L403.88 151.67L405.59 134.79L391.33 133.4Z" fill="#eff2ee"/>
+      <path d="M174.65 276.09L200.78 280.32L241.82 271.81L226.91 268.39Z" fill="#748e9c"/>
+      <path d="M251.68 120.84L268.4 122.48L293.24 119.17L283.6 117.82Z" fill="#748e9c"/>
+      <path d="M392.9 61.57L406.44 62.54L424.23 60.58L416.26 59.77Z" fill="#748e9c"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(233.1 0.91) scale(0.61 0.61)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(269.03 6.56) scale(0.8 0.8)"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(523.75 13.18) scale(0.66 0.66)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(478.97 17.95) scale(0.86 0.86)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(185.18 28.52) scale(0.72 0.72)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(233.88 37.24) scale(0.96 0.96)"/>
+      <use xlink:href="#house" color="#a7725b" opacity="1" transform="translate(553.31 47.66) scale(0.8 0.8)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(489.78 54.32) scale(1.05 1.05)"/>
+      <use xlink:href="#soldier" color="#c94124" opacity="1" transform="translate(398.63 61.98) scale(-0.23 0.23)"/>
+      <path d="M405.73 66.26L480.8 71.74L484.66 49.02L408.1 44.05Z" fill="#78929b"/><path d="M407.93 45.59L484.39 50.6L484.66 49.02L408.1 44.05Z" fill="#627b86"/><path d="M408.1 44.05L484.66 49.02L484.86 47.86L408.22 42.91Z" fill="#edf5f4"/><path d="M408.22 42.91L484.86 47.86L484.49 46.54L408.39 41.66Z" fill="#dae6ea"/><path d="M406.26 61.26L481.67 66.63L481.7 66.45L406.28 61.08Z" fill="#627b86"/><path d="M406.82 56.04L482.58 61.29L482.61 61.11L406.84 55.86Z" fill="#627b86"/><path d="M407.38 50.78L483.49 55.91L483.52 55.72L407.4 50.59Z" fill="#627b86"/>
+      <use xlink:href="#runner" color="#1c689e" opacity="1" transform="translate(258.75 121.53) scale(0.28 0.28)"/>
+      <path d="M161.27 121.83L241.84 130.05L240.87 99.65L158.24 92.17Z" fill="#7a939e"/><path d="M158.43 94.07L240.93 101.6L240.87 99.65L158.24 92.17Z" fill="#5b717f"/><path d="M158.24 92.17L240.87 99.65L240.83 98.22L158.1 90.78Z" fill="#edf5f4"/><path d="M158.1 90.78L240.83 98.22L242.6 96.05L160.55 88.75Z" fill="#dae6ea"/><path d="M160.65 115.75L241.64 123.82L241.64 123.6L160.62 115.53Z" fill="#5b717f"/><path d="M160 109.39L241.43 117.3L241.43 117.07L159.97 109.17Z" fill="#5b717f"/><path d="M159.34 102.95L241.22 110.7L241.22 110.47L159.32 102.73Z" fill="#5b717f"/><path d="M158.68 96.44L241.01 104.03L241 103.8L158.65 96.22Z" fill="#5b717f"/>
+      <use xlink:href="#house" color="#678979" opacity="1" transform="translate(32.14 130.44) scale(1.13 1.13)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(100.04 154.04) scale(1.55 1.55)"/>
+      <use xlink:href="#house" color="#678979" opacity="1" transform="translate(642.57 184.39) scale(1.33 1.33)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(534.62 205.14) scale(1.78 1.78)"/>
+      <path d="M63.87 240.68L237.86 267.64L236.53 234.7L57.29 209.18Z" fill="#566c77"/><path d="M57.81 211.68L236.64 237.32L236.53 234.7L57.29 209.18Z" fill="#364f5e"/><path d="M57.29 209.18L236.53 234.7L236.45 232.77L56.9 207.33Z" fill="#edf5f4"/><path d="M56.9 207.33L236.45 232.77L239.2 227.6L61.81 202.85Z" fill="#dae6ea"/><path d="M62.21 232.71L237.52 259.32L237.51 259.02L62.14 232.43Z" fill="#364f5e"/><path d="M60.45 224.32L237.17 250.55L237.16 250.25L60.39 224.03Z" fill="#364f5e"/><path d="M58.67 215.8L236.81 241.63L236.8 241.32L58.61 215.5Z" fill="#364f5e"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(-134.81 266.92) scale(1.62 1.62)"/>
+      <use xlink:href="#soldier" color="#176c9c" opacity="1" transform="translate(185.67 277.88) scale(0.4 0.4)"/>
+      <path d="M146.46 305.6L152.29 306.63L132.59 156.37L125.91 155.59Z" fill="#2a4252"/><path d="M152.29 306.63L155.33 305.48L136.16 155.5L132.59 156.37Z" fill="#466170"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(-85.97 316.36) scale(2.25 2.25)"/>
+      <path d="M223.48 319.13L229.67 320.22L221.82 166.82L214.65 165.98Z" fill="#2a4252"/><path d="M229.67 320.22L232.59 319L225.24 165.88L221.82 166.82Z" fill="#466170"/>
+      <use xlink:href="#house" color="#788e99" opacity="1" transform="translate(724.65 385.36) scale(1.99 1.99)"/>
+      <use xlink:href="#tree" color="#355869" opacity="1" transform="translate(608.61 454.03) scale(2.72 2.72)"/>
+    </g>
+    <text x="623" y="798" fill="#edf3f3" font-size="18" text-anchor="start" font-weight="600">规模　/　让人物留在街口，量出空地有多长</text>
+    <text x="623" y="824" fill="#a5bec8" font-size="16" text-anchor="start" font-weight="400">机位高 8.75 m　 ·　 水平视场 52°　 ·　 俯角 27.2°</text>
+    <text x="37" y="868" fill="#a5bec8" font-size="17" text-anchor="start" font-weight="400">固定站位的示意街景，人物和房屋为简化图形。参数只描述这四幅草图，不是雪渡镇的镜头预设。</text>
+  </g>
+</svg>
